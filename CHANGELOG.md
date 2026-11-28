@@ -7,6 +7,14 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Changes
 
+- Edit and delete your unread messages on the admin page: messages the
+  bridge still holds, and messages still in a live Codex session's queue
+  (taken out through your Codex app server). Opening an edit pauses the
+  message (new delivery state `paused`, kept across restarts, never sent
+  while you edit); saving sends the new text under the same message id;
+  deleting marks it "removed by the user". Messages that may already be read
+  say why they cannot change. Downgrade note: an older bridge cannot start
+  on a history that holds a `paused` message; finish or cancel edits first.
 - Requirements: sessions with the requirements (or root) role create and
   update the project's requirements through four MCP tools and link them
   to issues; any session of the project lists and reads them; the admin

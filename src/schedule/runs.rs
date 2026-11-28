@@ -50,11 +50,18 @@ pub enum Unread {
 /// (pending, held) or, for a Codex session on this laptop, while it is still
 /// in Codex's queue. Claude sends no read receipt, so a Claude `queued` post
 /// counts as read, as does a post handed to a paired laptop.
+/// A post the user is editing (paused, REQ-046) is still unread, so it
+/// still counts as the schedule's previous post (AC-14).
 pub fn unread(delivery: &Delivery, provider: &Provider, local: bool) -> Unread {
-    match (delivery, provider) {
-        (Delivery::Pending { .. } | Delivery::Held { .. }, _) => Unread::Yes,
-        (Delivery::Queued, Provider::Codex) if local => Unread::IfInCodexQueue,
-        _ => Unread::No,
+    match delivery {
+        Delivery::Pending { .. } | Delivery::Held { .. } | Delivery::Paused => Unread::Yes,
+        Delivery::Queued if local && *provider == Provider::Codex => Unread::IfInCodexQueue,
+        Delivery::Queued
+        | Delivery::Dispatching
+        | Delivery::Forwarded { .. }
+        | Delivery::Delivered
+        | Delivery::Refused { .. }
+        | Delivery::Uncertain { .. } => Unread::No,
     }
 }
 

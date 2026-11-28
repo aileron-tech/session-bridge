@@ -34,6 +34,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
+mod editing;
 mod issues;
 mod kickoff;
 mod requirements;
@@ -109,7 +110,17 @@ enum Event {
     /// What became of queued Codex messages (REQ-032): taken into the
     /// session (`delivered`), or dropped by the bridge (`refused`). Applied
     /// only to messages still `queued`.
-    CodexOutcomes(Vec<(Uuid, Delivery)>),
+    /// Each names the queued item it is about; it applies only while that
+    /// item is still the message's own (REQ-046: an edit queues a new one).
+    CodexOutcomes(Vec<(Uuid, Option<String>, Delivery)>),
+    /// An edit of the user's messages (REQ-046), in one or two passes.
+    Edit {
+        op: crate::edit::Op,
+        items: Vec<crate::protocol::EditItem>,
+        text: Option<String>,
+        codex: Option<editing::CodexDone>,
+        reply: oneshot::Sender<Result<editing::Answer>>,
+    },
     /// What the live local Codex threads wait for from their user, by
     /// thread, from the last queue sweep (REQ-042); threads not listed do
     /// not wait or cannot be told.
@@ -235,6 +246,7 @@ impl Control {
                 | Request::ProjectMaster { .. }
                 | Request::ProjectStar { .. }
                 | Request::RemoveWaiting { .. }
+                | Request::EditMessages { .. }
                 | Request::ImportAliases
                 | Request::Phones
                 | Request::PhoneAccess { .. }
@@ -630,6 +642,9 @@ impl Control {
             } => {
                 self.remove_waiting(session_id, message_id, queued_id)
                     .await?
+            }
+            Request::EditMessages { op, items, text } => {
+                self.edit_messages(op, items, text).await?
             }
             Request::ProjectMaster { project, name } => self.set_master(project, name).await?,
             Request::ProjectStar { dir, starred } => self.set_star(dir, starred).await?,
@@ -1058,6 +1073,9 @@ struct Bridge {
     names: Arc<std::sync::Mutex<SessionNames>>,
     /// What live local Codex threads wait for, from the last sweep (REQ-042).
     codex_waiting: BTreeMap<Uuid, String>,
+    /// Copies an edit is taking out of Codex's queue (REQ-046): their
+    /// leaving it is not a delivery.
+    taking_from_codex: BTreeSet<Uuid>,
 }
 pub async fn run(config: Config) -> Result<()> {
     store::ensure_private_dir(&config.state)?;
@@ -1312,6 +1330,7 @@ pub async fn run(config: Config) -> Result<()> {
         user,
         names,
         codex_waiting: BTreeMap::new(),
+        taking_from_codex: BTreeSet::new(),
     };
     bridge.refresh().await?;
     // Discovery runs on its own from here, every 3 s after the previous one
@@ -1394,11 +1413,14 @@ pub async fn run(config: Config) -> Result<()> {
                         .map(|e| wake::QueuedPost{thread:e.recipient.id,message_id:e.message_id,created_at:e.created_at,from_user:e.sender.provider==Provider::User,scheduled:e.scheduled,text:e.message.clone()}).collect();
                     if reply.send(posts).is_err(){eprintln!("Codex queue check stopped before its answer");}
                 },
-                Event::CodexOutcomes(outcomes)=>for (id,delivery) in outcomes {
-                    if bridge.messages.get(&id).is_some_and(|m| m.delivery==Delivery::Queued)
+                Event::CodexOutcomes(outcomes)=>for (id,item,delivery) in outcomes {
+                    if !bridge.taking_from_codex.contains(&id) && bridge.messages.get(&id).is_some_and(|m| m.delivery==Delivery::Queued && codex_outcome_applies(m.codex_item.as_deref(),item.as_deref(),m.edited))
                         && let Err(e)=bridge.set_delivery(id,delivery) {
                         eprintln!("Message {id}: {e:#}");
                     }
+                },
+                Event::Edit{op,items,text,codex,reply}=>{
+                    if reply.send(bridge.edit(op,items,text,codex).await).is_err(){eprintln!("Page left before the edit's answer");}
                 },
                 Event::CodexWaiting(waiting)=>{
                     bridge.codex_waiting=waiting;
@@ -1447,6 +1469,18 @@ pub async fn run(config: Config) -> Result<()> {
     }
     drop(lock);
     Ok(())
+}
+/// Whether an outcome about Codex queue item `about` applies to a message
+/// whose own item is `current` (REQ-046): the same item, or an unedited
+/// message from before items were recorded (or Codex printed none). Pure.
+/// An edited message always has its own fresh queue history: without an
+/// item of its own, an outcome about some earlier item never applies.
+fn codex_outcome_applies(current: Option<&str>, about: Option<&str>, edited: bool) -> bool {
+    match (current, about) {
+        (Some(current), Some(about)) => current == about,
+        (None, _) => !edited,
+        (Some(_), None) => true,
+    }
 }
 /// A session as `sessions.json` remembers it: without what it waits for,
 /// which holds only while it is live (REQ-042).
@@ -1501,6 +1535,7 @@ impl Bridge {
         store::write_json(&self.config.data.join("sessions.json"), &self.known)?;
         self.live = live.into_iter().filter(|s| !s.is_subagent()).collect();
         overlay_codex_waiting(&mut self.live, &self.codex_waiting);
+        self.refuse_paused_for_ended()?;
         self.live_sessions.send_replace(self.live.clone());
         let remembered = crate::projects::remembered(self.known.values());
         self.remembered.send_if_modified(|dirs| {
@@ -1753,6 +1788,9 @@ impl Bridge {
             delivery: delivery.clone(),
             created_at: now()?,
             scheduled: message.scheduled,
+            edited: false,
+            previous: Vec::new(),
+            codex_item: None,
         };
         self.store.save(&envelope)?;
         self.first_seen.note(envelope.message_id);
@@ -1967,7 +2005,8 @@ impl Bridge {
             | Request::PhoneConfirm { .. }
             | Request::PhoneUnpair { .. }
             | Request::PhoneMode { .. }
-            | Request::PhoneSendAsUser { .. } => {
+            | Request::PhoneSendAsUser { .. }
+            | Request::EditMessages { .. } => {
                 anyhow::bail!("Handled outside the message loop")
             }
             // The user removes a waiting message (REQ-035): it is marked
@@ -2005,6 +2044,7 @@ impl Bridge {
                     .collect(),
             }),
             Request::Messages => {
+                let app_server = self.codex_app_server();
                 let mut messages: Vec<&Envelope> = self.messages.values().collect();
                 // Newest first; within one second by first-seen order (REQ-019),
                 // so the cut at 200 is the same on every call.
@@ -2016,24 +2056,7 @@ impl Bridge {
                     messages: messages
                         .into_iter()
                         .take(200)
-                        .map(|m| MessageView {
-                            message_id: m.message_id,
-                            sender: m.sender.clone(),
-                            sender_label: self.label(&m.sender),
-                            recipient: m.recipient.clone(),
-                            recipient_label: self.label(&m.recipient),
-                            message: m.message.clone(),
-                            delivery: m.delivery.clone(),
-                            created_at: m.created_at,
-                            scheduled: m.scheduled,
-                            seq: self.first_seen.of(&m.message_id),
-                            channel: [&m.sender, &m.recipient]
-                                .iter()
-                                .find_map(|id| {
-                                    self.known.get(&id.to_string()).and_then(Session::channel)
-                                })
-                                .map(str::to_owned),
-                        })
+                        .map(|m| self.message_view(m, app_server))
                         .collect(),
                 })
             }
@@ -2056,6 +2079,38 @@ impl Bridge {
     }
     /// How the admin page names a party: "you" for this laptop's user, in
     /// direct messages and in channels.
+    /// The user's Codex app server is there to take messages out of a
+    /// Codex queue (REQ-046).
+    fn codex_app_server(&self) -> bool {
+        crate::codex_wake::control_socket(&self.config.sources.codex_home).exists()
+    }
+    /// A message as the admin page shows it; the user's own carry whether
+    /// they can be edited or deleted (REQ-046).
+    fn message_view(&self, m: &Envelope, app_server: bool) -> MessageView {
+        let codex = m.recipient.provider == Provider::Codex;
+        MessageView {
+            message_id: m.message_id,
+            sender: m.sender.clone(),
+            sender_label: self.label(&m.sender),
+            recipient: m.recipient.clone(),
+            recipient_label: self.label(&m.recipient),
+            message: m.message.clone(),
+            delivery: m.delivery.clone(),
+            created_at: m.created_at,
+            scheduled: m.scheduled,
+            seq: self.first_seen.of(&m.message_id),
+            channel: [&m.sender, &m.recipient]
+                .iter()
+                .find_map(|id| self.known.get(&id.to_string()).and_then(Session::channel))
+                .map(str::to_owned),
+            version: crate::edit::version(m),
+            edited: m.edited,
+            change: (m.sender.provider == Provider::User).then(|| {
+                let location = crate::edit::location(&m.delivery, codex, app_server);
+                crate::edit::change_view(&m.delivery, &location)
+            }),
+        }
+    }
     fn label(&self, id: &SessionId) -> String {
         if id == &self.user || self.is_local_user(id) {
             return "you".into();
@@ -2109,6 +2164,9 @@ impl Bridge {
             },
             created_at: now()?,
             scheduled,
+            edited: false,
+            previous: Vec::new(),
+            codex_item: None,
         };
         self.store.save(&envelope)?;
         self.first_seen.note(id);
@@ -2124,8 +2182,37 @@ impl Bridge {
             .and_then(|s| s.waiting_for.clone());
         Ok(Reply::Receipt { receipt })
     }
+    /// A paused message whose local session ended is refused like a
+    /// pending one (REQ-038, REQ-046): it never waits for a session that is gone.
+    fn refuse_paused_for_ended(&mut self) -> Result<()> {
+        let ended: Vec<(Uuid, String)> = self
+            .messages
+            .values()
+            .filter(|m| m.delivery == Delivery::Paused && m.recipient.provider != Provider::User)
+            .filter_map(|m| {
+                let recipient = m.recipient.to_string();
+                let known = self.known.get(&recipient);
+                let local = known.is_none_or(|s| s.host.is_none());
+                let live = self.live.iter().any(|s| s.session_id == recipient);
+                (local && !live).then(|| {
+                    (
+                        m.message_id,
+                        known.map_or_else(|| recipient.clone(), |s| s.name.clone()),
+                    )
+                })
+            })
+            .collect();
+        for (id, name) in ended {
+            self.set_delivery(id, domain::to_ended_session(&name))?;
+        }
+        Ok(())
+    }
     async fn dispatch(&mut self, id: Uuid) -> Result<()> {
         let message = self.messages.get(&id).context("Unknown message")?.clone();
+        // The user is editing it (REQ-046): nothing is sent until save or cancel.
+        if message.delivery == Delivery::Paused {
+            return Ok(());
+        }
         if self.involves_subagent(&message.sender, &message.recipient) {
             return self.set_delivery(
                 id,
@@ -2206,14 +2293,19 @@ impl Bridge {
         self.set_delivery(id, Delivery::Dispatching)?;
         let delivery = match message.recipient.provider {
             Provider::Codex => {
-                crate::codex_sessions::queue(
+                let (delivery, item) = crate::codex_sessions::queue_item(
                     &self.config.codex,
                     &self.config.sources.codex_home,
                     &message.recipient.id.to_string(),
                     &text,
                     message.sender.provider == Provider::User,
                 )
-                .await
+                .await;
+                // Saved with the delivery below (REQ-046: take it out to edit).
+                if let Some(envelope) = self.messages.get_mut(&id) {
+                    envelope.codex_item = item;
+                }
+                delivery
             }
             Provider::Claude => {
                 transport::send_claude(
@@ -2388,6 +2480,9 @@ impl Bridge {
             },
             created_at: now()?,
             scheduled: false,
+            edited: false,
+            previous: Vec::new(),
+            codex_item: None,
         };
         self.store.save(&envelope)?;
         self.first_seen.note(id);

@@ -13,6 +13,18 @@ pub async fn queue(
     text: &str,
     wake: bool,
 ) -> Delivery {
+    queue_item(executable, home, thread, text, wake).await.0
+}
+
+/// As [`queue`], with the submission id Codex printed for the queued
+/// message, so it can be taken out of the queue later (REQ-046).
+pub async fn queue_item(
+    executable: &Path,
+    home: &Path,
+    thread: &str,
+    text: &str,
+    wake: bool,
+) -> (Delivery, Option<String>) {
     let child = match Command::new(executable)
         .args(["queue", "--thread", thread, "--message", text])
         .env("CODEX_HOME", home)
@@ -24,40 +36,49 @@ pub async fn queue(
     {
         Ok(child) => child,
         Err(error) => {
-            return Delivery::Pending {
-                reason: format!("Cannot start native Codex queue: {error}"),
-            };
+            return (
+                Delivery::Pending {
+                    reason: format!("Cannot start native Codex queue: {error}"),
+                },
+                None,
+            );
         }
     };
     match timeout(Duration::from_secs(20), child.wait_with_output()).await {
         Ok(Ok(output)) if output.status.success() => {
             let printed = String::from_utf8_lossy(&output.stdout);
-            if wake
-                && let (Ok(thread), Some(item)) = (
-                    uuid::Uuid::parse_str(thread),
-                    crate::codex_wake::queued_submission(&printed),
-                )
+            let item = crate::codex_wake::queued_submission(&printed);
+            if wake && let (Ok(thread), Some(item)) = (uuid::Uuid::parse_str(thread), item.clone())
             {
                 let home = home.to_path_buf();
                 tokio::spawn(async move { start_queued(&home, &thread, &item).await });
             }
-            Delivery::Queued
+            (Delivery::Queued, item)
         }
-        Ok(Ok(output)) => Delivery::Uncertain {
-            reason: format!(
-                "Native Codex queue exited {}: {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
-            ),
-        },
-        Ok(Err(error)) => Delivery::Uncertain {
-            reason: format!("Cannot observe native Codex queue result: {error}"),
-        },
-        Err(error) => Delivery::Uncertain {
-            reason: format!(
-                "Native Codex queue timed out; inspect recipient before retrying: {error}"
-            ),
-        },
+        Ok(Ok(output)) => (
+            Delivery::Uncertain {
+                reason: format!(
+                    "Native Codex queue exited {}: {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ),
+            },
+            None,
+        ),
+        Ok(Err(error)) => (
+            Delivery::Uncertain {
+                reason: format!("Cannot observe native Codex queue result: {error}"),
+            },
+            None,
+        ),
+        Err(error) => (
+            Delivery::Uncertain {
+                reason: format!(
+                    "Native Codex queue timed out; inspect recipient before retrying: {error}"
+                ),
+            },
+            None,
+        ),
     }
 }
 

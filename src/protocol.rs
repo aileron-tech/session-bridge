@@ -47,6 +47,33 @@ pub struct MessageView {
     /// messages within one second.
     #[serde(default)]
     pub seq: u64,
+    /// What a change must carry: any change of state or text makes it
+    /// stale (REQ-046).
+    #[serde(default)]
+    pub version: String,
+    /// The user changed the text after sending it (REQ-046).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
+    /// For the user's own messages: whether it can be edited or deleted,
+    /// or why not (REQ-046).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<crate::edit::ChangeView>,
+}
+
+/// One copy of a message to change, with the version the page showed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditItem {
+    pub message_id: uuid::Uuid,
+    pub version: String,
+}
+/// What became of one copy: it changed (its new view), or why it cannot.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditedCopy {
+    pub message_id: uuid::Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<MessageView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// A remote host and its tunnel: "connected", "connecting", "down: <why>",
@@ -273,6 +300,15 @@ pub enum Request {
     Projects,
     /// What waits for each local session (REQ-032).
     Waiting,
+    /// Edit or delete the user's unread messages (REQ-046), admin page only:
+    /// all copies of one post at once; `text` for `save`. A stale version
+    /// of any copy changes nothing (conflict).
+    EditMessages {
+        op: crate::edit::Op,
+        items: Vec<EditItem>,
+        #[serde(default)]
+        text: Option<String>,
+    },
     /// Remove a waiting bridge message (REQ-035); admin page only. With
     /// `queued_id`, it is first taken out of Codex's queue.
     RemoveWaiting {
@@ -793,6 +829,10 @@ pub enum Reply {
     },
     TraceSummary {
         trace: crate::requirements::view::TraceSummary,
+    },
+    /// What an edit did to each copy (REQ-046).
+    Edited {
+        copies: Vec<EditedCopy>,
     },
     /// Session id to what waits for it; sessions with nothing waiting are left out.
     Waiting {

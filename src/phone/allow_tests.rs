@@ -215,3 +215,15 @@ fn phone_may_not_set_role_start_defaults() {
     };
     assert!(defaults.is_empty());
 }
+
+/* REQ-046: AC-11: a phone cannot edit or delete messages, in either mode. */
+#[test]
+fn phone_cannot_edit_messages() {
+    let edit = json!({"method": "edit_messages", "op": "delete",
+        "items": [{"message_id": "00000000-0000-0000-0000-000000000000", "version": "0"}]});
+    assert!(!phone_allowed(&request(edit.clone())));
+    assert!(!crate::phone::plain::allow::plain_allowed(
+        &request(edit),
+        true
+    ));
+}

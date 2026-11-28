@@ -728,7 +728,22 @@ means the native inbox accepted the write; it does not prove the model read it.
 `delivered` is a native Claude receipt. `held` requires the recipient's approval.
 `refused` is never retried automatically. `uncertain` means a dispatch may have
 succeeded before a failure; inspect the destination before manually resending.
+`paused` means you are editing the message on the admin page: it is kept
+across restarts and not sent until you save or cancel (or delete it); a
+paused message for a session that ends is `refused`.
 The bridge does not claim exactly-once delivery across the native queue boundary.
+
+**Edit and delete.** In a chat or channel on the admin page you can edit or
+delete your own messages that are not read yet: ones the bridge still holds
+(`pending`, `held`, `paused`) and ones still in a live Codex session's own
+queue (through your Codex app server, which takes them out first; an edited
+Codex message goes to the end of its queue). Messages in Claude's inbox, on a
+paired laptop, being handed over, delivered, refused or uncertain cannot
+change, and the page says why. A saved edit keeps the same message id; the
+replaced text stays in the history file and is never shown or sent. A
+deleted message is `refused` ("removed by the user"). An older bridge cannot
+start on a history that holds a `paused` message until compaction has
+dropped that line: finish or cancel edits before downgrading.
 
 Config and message history live in `~/.session-bridge/`, owner-only: the
 config as JSON files (`channels.json`, `schedules.json`, `spawn.json`,

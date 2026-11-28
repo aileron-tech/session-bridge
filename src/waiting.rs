@@ -29,13 +29,11 @@ pub struct WaitingItem {
 /// Whether the user may remove a bridge message in this state: not handed
 /// over yet (pending, held), or handed to Codex's queue and just taken out
 /// of it (`from_codex`).
+/// The same rule as editing (REQ-046's table): a paused message can be
+/// removed too.
 pub fn removable(delivery: &crate::domain::Delivery, from_codex: bool) -> bool {
-    use crate::domain::Delivery;
-    match delivery {
-        Delivery::Pending { .. } | Delivery::Held { .. } => true,
-        Delivery::Queued => from_codex,
-        _ => false,
-    }
+    let location = crate::edit::location(delivery, from_codex, from_codex);
+    crate::edit::deletable(delivery, &location).allowed()
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,7 +65,8 @@ pub fn preview(text: &str) -> String {
     out
 }
 
-/// Bridge messages not handed over yet (pending, held), by recipient.
+/// Bridge messages not handed over yet (pending, held, and paused while
+/// the user edits them, REQ-046), by recipient.
 pub fn unsent<'a>(
     messages: impl IntoIterator<Item = &'a crate::store::Envelope>,
 ) -> std::collections::BTreeMap<String, Vec<WaitingItem>> {
@@ -75,7 +74,9 @@ pub fn unsent<'a>(
     for m in messages {
         if matches!(
             m.delivery,
-            crate::domain::Delivery::Pending { .. } | crate::domain::Delivery::Held { .. }
+            crate::domain::Delivery::Pending { .. }
+                | crate::domain::Delivery::Held { .. }
+                | crate::domain::Delivery::Paused
         ) {
             out.entry(m.recipient.to_string())
                 .or_default()

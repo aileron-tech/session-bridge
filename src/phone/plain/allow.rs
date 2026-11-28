@@ -50,6 +50,7 @@ pub fn plain_allowed(request: &Request, send_as_user: bool) -> bool {
         | Request::SpawnPreview { .. }
         | Request::ImportAliases
         | Request::RemoveWaiting { .. }
+        | Request::EditMessages { .. }
         | Request::ProjectMaster { .. }
         | Request::ProjectStar { .. }
         | Request::CreateIssue { .. }

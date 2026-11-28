@@ -173,6 +173,9 @@ mod tests {
             delivery: Delivery::Dispatching,
             created_at: 0,
             scheduled: false,
+            edited: false,
+            previous: Vec::new(),
+            codex_item: None,
         }
     }
 

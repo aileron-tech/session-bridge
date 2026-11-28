@@ -60,3 +60,14 @@ fn reports_runs_and_skips() {
     let state: ScheduleState = serde_json::from_str("{}").unwrap();
     assert_eq!(state, ScheduleState::default());
 }
+
+/* REQ-046: AC-14: a scheduled post the user is editing (paused) still
+counts as unread, so the schedule does not post again on top of it. */
+#[test]
+fn a_paused_post_counts_as_unread() {
+    for provider in [Provider::Codex, Provider::Claude] {
+        for local in [true, false] {
+            assert_eq!(unread(&Delivery::Paused, &provider, local), Unread::Yes);
+        }
+    }
+}

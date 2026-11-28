@@ -854,3 +854,249 @@ async fn the_sweep_shows_a_codex_thread_waiting_on_approval() {
     );
     node.stop().await;
 }
+
+/// The Codex queue item the bridge recorded for `message` (REQ-046).
+fn recorded_item(node: &Node, message: &str) -> String {
+    let history = fs::read_to_string(node.data().join("history.jsonl")).unwrap();
+    history
+        .lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|v| v["message_id"] == message)
+        .find_map(|v| v["codex_item"].as_str().map(str::to_owned))
+        .expect("a recorded queue item")
+}
+/// Removes only the item named `q-keep`'s owner wants gone: answers a
+/// delete for any item but `q-gone`, which Codex already took.
+fn deleting(request: &Value) -> Result<Value, &'static str> {
+    match request["method"].as_str() {
+        Some("thread/queue/delete") if request["params"]["queuedSubmissionId"] == "q-gone" => {
+            Err("no such queued submission")
+        }
+        _ => Ok(json!({})),
+    }
+}
+
+/* REQ-046: AC-7..AC-9: a message in a live Codex session's queue offers no
+change without the user's app server; with it, opening an edit takes the
+item out of Codex's queue (thread/queue/delete) and pauses the message, and
+saving queues the new text once with its Message ID line; a message Codex
+already took is refused as "already read" and stays queued; an item handed
+to a running turn is refused. */
+#[tokio::test]
+async fn codex_messages_are_taken_out_to_edit() {
+    let mut s = setup(None);
+    s.node.start().await;
+    let page = AdminPage::open(&s.node).await;
+    let session = format!("codex:{}", s.thread);
+    wait_for_session(&page, &session).await;
+    let send = async |text: &str| -> String {
+        let sent = page
+            .ok(json!({"method": "user_send", "session_id": session, "message": text}))
+            .await;
+        sent["receipt"]["message_id"].as_str().unwrap().to_owned()
+    };
+    let view = async |id: &str| -> Value {
+        page.ok(json!({"method": "messages"})).await["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["message_id"] == id)
+            .cloned()
+            .unwrap()
+    };
+    let edit = async |op: &str, id: &str, text: Option<&str>| -> Value {
+        let version = view(id).await["version"].clone();
+        page.ok(json!({"method": "edit_messages", "op": op, "text": text,
+            "items": [{"message_id": id, "version": version}]}))
+            .await
+    };
+    let first = send("first text").await;
+    common::eventually("queued", async || {
+        (view(&first).await["delivery"]["state"] == "queued").then_some(())
+    })
+    .await;
+    // AC-9: no app server, no change.
+    assert_eq!(
+        view(&first).await["change"],
+        json!({"edit": false, "delete": false, "reason": "in Codex's queue; start the app server to change it"})
+    );
+
+    let mut requests = app_server(
+        &s.codex_home
+            .join("app-server-control/app-server-control.sock"),
+        deleting,
+    );
+    let item = recorded_item(&s.node, &first);
+    let first_id: Uuid = first.parse().unwrap();
+    codex_queue_ids(&s.codex_home, &s.thread, &[(&item, first_id)]);
+    assert_eq!(
+        view(&first).await["change"],
+        json!({"edit": true, "delete": true})
+    );
+    let opened = edit("open", &first, None).await;
+    assert_eq!(
+        opened["copies"][0]["view"]["delivery"]["state"], "paused",
+        "{opened}"
+    );
+    let deletes: Vec<Value> = methods(&mut requests)
+        .into_iter()
+        .filter(|r| r["method"] == "thread/queue/delete")
+        .collect();
+    assert_eq!(deletes.len(), 1, "{deletes:?}");
+    assert_eq!(deletes[0]["params"]["queuedSubmissionId"], item.as_str());
+    // AC-7: save queues the new text once, with its Message ID line.
+    let calls_before = fs::read_to_string(s.codex_home.join("queue-calls.txt")).unwrap();
+    edit("save", &first, Some("edited text")).await;
+    common::eventually("queued again", async || {
+        (view(&first).await["delivery"]["state"] == "queued").then_some(())
+    })
+    .await;
+    let calls = fs::read_to_string(s.codex_home.join("queue-calls.txt")).unwrap();
+    let added = &calls[calls_before.len()..];
+    assert!(
+        added.contains("edited text") && !added.contains("first text"),
+        "{added}"
+    );
+    assert!(added.contains(&format!("Message ID: {first}")), "{added}");
+    assert_eq!(added.matches("--thread").count(), 1, "queued once: {added}");
+    assert_ne!(recorded_item(&s.node, &first), item, "a new queue item");
+
+    // AC-8: Codex already took it.
+    let taken = send("already read text").await;
+    common::eventually("queued", async || {
+        (view(&taken).await["delivery"]["state"] == "queued").then_some(())
+    })
+    .await;
+    codex_queue_ids(
+        &s.codex_home,
+        &s.thread,
+        &[("q-gone", taken.parse().unwrap())],
+    );
+    let refused = edit("open", &taken, None).await;
+    assert_eq!(refused["copies"][0]["reason"], "already read", "{refused}");
+    assert_eq!(view(&taken).await["delivery"]["state"], "queued");
+
+    // A hand-over to the running turn is never taken out again.
+    let handed = send("handed text").await;
+    common::eventually("queued", async || {
+        (view(&handed).await["delivery"]["state"] == "queued").then_some(())
+    })
+    .await;
+    let handed_item = recorded_item(&s.node, &handed);
+    codex_queue_ids(
+        &s.codex_home,
+        &s.thread,
+        &[(&handed_item, handed.parse().unwrap())],
+    );
+    fs::write(
+        s.node.data().join("steered.json"),
+        json!({handed_item.clone(): {"thread": s.thread, "state": "tried"}}).to_string(),
+    )
+    .unwrap();
+    let refused = edit("open", &handed, None).await;
+    assert_eq!(
+        refused["copies"][0]["reason"], "already handed to the running turn",
+        "{refused}"
+    );
+    assert!(
+        !methods(&mut requests)
+            .iter()
+            .any(|r| r["method"] == "thread/queue/delete"
+                && r["params"]["queuedSubmissionId"] == handed_item.as_str())
+    );
+    s.node.stop().await;
+}
+
+/* REQ-046: a copy taken out of Codex's queue is settled even when another
+copy of the same request changed meanwhile: the request is a conflict,
+the taken copy is paused (not left "queued" in no queue), and it can be
+saved and queued again. */
+#[tokio::test]
+async fn a_conflict_after_a_take_keeps_the_taken_copy() {
+    let sockets = tempfile::Builder::new()
+        .prefix("sb-ec-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let dir = sockets.path().join("inboxes");
+    session_bridge::store::ensure_private_dir(&dir).unwrap();
+    let inbox = dir.join("a.sock");
+    // Nobody listens: the Claude copy stays pending.
+    drop(std::os::unix::net::UnixListener::bind(&inbox).unwrap());
+    let mut s = setup(Some(&inbox));
+    s.node
+        .env
+        .push(("SESSION_BRIDGE_TEST_EDIT_PAUSE_MS".into(), "1500".into()));
+    let _requests = app_server(
+        &s.codex_home
+            .join("app-server-control/app-server-control.sock"),
+        agreeing,
+    );
+    s.node.start().await;
+    let page = AdminPage::open(&s.node).await;
+    let codex = format!("codex:{}", s.thread);
+    wait_for_session(&page, &codex).await;
+    let view = async |id: &str| -> Value {
+        page.ok(json!({"method": "messages"})).await["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["message_id"] == id)
+            .cloned()
+            .unwrap()
+    };
+    let send = async |session: &str, state: &str| -> String {
+        let id = page
+            .ok(json!({"method": "user_send", "session_id": session, "message": "both copies"}))
+            .await["receipt"]["message_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        common::eventually(state, async || {
+            (view(&id).await["delivery"]["state"] == state).then_some(())
+        })
+        .await;
+        id
+    };
+    let in_codex = send(&codex, "queued").await;
+    let held = send(&s.node.session, "pending").await;
+    codex_queue_ids(
+        &s.codex_home,
+        &s.thread,
+        &[(
+            &recorded_item(&s.node, &in_codex),
+            in_codex.parse().unwrap(),
+        )],
+    );
+    let items = json!([
+        {"message_id": in_codex, "version": view(&in_codex).await["version"]},
+        {"message_id": held, "version": view(&held).await["version"]},
+    ]);
+    // The open takes the Codex copy out, then waits; meanwhile the held copy is deleted.
+    let open = page.call(json!({"method": "edit_messages", "op": "open", "items": items}));
+    let delete = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let version = view(&held).await["version"].clone();
+        page.ok(json!({"method": "edit_messages", "op": "delete",
+            "items": [{"message_id": held, "version": version}]}))
+            .await
+    };
+    let ((status, _), _) = tokio::join!(open, delete);
+    assert_eq!(status, 409, "the request saw the changed copy");
+    assert_eq!(
+        view(&in_codex).await["delivery"]["state"],
+        "paused",
+        "the taken copy is settled"
+    );
+    let version = view(&in_codex).await["version"].clone();
+    page.ok(
+        json!({"method": "edit_messages", "op": "save", "text": "saved after all",
+        "items": [{"message_id": in_codex, "version": version}]}),
+    )
+    .await;
+    common::eventually("queued again", async || {
+        (view(&in_codex).await["delivery"]["state"] == "queued").then_some(())
+    })
+    .await;
+    s.node.stop().await;
+}

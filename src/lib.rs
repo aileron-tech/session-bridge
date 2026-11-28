@@ -6,6 +6,7 @@ pub mod codex_wake;
 pub mod daemon;
 pub mod discovery;
 pub mod domain;
+pub mod edit;
 pub mod install;
 pub mod issues;
 pub mod lan;

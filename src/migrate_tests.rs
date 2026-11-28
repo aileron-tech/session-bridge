@@ -19,6 +19,9 @@ fn envelope(delivery: Delivery) -> Envelope {
         delivery,
         created_at: 1,
         scheduled: false,
+        edited: false,
+        previous: Vec::new(),
+        codex_item: None,
     }
 }
 

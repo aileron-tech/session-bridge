@@ -159,6 +159,7 @@ fn allowed(request: &Request) -> bool {
             | Request::Projects
             | Request::Waiting
             | Request::RemoveWaiting { .. }
+            | Request::EditMessages { .. }
             | Request::ImportAliases
             | Request::ProjectMaster { .. }
             | Request::ProjectStar { .. }
@@ -538,6 +539,9 @@ mod tests {
             channel: None,
             scheduled: false,
             seq: 1,
+            version: String::new(),
+            edited: false,
+            change: None,
         };
         let page = page_reply(Reply::Messages {
             user,

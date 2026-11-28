@@ -94,12 +94,17 @@ pub enum Delivery {
     Uncertain {
         reason: String,
     },
+    /// The user is editing it on the admin page (REQ-046): kept across
+    /// restarts, never dispatched or retried, not delivered.
+    Paused,
 }
 pub fn recover_delivery(delivery: &Delivery) -> Delivery {
     match delivery {
         Delivery::Dispatching => Delivery::Uncertain {
             reason: "Service stopped during dispatch; inspect recipient before retrying".into(),
         },
+        // A paused message waits for the user, also after a restart (REQ-046).
+        Delivery::Paused => Delivery::Paused,
         other => other.clone(),
     }
 }

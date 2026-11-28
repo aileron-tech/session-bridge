@@ -24,6 +24,23 @@ pub struct Envelope {
     /// Posted by one of the user's schedules (REQ-025).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub scheduled: bool,
+    /// The user changed the text after sending it (REQ-046).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
+    /// Texts the user replaced, oldest first: kept, never shown or
+    /// delivered (REQ-046 D-4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous: Vec<Previous>,
+    /// The submission id Codex printed when it queued this message, so
+    /// the message can be taken out of that queue to edit it (REQ-046).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_item: Option<String>,
+}
+/// A text the user replaced, and when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Previous {
+    pub text: String,
+    pub at: u64,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Route {
@@ -409,6 +426,9 @@ mod tests {
             },
             created_at: 1,
             scheduled: false,
+            edited: false,
+            previous: Vec::new(),
+            codex_item: None,
         };
         store.save(&e).unwrap();
         drop(store);
@@ -433,6 +453,9 @@ mod tests {
             delivery,
             created_at: 1,
             scheduled: false,
+            edited: false,
+            previous: Vec::new(),
+            codex_item: None,
         }
     }
     /* REQ-039: History is one JSONL file, appended per save; the last line of
@@ -768,6 +791,9 @@ mod tests {
                 },
                 created_at: 100,
                 scheduled: false,
+                edited: false,
+                previous: Vec::new(),
+                codex_item: None,
             })
             .collect();
         for envelope in &sent {
