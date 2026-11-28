@@ -5,6 +5,8 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ## Unreleased
 
+## 0.6.0 - 2026-11-28
+
 ### Changes
 
 - Phone access without a certificate: a new bridge offers a "No
