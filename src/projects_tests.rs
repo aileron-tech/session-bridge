@@ -143,18 +143,32 @@ fn orders_starred_then_live_then_by_name_and_folder() {
     );
 }
 
+/// An absolute folder on this system: Windows needs a drive.
+fn abs(path: &str) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(format!("C:{path}"))
+    } else {
+        PathBuf::from(path)
+    }
+}
+
+/// The one spelling a star keeps.
+fn kept(path: &str) -> PathBuf {
+    abs(path).components().collect()
+}
+
 /* REQ-040: A star is kept for an absolute folder, listed or not, and removed
 on unstar; a relative folder is refused and the stars stay as they were. */
 #[test]
 fn stars_and_unstars_absolute_folders() {
     let none = BTreeSet::new();
-    let one = star(&none, Path::new("/w/shop"), true).unwrap();
-    assert_eq!(one, BTreeSet::from([PathBuf::from("/w/shop")]));
-    assert_eq!(star(&one, Path::new("/w/shop"), true).unwrap(), one);
-    let two = star(&one, Path::new("/not/listed"), true).unwrap();
+    let one = star(&none, &abs("/w/shop"), true).unwrap();
+    assert_eq!(one, BTreeSet::from([kept("/w/shop")]));
+    assert_eq!(star(&one, &abs("/w/shop"), true).unwrap(), one);
+    let two = star(&one, &abs("/not/listed"), true).unwrap();
     assert_eq!(two.len(), 2);
-    assert_eq!(star(&two, Path::new("/not/listed"), false).unwrap(), one);
-    assert_eq!(star(&none, Path::new("/w/shop"), false).unwrap(), none);
+    assert_eq!(star(&two, &abs("/not/listed"), false).unwrap(), one);
+    assert_eq!(star(&none, &abs("/w/shop"), false).unwrap(), none);
     assert_eq!(
         star(&one, Path::new("w/shop"), true),
         Err(StarError::NotAbsolute)
@@ -170,28 +184,27 @@ separators and `.` parts add no second entry, and a folder with `..` parts is
 refused (through a link it names another folder). */
 #[test]
 fn stars_keep_one_spelling_of_a_folder() {
-    let one = star(&BTreeSet::new(), Path::new("/x/work/alpha"), true).unwrap();
+    let one = star(&BTreeSet::new(), &abs("/x/work/alpha"), true).unwrap();
     for same in ["/x/work/alpha/", "/x//work/./alpha", "/x/work/alpha/."] {
-        let next = star(&one, Path::new(same), true).unwrap();
+        let next = star(&one, &abs(same), true).unwrap();
         assert_eq!(next, one, "{same}");
-        let saved: Vec<&str> = next.iter().filter_map(|p| p.to_str()).collect();
-        assert_eq!(saved, ["/x/work/alpha"], "{same}");
-        assert!(
-            star(&one, Path::new(same), false).unwrap().is_empty(),
+        assert_eq!(
+            next.into_iter().collect::<Vec<_>>(),
+            [kept("/x/work/alpha")],
             "{same}"
         );
+        assert!(star(&one, &abs(same), false).unwrap().is_empty(), "{same}");
     }
     assert_eq!(
-        star(&BTreeSet::new(), Path::new("/x/./work//beta/"), true)
+        star(&BTreeSet::new(), &abs("/x/./work//beta/"), true)
             .unwrap()
-            .iter()
-            .filter_map(|p| p.to_str())
+            .into_iter()
             .collect::<Vec<_>>(),
-        ["/x/work/beta"]
+        [kept("/x/work/beta")]
     );
     for parent in ["/x/work/beta/../alpha", "/x/work/alpha/..", "/.."] {
         assert_eq!(
-            star(&one, Path::new(parent), true),
+            star(&one, &abs(parent), true),
             Err(StarError::ParentPart),
             "{parent}"
         );
