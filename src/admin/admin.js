@@ -376,12 +376,29 @@ function sidebarItem(label, sub, tone, active, onClick, time, mark, badges = [],
   const channelMark = mark ? element("span", "avatar avatar--channel", mark) : null;
   if (channelMark) channelMark.setAttribute("aria-hidden", "true");
   button.append(channelMark ?? avatar(label, tone));
+  // Two lines: the name (and time), then the badges and the meta line.
+  // Each stays on one line with an ellipsis; the full text is the tooltip
+  // and stays in the DOM for screen readers and find-in-page.
   const text = element("span", "chat__item-text");
+  const top = element("span", "chat__item-top");
   const name = element("span", "chat__item-name", label);
-  for (const extra of badges) name.append(" ", extra);
-  text.append(name, element("span", "chat__item-sub", sub));
+  name.title = label;
+  top.append(name);
+  if (time) top.append(element("time", "chat__item-time", shortTime(time)));
+  const line = element("span", "chat__item-line");
+  if (badges.length) {
+    const marks = element("span", "chat__item-badges");
+    for (const extra of badges) {
+      extra.title ||= extra.textContent;
+      marks.append(extra);
+    }
+    line.append(marks);
+  }
+  const meta = element("span", "chat__item-sub", sub);
+  meta.title = sub;
+  line.append(meta);
+  text.append(top, line);
   button.append(text);
-  if (time) button.append(element("time", "chat__item-time", shortTime(time)));
   button.addEventListener("click", onClick);
   item.append(button);
   return item;
