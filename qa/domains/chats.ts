@@ -55,12 +55,21 @@ export const chats: Domain = {
       await ctx.step(`send ${count} messages quickly`, async () => {
         for (let i = 1; i <= count; i++) {
           await send(ctx, `${tag} burst ${i}`);
-          await ctx.page.textContains("#thread", `${tag} burst ${i}`);
+          // The page clears the composer once the bridge accepted the send;
+          // the thread itself shows it only on the page's next refresh.
+          await ctx.page.waitFor(() => (document.getElementById("composer-text") as HTMLTextAreaElement).value === "", { message: `send ${i} accepted`, timeout: 15_000 });
         }
       });
-      await ctx.step("the thread shows them in send order, also after the next refresh", async () => {
+      await ctx.step(`the bridge saved all ${count}`, () =>
+        ctx.eventually(`${count} messages saved`, async () =>
+          (await ctx.pageOk({ method: "messages" })).messages.filter((m: { message: string }) => m.message.includes(`${tag} burst `)).length === count, 30_000),
+      );
+      await ctx.step("opened again, the thread shows them in send order, also after the next refresh", async () => {
+        await openConversation(ctx, name);
         const shown = () => ctx.page.evaluate((t: string) =>
           [...document.querySelectorAll("#thread .msg__body")].map((b) => b.textContent ?? "").filter((s) => s.startsWith(t)).map((s) => Number(s.split(" ").pop())), `${tag} burst`);
+        await ctx.page.waitFor((t: string, n: number) =>
+          [...document.querySelectorAll("#thread .msg__body")].filter((b) => (b.textContent ?? "").startsWith(t)).length === n, { args: [`${tag} burst`, count], message: `all ${count} shown`, timeout: 15_000 });
         const want = JSON.stringify(Array.from({ length: count }, (_, i) => i + 1));
         ctx.expect(JSON.stringify(await shown()) === want, `order ${JSON.stringify(await shown())}`);
         await Bun.sleep(3000);
