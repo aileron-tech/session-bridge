@@ -7,6 +7,9 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Changes
 
+- Sessions you or a root agent start are told to run long jobs (builds,
+  test suites, watches, servers) in the background by default, so your
+  messages are never stuck behind a command.
 - Roles: the preset master role no longer names "four Terra coding agents";
   it coordinates the coding agents of the project. An existing master role
   is yours and keeps its text.

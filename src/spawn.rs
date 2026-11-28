@@ -864,7 +864,7 @@ pub fn first_prompt(role_message: &str, note: Option<&str>, decisions: &Decision
         Decisions::User { address } => ("the user".to_owned(), address),
     };
     prompt.push_str(&format!(
-        "\n\nDo not ask interactive questions. When you need a decision, send it to {who} with session-bridge send_message(session_id=\"{address}\"), and continue with other work while you wait."
+        "\n\nDo not ask interactive questions. When you need a decision, send it to {who} with session-bridge send_message(session_id=\"{address}\"), and continue with other work while you wait. Run long jobs (builds, test suites, watches, servers) in the background by default, so messages from the user and other sessions are never blocked behind a command."
     ));
     prompt
 }

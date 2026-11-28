@@ -615,6 +615,9 @@ fn writes_the_first_prompt() {
     assert!(prompt.contains("Instructions from the user for this session:\nCheck the login flow."));
     assert!(prompt.contains("Do not ask interactive questions"));
     assert!(prompt.contains(
+        "Run long jobs (builds, test suites, watches, servers) in the background by default"
+    ));
+    assert!(prompt.contains(
         "this project's master lead with session-bridge send_message(session_id=\"claude:1\")"
     ));
     let user = Decisions::User {
