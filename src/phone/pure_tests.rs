@@ -4,7 +4,7 @@ use super::{
         Interface, host_allowed, host_name, is_lan_source, lan_addresses, origin_allowed,
         request_host, site_names,
     },
-    profile::mobileconfig,
+    profile::{install_page, mobileconfig, other_browser_first},
     replay::{Begin, KEEP_SECONDS, Replays, client_id, digest, phone_key},
     view::{pair_url, qr_rows},
 };
@@ -243,6 +243,43 @@ fn profile_carries_the_certificate() {
     assert_ne!(profile, mobileconfig(b"other", "sb-a.local"));
 }
 
+/* REQ-036: The install page links the profile for Safari, shows its address
+in a readonly field for other browsers (first for an iPhone browser other than
+Safari), escapes what it shows, and has no script and no fingerprint. */
+#[test]
+fn install_page_offers_safari_and_the_profile_address() {
+    let url = "http://192.168.1.23:47822/bridge.mobileconfig";
+    let page = install_page("sb-a.local", url, false);
+    assert!(page.contains(r#"<a class="install" href="/bridge.mobileconfig">"#));
+    assert!(page.contains(&format!(r#"readonly value="{url}""#)));
+    assert!(page.contains("sb-a.local over HTTPS"));
+    assert!(page.contains(r#"href="install.css""#));
+    assert!(!page.contains("<script"));
+    assert!(page.find("in-safari") < page.find("in-other"));
+    let other = install_page("sb-a.local", url, true);
+    assert!(other.find("in-other") < other.find("in-safari"));
+    let hostile = install_page("<b>", "http://x/\"><script>", false);
+    assert!(!hostile.contains("<b>") && !hostile.contains("<script"));
+    assert!(hostile.contains(r#"value="http://x/&quot;&gt;&lt;script&gt;""#));
+}
+
+/* REQ-036: Only an iPhone or iPad browser other than Safari moves the "copy
+into Safari" section first. */
+#[test]
+fn other_ios_browsers_see_the_copy_section_first() {
+    let safari = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
+    let chrome = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1";
+    let google = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) GSA/343.0 Mobile/15E148 Safari/604.1";
+    let webview = "Mozilla/5.0 (iPad; CPU OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148";
+    let android = "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36";
+    assert!(!other_browser_first(safari));
+    assert!(other_browser_first(chrome));
+    assert!(other_browser_first(google));
+    assert!(other_browser_first(webview));
+    assert!(!other_browser_first(android));
+    assert!(!other_browser_first(""));
+}
+
 /* REQ-036: The admin view offers the profile and an open pairing code for each LAN address, the default route's first, and the .local name only when there is no address. */
 #[test]
 fn view_links_per_address() {
@@ -275,7 +312,7 @@ fn view_links_per_address() {
     assert_eq!(shown.addresses.len(), 2);
     assert_eq!(
         shown.profile_url.as_deref(),
-        Some("http://192.168.1.123:47822/bridge.mobileconfig")
+        Some("http://192.168.1.123:47822/install")
     );
     assert_eq!(shown.profile_links[1].address, "10.8.0.2");
     let open = shown.offer.unwrap();

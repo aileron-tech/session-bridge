@@ -1,0 +1,42 @@
+/* Draft: the download port's /install page. Same tokens as phone.css. */
+:root {
+  color-scheme: light dark;
+  --bg: #f6f6f3; --panel: #ffffff; --text: #1d1d1f; --muted: #6e6e73;
+  --line: #d9d9d4; --accent: #0a66c2; --accent-text: #ffffff; --tap: 44px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1c1c1e; --panel: #2c2c2e; --text: #f2f2f7; --muted: #aeaeb2;
+    --line: #3a3a3c; --accent: #4a9eff; --accent-text: #0b0b0c;
+  }
+}
+* { box-sizing: border-box; }
+html { font: -apple-system-body; font-family: system-ui, -apple-system, sans-serif; }
+body {
+  margin: 0; background: var(--bg); color: var(--text); line-height: 1.45;
+  padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+           max(24px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+}
+main { max-width: 34rem; margin-inline: auto; }
+h1 { font-size: 1.5rem; line-height: 1.2; margin: 8px 0 4px; text-wrap: balance; }
+h2 { font-size: 1.0625rem; margin: 0 0 8px; }
+p, ol { margin: 0 0 10px; }
+ol { padding-inline-start: 1.4em; }
+li + li { margin-top: 8px; }
+.lead { color: var(--muted); margin-bottom: 16px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; }
+.install {
+  display: flex; align-items: center; justify-content: center; min-height: var(--tap);
+  border-radius: 10px; background: var(--accent); color: var(--accent-text);
+  font-weight: 600; text-decoration: none; padding: 10px 16px; margin-bottom: 10px;
+}
+.install:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+label { display: block; font-weight: 600; margin-bottom: 4px; }
+.link {
+  display: block; width: 100%; min-height: var(--tap); font: inherit; font-size: 0.9375rem;
+  color: var(--text); background: var(--bg); border: 1px solid var(--muted);
+  border-radius: 8px; padding: 8px 10px; margin-bottom: 6px;
+  -webkit-user-select: all; user-select: all;
+}
+.hint { color: var(--muted); font-size: 0.875rem; }
+.path { font-weight: 600; }

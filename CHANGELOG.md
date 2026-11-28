@@ -53,6 +53,11 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Fixes
 
+- Phone access: an iPhone whose default browser is Chrome could not install
+  the bridge's certificate, since iOS installs profiles only from Safari.
+  The certificate QR code now opens a page that installs it in Safari, or
+  shows the link to copy into Safari, and the admin page can download the
+  profile for AirDrop. Once trusted, the phone app works in Chrome too.
 - A phone that had tried to sign in too often could stay locked out for
   minutes, its retries using up the allowance again. It now waits the time
   the bridge asks for and then signs in.

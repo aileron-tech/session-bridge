@@ -177,6 +177,20 @@ async fn plain_get(address: SocketAddr, path: &str) -> (u16, Vec<u8>) {
     (status, response[split_at..].to_vec())
 }
 
+/// A GET with `headers` (one `Name: value` per line, each ending in CRLF):
+/// the status, the response head and the body.
+async fn get_with(address: SocketAddr, path: &str, headers: &str) -> (u16, String, String) {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let request = format!("GET {path} HTTP/1.1\r\n{headers}Connection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    let text = String::from_utf8_lossy(&response).into_owned();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let status = head.get(9..12).and_then(|s| s.parse().ok()).unwrap_or(0);
+    (status, head.to_ascii_lowercase(), body.to_owned())
+}
+
 fn inbox() -> (tempfile::TempDir, UnixListener, PathBuf) {
     let sockets = tempfile::Builder::new()
         .prefix("sb-ph-")
@@ -240,7 +254,7 @@ async fn phone_pairs_signs_in_and_calls_the_allowlist() {
     );
     assert_eq!(
         on["profile_url"],
-        format!("http://{first}:{}/bridge.mobileconfig", port + 1)
+        format!("http://{first}:{}/install", port + 1)
     );
 
     // The root certificate over plain HTTP matches the fingerprint the page shows.
@@ -517,4 +531,89 @@ async fn phone_pairs_signs_in_and_calls_the_allowlist() {
         .count();
     assert_eq!(copies, 1);
     a.stop().await;
+}
+
+/* REQ-036: The phone's certificate QR opens an install page on the download
+port: to LAN sources and a Host naming the laptop only, with its own CSP and
+no script, linking the profile for Safari and showing its address to copy from
+any other browser. The laptop's admin page serves the same profile, with its
+token, for AirDrop, and refuses while phone access is off. */
+#[tokio::test]
+async fn install_page_and_the_airdrop_profile() {
+    let Some(lan) = lan_address() else {
+        eprintln!(
+            "No private IPv4 address on this machine: phone access cannot be reached; skipped"
+        );
+        return;
+    };
+    let mut a = Node::new("a", None);
+    a.start().await;
+    let page = AdminPage::open(&a).await;
+    let admin = SocketAddr::from(([127, 0, 0, 1], page.port));
+    let token = format!("Authorization: Bearer {}\r\n", page.token);
+    let admin_host = format!("Host: 127.0.0.1:{}\r\n", page.port);
+    let path = "/phone/bridge.mobileconfig";
+
+    let (status, _, body) = get_with(admin, path, &format!("{admin_host}{token}")).await;
+    assert_eq!(status, 409, "{body}");
+    assert!(body.contains("Turn phone access on first"), "{body}");
+
+    let port = free_port_pair();
+    page.ok(json!({"method": "phone_access", "enabled": true, "port": port}))
+        .await;
+    let plain = SocketAddr::new(IpAddr::V4(lan), port + 1);
+    let named = format!("Host: {lan}:{}\r\n", port + 1);
+    let chrome = "User-Agent: Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0 Mobile/15E148 Safari/604.1\r\n";
+
+    let (status, head, body) = get_with(plain, "/install", &format!("{named}{chrome}")).await;
+    assert_eq!(status, 200, "{head}");
+    assert!(head.contains("content-type: text/html"), "{head}");
+    assert!(
+        head.contains("content-security-policy: default-src 'none'; style-src 'self'"),
+        "{head}"
+    );
+    assert!(body.contains(r#"href="/bridge.mobileconfig""#), "{body}");
+    assert!(
+        body.contains(&format!(
+            r#"readonly value="http://{lan}:{}/bridge.mobileconfig""#,
+            port + 1
+        )),
+        "{body}"
+    );
+    assert!(body.find("in-other") < body.find("in-safari"), "{body}");
+    assert!(!body.contains("<script"), "{body}");
+    let (status, head, _) = get_with(plain, "/install.css", &named).await;
+    assert_eq!(status, 200);
+    assert!(head.contains("content-type: text/css"), "{head}");
+
+    // A Host that does not name the laptop (DNS rebinding), and loopback.
+    let (status, _, _) = get_with(plain, "/install", "Host: evil.example:80\r\n").await;
+    assert_eq!(status, 403);
+    let loopback = SocketAddr::from(([127, 0, 0, 1], port + 1));
+    let (status, _, _) = get_with(loopback, "/install", &named).await;
+    assert_eq!(status, 403);
+
+    // The admin page's profile is the one the download port serves.
+    let (status, _, served) = get_with(plain, "/bridge.mobileconfig", &named).await;
+    assert_eq!(status, 200);
+    let (status, _, _) = get_with(admin, path, &admin_host).await;
+    assert_eq!(status, 401);
+    let (status, _, _) = get_with(admin, path, &format!("Host: evil.example\r\n{token}")).await;
+    assert_eq!(status, 403);
+    let (status, head, body) = get_with(admin, path, &format!("{admin_host}{token}")).await;
+    assert_eq!(status, 200, "{head}");
+    assert!(
+        head.contains("content-type: application/x-apple-aspen-config"),
+        "{head}"
+    );
+    assert!(
+        head.contains("filename=\"session-bridge.mobileconfig\""),
+        "{head}"
+    );
+    assert_eq!(body, served);
+
+    page.ok(json!({"method": "phone_access", "enabled": false}))
+        .await;
+    let (status, _, _) = get_with(admin, path, &format!("{admin_host}{token}")).await;
+    assert_eq!(status, 409);
 }

@@ -146,9 +146,29 @@ one).
   script-src 'self'; ...`), `X-Frame-Options: DENY`, `Referrer-Policy:
   no-referrer`, `X-Content-Type-Options: nosniff`, HSTS and `Cache-Control:
   no-store`. No third-party resources.
-- The download port serves only `/bridge.mobileconfig` (iOS profile with a
+- The download port serves only `/install` (the install page, below),
+  `/install.css`, `/bridge.mobileconfig` (iOS profile with a
   `com.apple.security.root` payload) and `/bridge.crt` (DER, for Android),
   to the same LAN sources.
+- `/install` answers only a `Host` that names the download port (a current
+  LAN address or the `.local` name, as above), with CSP `default-src 'none';
+  style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors
+  'none'` and no script. iOS installs a profile only from Safari, and the
+  camera opens a QR link in the default browser (often Chrome), so the page
+  links the profile for Safari and shows its address
+  (`http://<Host>/bridge.mobileconfig`) in a readonly field to copy into
+  Safari; there is no copy button, since the clipboard API needs HTTPS. For
+  an iPhone or iPad browser other than Safari (`CriOS`, `FxiOS`, `EdgiOS`,
+  `OPiOS`, `GSA/`, or no `Safari/`) that section comes first; the User-Agent
+  only reorders the page. It never shows the fingerprint: the page arrives
+  over plain HTTP, so only the laptop screen vouches for it. Once the root
+  is trusted, Chrome on iOS uses the same system trust store, so the phone
+  app works in any browser.
+- The loopback admin page serves the same profile at
+  `GET /phone/bridge.mobileconfig` with its token (`Authorization: Bearer`,
+  Host and Origin checked as for `/api/call`), for the user to AirDrop it to
+  the iPhone (iOS installs an AirDropped profile without a browser); `409`
+  while phone access is off.
 - Body limit 64 KiB (messages are at most 16000 bytes).
 
 ## Pairing
@@ -158,9 +178,10 @@ Pairing is the user's action on the laptop's admin page, as for laptops
 
 1. **Trust the bridge.** The admin page shows the root's fingerprint
    (SHA-256 as 32 hex pairs, as iOS shows it, and its short form: the first
-   8 pairs) and a QR code for `http://<lan-ip>:47822/bridge.mobileconfig`
+   8 pairs) and a QR code for the install page `http://<lan-ip>:47822/install`
    (one per LAN address when the laptop has several; the default route's
-   first, so the user picks the one on the phone's network).
+   first, so the user picks the one on the phone's network), and a
+   "Download profile for AirDrop" button.
    The download is not trusted: during the iOS install the user compares the
    fingerprint iOS shows with the one on the laptop screen, then turns on
    full trust in Settings > General > About > Certificate Trust Settings.
@@ -203,7 +224,8 @@ profile_qr?, profile_links, offer?: {id, code, url, qr, links, expires_in,
 state}, devices: [{id, name, key, paired_at, last_seen?, last_address?,
 sessions}], max_devices}}`. `address` is the default route's LAN address,
 `addresses` all of them in order; `profile_links` and `offer.links` are
-`[{address, url, qr}]`, one per address, and `profile_url`/`profile_qr`,
+`[{address, url, qr}]`, one per address (a profile link is the install
+page), and `profile_url`/`profile_qr`,
 `url`/`qr` repeat the first. An ended offer has no links. `fingerprint` is
 the root's. QR codes are rows of `0`/`1` without a quiet zone.
 
@@ -406,7 +428,11 @@ Pure token buckets (`src/phone/limits.rs`):
   offer up; right code, laptop acceptance, sign-in; allowed and refused
   calls; schedules without other crontab lines; a repeated `client_id`
   delivered once (phone and admin page); a nonce is single use; unpairing
-  ends the session; off closes the port. The test is skipped, with a
+  ends the session; off closes the port. The install page answers a LAN
+  source with a Host naming the laptop (CSP, no script, the profile's
+  address, the copy section first for iOS Chrome), refuses another Host and
+  loopback; the admin page's AirDrop profile needs the token, matches the
+  download port's, and is 409 while off. The tests are skipped, with a
   message, on a machine without a private IPv4 address.
 
 ## Real-device checks

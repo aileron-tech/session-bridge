@@ -10,7 +10,7 @@ use super::{
         session_valid, short_hex_fingerprint, validate_name,
     },
     net::{host_allowed, is_lan_source, origin_allowed, request_host, site_names},
-    profile::mobileconfig,
+    profile::{install_page, mobileconfig, other_browser_first},
     replay::{Begin, client_id, digest, phone_key},
     server::PhoneClient,
     service::{Shared, local_interfaces, lock, now, now_ms, random_bytes},
@@ -37,6 +37,9 @@ use std::{
 const PAGE: &str = include_str!("web/index.html");
 const SCRIPT: &str = include_str!("web/phone.js");
 const STYLE: &str = include_str!("web/phone.css");
+const INSTALL_STYLE: &str = include_str!("web/install.css");
+/// The `/install` page: its own stylesheet, no script (REQ-036).
+const INSTALL_POLICY: &str = "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const MANIFEST: &str = include_str!("web/manifest.webmanifest");
 const ICON: &str = include_str!("../admin/icon.svg");
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -518,6 +521,7 @@ pub(super) async fn forget(State(phone): State<Phone>, headers: HeaderMap) -> Re
 
 #[derive(Clone)]
 pub(super) struct Profile {
+    pub(super) shared: Arc<Shared>,
     pub(super) cert_der: Arc<Vec<u8>>,
     pub(super) host: String,
     pub(super) closed: Arc<AtomicBool>,
@@ -540,6 +544,76 @@ fn download(
     }
     set.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+}
+/// The download port's response headers for a page: no framing, no
+/// referrer, no caching, no sniffing, and `policy`.
+fn page_headers(mut response: Response, kind: &'static str, policy: &'static str) -> Response {
+    let set = response.headers_mut();
+    set.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+    set.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(policy),
+    );
+    set.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    set.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    set.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    set.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+/// The install page (REQ-036): to LAN sources, while phone access is on, for
+/// a `Host` that names this download port (one of the laptop's current LAN
+/// addresses or its `.local` name), which also gives the profile's address.
+pub(super) async fn install(
+    State(profile): State<Profile>,
+    ConnectInfo(client): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if profile.closed.load(Ordering::SeqCst) || !is_lan_source(client.ip(), &local_interfaces()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let names = site_names(&profile.shared.addresses(), &profile.host);
+    let port = lock(&profile.shared.book).port().wrapping_add(1);
+    let Some(named) = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .filter(|value| host_allowed(Some(value), &names, port))
+    else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let body = install_page(
+        &profile.host,
+        &format!("http://{}/bridge.mobileconfig", named.to_ascii_lowercase()),
+        other_browser_first(agent),
+    );
+    page_headers(
+        body.into_response(),
+        "text/html; charset=utf-8",
+        INSTALL_POLICY,
+    )
+}
+/// The install page's stylesheet, to the same sources.
+pub(super) async fn install_style(
+    State(profile): State<Profile>,
+    ConnectInfo(client): ConnectInfo<SocketAddr>,
+) -> Response {
+    if profile.closed.load(Ordering::SeqCst) || !is_lan_source(client.ip(), &local_interfaces()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    page_headers(
+        INSTALL_STYLE.into_response(),
+        "text/css; charset=utf-8",
+        INSTALL_POLICY,
+    )
 }
 pub(super) async fn profile_file(
     State(profile): State<Profile>,

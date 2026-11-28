@@ -28,7 +28,7 @@ pub struct PhonesView {
     pub profile_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_qr: Option<Vec<String>>,
-    /// The profile download per address (the first is `profile_url`).
+    /// The install page per address (the first is `profile_url`).
     #[serde(default)]
     pub profile_links: Vec<LinkView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -121,8 +121,10 @@ pub fn pair_url(address: &str, port: u16, code: &str, cert_der: &[u8]) -> String
     format!("https://{address}:{port}/#pair={code}&fp={fp}")
 }
 
+/// The install page on the download port (REQ-036): it links the profile
+/// for Safari and shows its address to copy from any other browser.
 pub fn profile_url(address: &str, port: u16) -> String {
-    format!("http://{address}:{}/bridge.mobileconfig", port + 1)
+    format!("http://{address}:{}/install", port + 1)
 }
 
 fn link(address: &str, url: String) -> LinkView {

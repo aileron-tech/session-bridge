@@ -2271,8 +2271,24 @@ function confirmPhone(accept) {
   phonesCall({ method: "phone_confirm", id: offer.id, accept }, accept ? "Phone paired." : "Phone declined.");
 }
 
+// The trust profile as a file to AirDrop: the route needs the bearer token,
+// which a plain link cannot send, so it is fetched and saved from a blob.
+async function downloadPhoneProfile() {
+  try {
+    const response = await fetch("/phone/bridge.mobileconfig", { headers: { Authorization: `Bearer ${token}` } });
+    if (!response.ok) throw new Error((await response.text()).trim() || `The profile download failed (${response.status}).`);
+    const url = URL.createObjectURL(await response.blob());
+    Object.assign(document.createElement("a"), { href: url, download: "session-bridge.mobileconfig" }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    $("phones-note").textContent = "Profile downloaded. AirDrop the file to the iPhone.";
+  } catch (error) {
+    $("phones-note").textContent = error.message;
+  }
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   $("phones-switch").addEventListener("submit", togglePhones);
+  $("phones-airdrop").addEventListener("click", downloadPhoneProfile);
   $("phones-offer").addEventListener("click", () => phonesCall({ method: "phone_offer" }, "Scan the code with the phone."));
   $("phones-accept").addEventListener("click", () => confirmPhone(true));
   $("phones-decline").addEventListener("click", () => confirmPhone(false));

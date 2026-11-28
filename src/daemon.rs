@@ -215,6 +215,11 @@ impl Control {
         }
         self.reply(request, false).await
     }
+    /// The phone profile for the admin page's AirDrop download, while phone
+    /// access is on (REQ-036); the admin page checked its token.
+    pub fn phone_profile(&self) -> Option<String> {
+        self.phone.profile()
+    }
     /// A request from the admin page, which checked its token and allowlist.
     /// The page starts and closes sessions as the user, never as a session.
     pub async fn call_admin(&self, request: Request) -> Reply {

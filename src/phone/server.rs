@@ -4,8 +4,8 @@
 //! local network are dropped before TLS.
 use super::{
     api::{
-        Phone, Profile, call, certificate_file, challenge, forget, icon, manifest, page, pair,
-        pair_poll, profile_file, script, session, style,
+        Phone, Profile, call, certificate_file, challenge, forget, icon, install, install_style,
+        manifest, page, pair, pair_poll, profile_file, script, session, style,
     },
     crypto,
     idle::{IDLE, Idle},
@@ -322,9 +322,12 @@ async fn start_listeners(shared: Arc<Shared>, control: Control) -> Result<(Runni
     });
 
     let profile = Router::new()
+        .route("/install", get(install))
+        .route("/install.css", get(install_style))
         .route("/bridge.mobileconfig", get(profile_file))
         .route("/bridge.crt", get(certificate_file))
         .with_state(Profile {
+            shared: shared.clone(),
             cert_der: Arc::new(cert_der.clone()),
             host: host.clone(),
             closed: closed.clone(),

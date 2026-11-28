@@ -206,6 +206,15 @@ impl PhoneService {
     pub fn shared(&self) -> Arc<Shared> {
         self.shared.clone()
     }
+    /// The root's iOS profile, the same the download port serves, while the
+    /// listener runs (REQ-036): the admin page offers it for AirDrop.
+    pub fn profile(&self) -> Option<String> {
+        let cert = {
+            let runtime = lock(&self.shared.runtime);
+            runtime.cert_der.clone().filter(|_| runtime.listening)?
+        };
+        Some(super::profile::mobileconfig(&cert, &self.shared.host()))
+    }
     /// Starts the listener after a restart when phone access was left on.
     pub async fn resume(&self, control: Control, label: &str) {
         *lock(&self.shared.host) = host_name(label);

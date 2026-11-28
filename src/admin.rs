@@ -62,6 +62,7 @@ pub fn start(control: Control) -> Result<Admin> {
         .route("/admin.css", get(style))
         .route("/icon.svg", get(icon))
         .route("/api/call", post(call))
+        .route("/phone/bridge.mobileconfig", get(phone_profile))
         .with_state(Page {
             control,
             token: Arc::new(token),
@@ -226,6 +227,31 @@ async fn style(State(page): State<Page>, headers: HeaderMap) -> Response {
 }
 async fn icon(State(page): State<Page>, headers: HeaderMap) -> Response {
     asset(&page, &headers, "image/svg+xml", ICON)
+}
+/// The phone profile for AirDrop (REQ-036): the page fetches it with its
+/// token, like a call; 409 while phone access is off.
+async fn phone_profile(State(page): State<Page>, headers: HeaderMap) -> Response {
+    if !local_host(&headers, page.port) || !same_origin(&headers, page.port) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !authorized(&headers, &page.token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(profile) = page.control.phone_profile() else {
+        return (StatusCode::CONFLICT, "Turn phone access on first").into_response();
+    };
+    let mut response = profile.into_response();
+    let set = response.headers_mut();
+    set.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/x-apple-aspen-config"),
+    );
+    set.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static("attachment; filename=\"session-bridge.mobileconfig\""),
+    );
+    set.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 async fn call(State(page): State<Page>, headers: HeaderMap, body: Bytes) -> Response {
     if !local_host(&headers, page.port) || !same_origin(&headers, page.port) {
