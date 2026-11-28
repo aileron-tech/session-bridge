@@ -31,6 +31,7 @@ pub mod schedule;
 pub mod spawn;
 pub mod store;
 pub mod team;
+pub(crate) mod text;
 pub mod transport;
 pub mod tray;
 pub mod update;
