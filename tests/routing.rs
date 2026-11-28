@@ -151,7 +151,7 @@ fn bind(path: &Path) -> UnixListener {
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
     listener
 }
-/* REQ-011: Allow native App Server startup/RPC drain before requiring process exit. */
+/* REQ-003: Stop the service with SIGTERM and wait for its exit, so a restart resumes from the durable store. */
 async fn stop(child: &mut Child) {
     unsafe {
         libc::kill(child.id().unwrap() as i32, libc::SIGTERM);
