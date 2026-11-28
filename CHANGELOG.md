@@ -7,6 +7,11 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Changes
 
+- Roles: the preset master role no longer names "four Terra coding agents";
+  it coordinates the coding agents of the project. An existing master role
+  is yours and keeps its text.
+- Roles: the built-in root role now says to close sessions that have no
+  current task and start them again when work needs them.
 - Issues: sessions track their project's work as issues from defined to
   released with five new tools (`create_issue`, `update_issue`,
   `move_issue`, `list_issues` with ranked search, `show_issue`); moves are
