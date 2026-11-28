@@ -1,5 +1,8 @@
 use super::*;
-use crate::domain::{Provider, SessionId};
+use crate::{
+    domain::{Delivery, Provider, SessionId},
+    store::{self, Envelope},
+};
 use uuid::Uuid;
 
 fn envelope(delivery: Delivery) -> Envelope {
@@ -19,33 +22,12 @@ fn envelope(delivery: Delivery) -> Envelope {
     }
 }
 
-/* REQ-039: Only messages still in flight carry over; finished ones stay behind. */
-#[test]
-fn carries_only_unfinished_messages() {
-    for state in [
-        Delivery::Pending { reason: "x".into() },
-        Delivery::Dispatching,
-        Delivery::Queued,
-        Delivery::Forwarded { host: "b".into() },
-        Delivery::Held { reason: "x".into() },
-    ] {
-        assert!(unfinished(&state), "{state:?}");
-    }
-    for state in [
-        Delivery::Delivered,
-        Delivery::Refused { reason: "x".into() },
-        Delivery::Uncertain { reason: "x".into() },
-    ] {
-        assert!(!unfinished(&state), "{state:?}");
-    }
-}
-
 /* REQ-039: The first start copies the config files and folders into the data
-folder and starts the history with the unfinished messages; runtime files and
-finished messages stay behind, the old folder is left as it was, and a data
-folder that exists is never touched. */
+folder and starts with an empty history; runtime files and old messages, even
+those still in flight, stay behind, the old folder is left as it was, and a
+data folder that exists is never touched. */
 #[test]
-fn first_start_copies_config_and_unfinished_messages() {
+fn first_start_copies_config_and_starts_an_empty_history() {
     let home = tempfile::tempdir().unwrap();
     let old = home.path().join("old");
     let data = home.path().join(".session-bridge");
@@ -68,13 +50,7 @@ fn first_start_copies_config_and_unfinished_messages() {
     }
 
     let outcome = prepare(&old, &data).unwrap();
-    assert_eq!(
-        outcome,
-        Outcome::Copied {
-            files: 3,
-            unfinished: 1
-        }
-    );
+    assert_eq!(outcome, Outcome::Copied { files: 3 });
     assert_eq!(
         fs::read_to_string(data.join("roles/qa.md")).unwrap(),
         "You test."
@@ -88,13 +64,14 @@ fn first_start_copies_config_and_unfinished_messages() {
         .unwrap()
         .messages()
         .unwrap();
-    assert_eq!(history.len(), 1);
-    assert_eq!(history[0].message_id, waiting.message_id);
-    assert!(
-        old.join("messages")
-            .join(format!("{}.json", done.message_id))
-            .is_file()
-    );
+    assert!(history.is_empty(), "messages were carried over");
+    for e in [&waiting, &done] {
+        assert!(
+            old.join("messages")
+                .join(format!("{}.json", e.message_id))
+                .is_file()
+        );
+    }
     assert!(!home.path().join(".session-bridge.migrating").exists());
 
     fs::write(data.join("user.json"), "changed").unwrap();
@@ -106,7 +83,7 @@ fn first_start_copies_config_and_unfinished_messages() {
 }
 
 /* REQ-039: Without an old folder, or with one that holds only runtime files
-(a new install), the data folder simply starts empty. */
+or old messages, the data folder simply starts empty. */
 #[test]
 fn starts_fresh_without_old_data() {
     let home = tempfile::tempdir().unwrap();
@@ -119,39 +96,12 @@ fn starts_fresh_without_old_data() {
     fs::create_dir_all(&runtime).unwrap();
     fs::write(runtime.join("daemon.lock"), "").unwrap();
     assert_eq!(prepare(&runtime, &data).unwrap(), Outcome::Fresh);
+    fs::create_dir_all(runtime.join("messages")).unwrap();
+    store::write_json(
+        &runtime.join("messages").join("old.json"),
+        &envelope(Delivery::Pending { reason: "x".into() }),
+    )
+    .unwrap();
+    assert_eq!(prepare(&runtime, &data).unwrap(), Outcome::Fresh);
     assert!(!data.exists());
-}
-
-/* REQ-039: A bridge whose data folder is its state folder (SESSION_BRIDGE_STATE)
-carries the unfinished messages of its own messages/ folder into the history
-in place, oldest first, once; messages/ is left as it is. */
-#[test]
-fn carries_unfinished_messages_in_place() {
-    let home = tempfile::tempdir().unwrap();
-    let data = home.path().join("state");
-    platform::ensure_private_dir(&data).unwrap();
-    fs::create_dir_all(data.join("messages")).unwrap();
-    let mut later = envelope(Delivery::Queued);
-    later.created_at = 9;
-    let earlier = envelope(Delivery::Pending { reason: "x".into() });
-    let done = envelope(Delivery::Uncertain { reason: "x".into() });
-    for e in [&later, &earlier, &done] {
-        store::write_json(
-            &data.join("messages").join(format!("{}.json", e.message_id)),
-            e,
-        )
-        .unwrap();
-    }
-    assert_eq!(carry_in_place(&data).unwrap(), Some(2));
-    let history = Store::open(data.clone()).unwrap().messages().unwrap();
-    let ids: Vec<Uuid> = history.iter().map(|m| m.message_id).collect();
-    assert_eq!(ids, [earlier.message_id, later.message_id]);
-    assert_eq!(fs::read_dir(data.join("messages")).unwrap().count(), 3);
-    assert!(!data.join("history.jsonl.tmp").exists());
-    // Once there is a history, it is never carried again.
-    assert_eq!(carry_in_place(&data).unwrap(), None);
-    let empty = home.path().join("new");
-    fs::create_dir_all(&empty).unwrap();
-    assert_eq!(carry_in_place(&empty).unwrap(), None);
-    assert!(!empty.join(store::HISTORY).exists());
 }

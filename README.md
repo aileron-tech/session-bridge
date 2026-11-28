@@ -631,14 +631,13 @@ history as `history.jsonl`, one line appended per change of a message (the last
 line of a message is its state). The control socket, lock and logs stay in
 `~/.local/state/session-bridge/`. On its first start in `~/.session-bridge/`
 the installed bridge copies the config from `~/.local/state/session-bridge/`
-and carries over the messages still in flight (pending, queued, forwarded,
-held); finished messages stay in the old folder, which is left as it was. A
-bridge with `SESSION_BRIDGE_STATE` keeps everything in that folder, and carries
-the messages still in flight from its old `messages/` folder into its history.
-Going back to an older release reads the old folder again, which may resend
-messages this version already delivered. A history line that cannot be read
-(other than a last line cut short by a crash or a power loss) stops the start;
-the error, `history.jsonl line N: ...`, is in
+and starts with an empty history: no message is carried over, not even one
+still waiting, and the old folder is left as it was. A bridge with
+`SESSION_BRIDGE_STATE` keeps everything in that folder and also starts its
+history empty beside an old `messages/` folder. Going back to an older release
+reads the old folder again, which may send the messages still waiting there.
+A history line that cannot be read (other than a last line cut short by a
+crash or a power loss) stops the start; the error, `history.jsonl line N: ...`, is in
 `~/.local/state/session-bridge/daemon.stderr.log` (or the state folder's log).
 To recover, look at line N of `~/.session-bridge/history.jsonl`; to start
 without that history, move the file aside. The bridge does not guess an older

@@ -302,10 +302,11 @@ async fn pending_message_to_an_ended_session_is_refused() {
 }
 
 /* REQ-039: The first start of the installed bridge copies the config from the
-old state folder into ~/.session-bridge and delivers the message that was still
-pending there; the old folder is left as it was. */
+old state folder into ~/.session-bridge and starts an empty history: the message
+still pending there is not carried over or sent; the old folder is left as it
+was. */
 #[tokio::test]
-async fn first_start_carries_config_and_pending_work_to_the_data_folder() {
+async fn first_start_copies_config_and_leaves_old_messages_behind() {
     let h = Harness::new();
     let old = h.home.path().join(".local/state/session-bridge");
     fs::create_dir_all(old.parent().unwrap()).unwrap();
@@ -318,7 +319,7 @@ async fn first_start_carries_config_and_pending_work_to_the_data_folder() {
         "message_id": id,
         "sender": {"provider": "claude", "id": h.sender_id.trim_start_matches("claude:")},
         "recipient": {"provider": "claude", "id": h.target_id.trim_start_matches("claude:")},
-        "message": "Carried across the move",
+        "message": "Left behind by the move",
         "delivery": {"state": "pending", "reason": "offline"},
         "created_at": 1,
     });
@@ -330,29 +331,31 @@ async fn first_start_carries_config_and_pending_work_to_the_data_folder() {
     });
     store::write_json(&old.join("sessions.json"), &sessions).unwrap();
     let mut child = h.start().await;
-    let delivered = receive(h.target.as_ref().unwrap()).await;
     assert!(
-        delivered
-            .message
-            .unwrap()
-            .content
-            .contains("Carried across the move")
+        timeout(Duration::from_secs(5), h.target.as_ref().unwrap().accept())
+            .await
+            .is_err(),
+        "an old message was sent"
     );
     let data = h.data();
     let kept: serde_json::Value =
         serde_json::from_slice(&fs::read(data.join("user.json")).unwrap()).unwrap();
     assert_eq!(kept, user);
-    assert!(data.join(store::HISTORY).is_file());
+    let history = fs::read_to_string(data.join(store::HISTORY)).unwrap_or_default();
+    assert!(
+        !history.contains(&id.to_string()),
+        "an old message was carried"
+    );
     assert!(old_file.is_file(), "the old folder was changed");
     assert!(!data.join("messages").exists());
     stop(&mut child).await;
 }
 
-/* REQ-039: A bridge on its own state folder (SESSION_BRIDGE_STATE) carries
-the pending message an older version left in messages/ into its history in
-place and delivers it; messages/ is left as it is. */
+/* REQ-039: A bridge on its own state folder (SESSION_BRIDGE_STATE) starts an
+empty history beside the messages/ folder an older version left: the pending
+message there is not carried or sent, and messages/ is left as it is. */
 #[tokio::test]
-async fn own_state_folder_carries_old_pending_work_in_place() {
+async fn own_state_folder_leaves_old_messages_behind() {
     let h = Harness::new();
     let state = h.home.path().join("own-state");
     store::ensure_private_dir(&state).unwrap();
@@ -362,7 +365,7 @@ async fn own_state_folder_carries_old_pending_work_in_place() {
         "message_id": id,
         "sender": {"provider": "claude", "id": h.sender_id.trim_start_matches("claude:")},
         "recipient": {"provider": "claude", "id": h.target_id.trim_start_matches("claude:")},
-        "message": "Carried in place",
+        "message": "Left in place",
         "delivery": {"state": "pending", "reason": "offline"},
         "created_at": 1,
     });
@@ -370,15 +373,17 @@ async fn own_state_folder_carries_old_pending_work_in_place() {
     store::write_json(&old_file, &pending).unwrap();
     let before = fs::read(&old_file).unwrap();
     let mut child = h.start_with(Some(&state)).await;
-    let delivered = receive(h.target.as_ref().unwrap()).await;
     assert!(
-        delivered
-            .message
-            .unwrap()
-            .content
-            .contains("Carried in place")
+        timeout(Duration::from_secs(5), h.target.as_ref().unwrap().accept())
+            .await
+            .is_err(),
+        "an old message was sent"
     );
-    assert!(state.join(store::HISTORY).is_file());
+    let history = fs::read_to_string(state.join(store::HISTORY)).unwrap_or_default();
+    assert!(
+        !history.contains(&id.to_string()),
+        "an old message was carried"
+    );
     assert_eq!(
         fs::read(&old_file).unwrap(),
         before,

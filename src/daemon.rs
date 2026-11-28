@@ -963,8 +963,8 @@ pub async fn run(config: Config) -> Result<()> {
     // The installed bridge's first start in its data folder (REQ-039).
     if config.supervised {
         match crate::migrate::prepare(&config.state, &config.data)? {
-            crate::migrate::Outcome::Copied { files, unfinished } => eprintln!(
-                "Started {}: copied {files} config files and {unfinished} unfinished messages from {}",
+            crate::migrate::Outcome::Copied { files } => eprintln!(
+                "Started {}: copied {files} config files from {}; the message history starts empty",
                 config.data.display(),
                 config.state.display()
             ),
@@ -975,15 +975,6 @@ pub async fn run(config: Config) -> Result<()> {
         }
     }
     let store = Store::open(config.data.clone())?;
-    // A bridge whose data folder is its state folder keeps the messages an
-    // older version left in messages/ (REQ-039).
-    if let Some(carried) = crate::migrate::carry_in_place(&config.data)? {
-        eprintln!(
-            "Carried {carried} unfinished messages from {} into {}",
-            config.data.join("messages").display(),
-            store::HISTORY
-        );
-    }
     // Under the lock and before any save (REQ-039).
     match store.tidy_history()? {
         store::Tidied::Nothing => {}
