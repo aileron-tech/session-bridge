@@ -170,6 +170,61 @@ async fn user_writes_to_sessions_and_reads_replies() {
     a.stop().await;
 }
 
+/* REQ-019: Messages saved within one second list in the order this bridge first
+saw them, with rising seq, on every listing and after a restart. */
+#[tokio::test]
+async fn same_second_messages_list_in_first_seen_order() {
+    let (_sockets, dir) = private_dir();
+    let session_inbox = inbox(&dir, "a.sock");
+    let mut a = Node::new("a", Some(&session_inbox.path));
+    a.start().await;
+    let page = AdminPage::open(&a).await;
+    let (user, _) = messages(&page).await;
+    let sent: Vec<String> = (1..=25).map(|n| format!("burst {n}")).collect();
+    for text in &sent {
+        match a
+            .rpc(Request::Send {
+                sender: a.session.clone(),
+                session_id: user.clone(),
+                message: text.clone(),
+                project: None,
+            })
+            .await
+        {
+            Reply::Receipt { .. } => {}
+            other => panic!("Send failed: {other:?}"),
+        }
+    }
+    // The reply lists newest first.
+    let burst = |listed: Vec<Value>| -> (Vec<String>, Vec<u64>) {
+        let rows: Vec<(String, u64)> = listed
+            .iter()
+            .rev()
+            .filter_map(|m| {
+                let text = m["message"].as_str()?;
+                let sent = sent.iter().find(|s| text.ends_with(s.as_str()))?;
+                Some((sent.clone(), m["seq"].as_u64().expect("seq")))
+            })
+            .collect();
+        rows.into_iter().unzip()
+    };
+    let (texts, seqs) = burst(messages(&page).await.1);
+    assert_eq!(texts, sent);
+    assert!(seqs.windows(2).all(|w| w[0] < w[1]), "{seqs:?}");
+    assert_eq!(
+        burst(messages(&page).await.1),
+        (texts, seqs),
+        "next listing"
+    );
+
+    a.stop().await;
+    a.start().await;
+    let page = AdminPage::open(&a).await;
+    let (after, numbers) = burst(messages(&page).await.1);
+    assert_eq!(after, sent, "after a restart");
+    assert!(numbers.windows(2).all(|w| w[0] < w[1]), "{numbers:?}");
+}
+
 /* REQ-019: Only the admin page writes as the user: the control socket refuses
 user sends, agents cannot name the user as their sender, and the page cannot
 send as an agent. */

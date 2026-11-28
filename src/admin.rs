@@ -440,6 +440,7 @@ mod tests {
             created_at: 7,
             channel: None,
             scheduled: false,
+            seq: 1,
         };
         let page = page_reply(Reply::Messages {
             user,

@@ -66,6 +66,26 @@ pub struct History {
     /// How the start makes the file end with a whole line, when it does not.
     pub repair: Option<Repair>,
 }
+/// The order in which this bridge first saved its messages (REQ-019): the
+/// history's first-seen order on load, then each new message after them.
+/// Derived on every start, never stored; a message it has not seen is 0.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FirstSeen {
+    order: std::collections::HashMap<Uuid, u64>,
+    last: u64,
+}
+impl FirstSeen {
+    /// Numbers `id` after every message seen so far; one seen before keeps its number.
+    pub fn note(&mut self, id: Uuid) -> u64 {
+        *self.order.entry(id).or_insert_with(|| {
+            self.last += 1;
+            self.last
+        })
+    }
+    pub fn of(&self, id: &Uuid) -> u64 {
+        self.order.get(id).copied().unwrap_or(0)
+    }
+}
 /// The end of a history a crash or power loss left: the file is cut at
 /// `offset` and, with `newline`, its whole last line ended with a newline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -706,6 +726,65 @@ mod tests {
         let first = Store::open(root.clone()).unwrap().user().unwrap();
         assert_eq!(first.provider, crate::domain::Provider::User);
         assert_eq!(Store::open(root).unwrap().user().unwrap(), first);
+    }
+    /* REQ-019: First-seen numbers follow the order messages are noted; a message noted again keeps its number. */
+    #[test]
+    fn first_seen_numbers_in_noting_order() {
+        let [a, b, c] = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+        let mut seen = FirstSeen::default();
+        assert_eq!(
+            [seen.note(a), seen.note(b), seen.note(a), seen.note(c)],
+            [1, 2, 1, 3]
+        );
+        assert_eq!(
+            [
+                seen.of(&a),
+                seen.of(&b),
+                seen.of(&c),
+                seen.of(&Uuid::new_v4())
+            ],
+            [1, 2, 3, 0]
+        );
+    }
+    /* REQ-019: Messages saved within one second keep their first-seen order across a restart, also after a later state of one of them. */
+    #[test]
+    fn same_second_messages_keep_first_seen_order_across_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let store = Store::open(root.clone()).unwrap();
+        let party = || SessionId {
+            provider: crate::domain::Provider::Claude,
+            id: Uuid::new_v4(),
+        };
+        let sent: Vec<Envelope> = (0..25)
+            .map(|n| Envelope {
+                message_id: Uuid::new_v4(),
+                sender: party(),
+                recipient: party(),
+                message: format!("burst {n}"),
+                project: None,
+                delivery: Delivery::Pending {
+                    reason: "offline".into(),
+                },
+                created_at: 100,
+                scheduled: false,
+            })
+            .collect();
+        for envelope in &sent {
+            store.save(envelope).unwrap();
+        }
+        let mut first = sent[0].clone();
+        first.delivery = Delivery::Delivered;
+        store.save(&first).unwrap();
+
+        let mut seen = FirstSeen::default();
+        let reopened = Store::open(root).unwrap().messages().unwrap();
+        for envelope in &reopened {
+            seen.note(envelope.message_id);
+        }
+        let numbers: Vec<u64> = sent.iter().map(|e| seen.of(&e.message_id)).collect();
+        assert_eq!(numbers, (1..=25).collect::<Vec<u64>>());
+        assert_eq!(reopened[0].delivery, Delivery::Delivered);
     }
     /* REQ-006: State directories must not redirect writes through a symlink. */
     #[cfg(unix)]

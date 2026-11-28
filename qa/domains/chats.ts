@@ -45,6 +45,65 @@ export const chats: Domain = {
       });
     },
 
+    /* REQ-019: messages sent in quick succession, many within one second, read in the order they were sent. */
+    "dm.order": async (ctx) => {
+      const name = ctx.uid("ord");
+      const tag = ctx.uid("o");
+      const count = 25;
+      await ctx.step("start a stand-in session", () => ctx.bridge.addClaude(name, "qa-chat"));
+      await ctx.step("open the conversation", () => openConversation(ctx, name));
+      await ctx.step(`send ${count} messages quickly`, async () => {
+        for (let i = 1; i <= count; i++) {
+          await send(ctx, `${tag} burst ${i}`);
+          await ctx.page.textContains("#thread", `${tag} burst ${i}`);
+        }
+      });
+      await ctx.step("the thread shows them in send order, also after the next refresh", async () => {
+        const shown = () => ctx.page.evaluate((t: string) =>
+          [...document.querySelectorAll("#thread .msg__body")].map((b) => b.textContent ?? "").filter((s) => s.startsWith(t)).map((s) => Number(s.split(" ").pop())), `${tag} burst`);
+        const want = JSON.stringify(Array.from({ length: count }, (_, i) => i + 1));
+        ctx.expect(JSON.stringify(await shown()) === want, `order ${JSON.stringify(await shown())}`);
+        await Bun.sleep(3000);
+        ctx.expect(JSON.stringify(await shown()) === want, `order after refresh ${JSON.stringify(await shown())}`);
+      });
+    },
+
+    /* REQ-019: within one second the thread follows the bridge's first-seen order (seq), whatever order the reply lists them in. */
+    "order.ties": async (ctx) => {
+      await ctx.step("open the page", () => ctx.open("chats"));
+      const order = (reply: object[]) => ctx.page.evaluate((r: any[]) => {
+        const page = window as any; // admin.js is a classic script: its functions are globals
+        return page.groupPosts(r.slice().sort(page.chronological)).map((m: any) => m.message);
+      }, reply);
+      const id = (provider: string, name: string) => ({ provider, id: name });
+      const msg = (seq: number | undefined, from: string, text: string, extra: object = {}) => ({
+        message_id: `m${seq}-${text}`, sender: from === "you" ? id("user", "u1") : id("claude", from), sender_label: from,
+        recipient: id("claude", "s1"), recipient_label: "s1", message: text, delivery: { state: "delivered" }, created_at: 100, seq, ...extra,
+      });
+      const shuffle = <T>(xs: T[]) => xs.map((x) => [Math.random(), x] as const).sort((a, b) => a[0] - b[0]).map(([, x]) => x);
+      const same = async (what: string, reply: object[], want: string[]) => {
+        for (const listed of [reply, reply.slice().reverse(), shuffle(reply)]) {
+          const got = await order(listed);
+          ctx.expect(JSON.stringify(got) === JSON.stringify(want), `${what}: ${JSON.stringify(got)}`);
+        }
+      };
+      await ctx.step("a question and its answer in one second, in both reply orders", () =>
+        same("question/answer", [msg(1, "you", "question"), msg(2, "s1", "answer")], ["question", "answer"]));
+      await ctx.step("two agents in one second", () =>
+        same("two agents", [msg(3, "a1", "first"), msg(4, "a2", "second")], ["first", "second"]));
+      await ctx.step("a channel post's copies, shuffled, then an answer: one post, then the answer", () =>
+        same("channel", [
+          ...["s1", "s2", "s3"].map((to, i) => msg(5 + i, "you", "post", { channel: "p", recipient: id("claude", to), recipient_label: to })),
+          msg(8, "s2", "reply", { channel: "p" }),
+        ], ["post", "reply"]));
+      await ctx.step("the user's message comes first in its second, even if an answer was seen before it", () =>
+        same("user first", [msg(9, "s1", "earlier answer"), msg(10, "you", "later question")], ["later question", "earlier answer"]));
+      await ctx.step("the user's own messages in one second keep their first-seen order", () =>
+        same("user burst", [msg(11, "you", "one"), msg(12, "you", "two"), msg(13, "s1", "answer")], ["one", "two", "answer"]));
+      await ctx.step("from a bridge without seq the user's message comes first", () =>
+        same("no seq", [msg(undefined, "s1", "answer"), msg(undefined, "you", "question")], ["question", "answer"]));
+    },
+
     /** REQ-038: a session that ends leaves the sidebar, and so does its project's channel once no session is live. */
     "ended.leaves": async (ctx) => {
       const project = ctx.uid("endp");

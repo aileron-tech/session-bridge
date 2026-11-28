@@ -15,6 +15,10 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Fixes
 
+- Chats on the admin page and the phone keep messages sent within the same
+  second in the order they were sent, on every refresh; the phone shows a
+  channel post once, with each recipient's state, instead of once per
+  recipient.
 - Phone access: the iPhone install steps, on the install page and on the
   admin page, now start with removing older session-bridge phone app
   profiles. They carry a certificate of the same name, which could be

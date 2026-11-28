@@ -773,8 +773,9 @@ function mine(message) {
   return message.sender_label === "you";
 }
 
-// Oldest first; within one second (timestamps are whole seconds) the user's
-// messages come before the answers they caused.
+// Oldest first (REQ-019). Timestamps are whole seconds: within one, the
+// user's own messages (a user address as sender) come first, then the
+// bridge's first-seen order `seq`.
 function chronological(a, b) {
   const user = (m) => Number(m.sender.provider === "user");
   return a.created_at - b.created_at || user(b) - user(a) || (a.seq ?? 0) - (b.seq ?? 0);

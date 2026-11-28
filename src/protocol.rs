@@ -43,6 +43,10 @@ pub struct MessageView {
     /// Posted by one of the user's schedules (REQ-025).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub scheduled: bool,
+    /// Position in this bridge's history, first seen first (REQ-019): orders
+    /// messages within one second.
+    #[serde(default)]
+    pub seq: u64,
 }
 
 /// A remote host and its tunnel: "connected", "connecting", "down: <why>",

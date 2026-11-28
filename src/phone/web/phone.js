@@ -234,6 +234,32 @@ function conversations() {
   }
   return list;
 }
+// Oldest first (REQ-019). Timestamps are whole seconds: within one, the
+// user's own messages (a user address as sender) come first, then the
+// bridge's first-seen order `seq`.
+function chronological(a, b) {
+  const user = (m) => Number(m.sender.provider === "user");
+  return a.created_at - b.created_at || user(b) - user(a) || (a.seq ?? 0) - (b.seq ?? 0);
+}
+// One channel post reaches several sessions as several messages; show it
+// once, in the place of its first copy (REQ-019; the admin page's rule).
+function groupPosts(list) {
+  const out = [];
+  const posts = new Map();
+  for (const m of list) {
+    const delivery = { label: m.recipient_label, delivery: m.delivery };
+    const key = m.channel ? `${sid(m.sender)}|${m.message}` : null;
+    const post = key ? posts.get(key) : null;
+    if (post && m.created_at - post.created_at <= 5) {
+      post.deliveries.push(delivery);
+      continue;
+    }
+    const item = { ...m, deliveries: [delivery] };
+    out.push(item);
+    if (key) posts.set(key, item);
+  }
+  return out;
+}
 function inConversation(m, c) {
   if (c.kind === "channel") return m.channel === c.project;
   if (m.channel) return false;
@@ -253,7 +279,7 @@ function renderChats() {
     const count = c.kind === "direct" && waiting[c.session_id] ? waiting[c.session_id].count : 0;
     if (count) name.append(element("span", "badge", `${count} unread`));
     button.append(name);
-    const last = messages.filter((m) => inConversation(m, c)).sort((a, b) => b.created_at - a.created_at)[0];
+    const last = messages.filter((m) => inConversation(m, c)).sort((a, b) => chronological(b, a))[0];
     button.append(element("span", "list__meta", last ? `${last.sender_label}: ${last.message.slice(0, 80)}` : c.kind === "channel" ? "Channel" : c.project));
     button.addEventListener("click", () => { open = c; show("conversation"); renderThread(); });
     item.append(button);
@@ -267,11 +293,14 @@ function renderThread() {
   const thread = $("thread");
   const atEnd = window.innerHeight + window.scrollY >= document.body.scrollHeight - 40;
   thread.replaceChildren();
-  const shown = messages.filter((m) => inConversation(m, open)).sort((a, b) => a.created_at - b.created_at);
+  const shown = groupPosts(messages.filter((m) => inConversation(m, open)).sort(chronological));
   for (const m of shown) {
     const mine = sid(m.sender) === user || (m.channel && m.sender.provider === "user");
     const item = element("li", mine ? "message message--mine" : "message");
-    item.append(element("div", "message__meta", `${mine ? "You" : m.sender_label} - ${when(m.created_at)}${mine ? ` - ${stateText(m.delivery)}` : ""}`));
+    const states = m.channel
+      ? m.deliveries.map((d) => `${d.label}: ${stateText(d.delivery)}`).join(", ")
+      : stateText(m.delivery);
+    item.append(element("div", "message__meta", `${mine ? "You" : m.sender_label} - ${when(m.created_at)}${mine ? ` - ${states}` : ""}`));
     item.append(blockNodes(m.blocks || [], element("div")));
     thread.append(item);
   }

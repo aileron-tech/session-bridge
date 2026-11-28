@@ -943,6 +943,8 @@ struct Bridge {
     config: Config,
     store: Store,
     messages: BTreeMap<Uuid, Envelope>,
+    /// The order `messages` were first saved in (REQ-019).
+    first_seen: store::FirstSeen,
     live: Vec<Session>,
     known: BTreeMap<String, Session>,
     bound: BTreeSet<PathBuf>,
@@ -1175,12 +1177,15 @@ pub async fn run(config: Config) -> Result<()> {
         eprintln!("SSH tunnels did not start: {e:#}");
     }
     let mut messages = BTreeMap::new();
+    // The history lists messages in first-seen order (REQ-019).
+    let mut first_seen = store::FirstSeen::default();
     for mut envelope in store.messages()? {
         let recovered = domain::recover_delivery(&envelope.delivery);
         if recovered != envelope.delivery {
             envelope.delivery = recovered;
             store.save(&envelope)?;
         }
+        first_seen.note(envelope.message_id);
         messages.insert(envelope.message_id, envelope);
     }
     let known_file = config.data.join("sessions.json");
@@ -1194,6 +1199,7 @@ pub async fn run(config: Config) -> Result<()> {
         config,
         store,
         messages,
+        first_seen,
         live: Vec::new(),
         known,
         bound: BTreeSet::new(),
@@ -1650,6 +1656,7 @@ impl Bridge {
             scheduled: message.scheduled,
         };
         self.store.save(&envelope)?;
+        self.first_seen.note(envelope.message_id);
         self.messages.insert(envelope.message_id, envelope.clone());
         Ok((delivery, Some(envelope.message_id)))
     }
@@ -1877,7 +1884,11 @@ impl Bridge {
             }),
             Request::Messages => {
                 let mut messages: Vec<&Envelope> = self.messages.values().collect();
-                messages.sort_by_key(|m| std::cmp::Reverse(m.created_at));
+                // Newest first; within one second by first-seen order (REQ-019),
+                // so the cut at 200 is the same on every call.
+                messages.sort_by_key(|m| {
+                    std::cmp::Reverse((m.created_at, self.first_seen.of(&m.message_id)))
+                });
                 Ok(Reply::Messages {
                     user: self.user.clone(),
                     messages: messages
@@ -1893,6 +1904,7 @@ impl Bridge {
                             delivery: m.delivery.clone(),
                             created_at: m.created_at,
                             scheduled: m.scheduled,
+                            seq: self.first_seen.of(&m.message_id),
                             channel: [&m.sender, &m.recipient]
                                 .iter()
                                 .find_map(|id| {
@@ -1977,6 +1989,7 @@ impl Bridge {
             scheduled,
         };
         self.store.save(&envelope)?;
+        self.first_seen.note(id);
         self.messages.insert(id, envelope);
         self.dispatch(id).await?;
         let mut receipt: crate::protocol::Receipt =
@@ -2255,6 +2268,7 @@ impl Bridge {
             scheduled: false,
         };
         self.store.save(&envelope)?;
+        self.first_seen.note(id);
         self.messages.insert(id, envelope);
         self.dispatch(id).await
     }
