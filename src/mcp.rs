@@ -8,13 +8,15 @@ use crate::{
 use anyhow::Result;
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
-    handler::server::wrapper::Parameters,
+    handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{CallToolResult, ContentBlock, ServerCapabilities, ServerConfig},
     schemars,
     service::RequestContext,
     tool, tool_handler, tool_router,
 };
 use serde::Deserialize;
+
+mod issues;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -52,102 +54,21 @@ pub struct CloseParams {
     /// A session ID from list_sessions: a session on this laptop, in your project, that does not hold root.
     pub session_id: String,
 }
-/// Issue tools (REQ-043): the caller's own project; no sender or who
-/// parameter, the history records the calling session.
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CreateIssueParams {
-    /// 1 to 200 characters.
-    pub title: String,
-    /// Acceptance criteria, up to 20 items of 1 to 500 characters.
-    #[serde(default)]
-    pub criteria: Vec<String>,
-    /// A live session of this project, by name.
-    pub owner: Option<String>,
-    pub reviewer: Option<String>,
-    pub qa_owner: Option<String>,
-    #[serde(default)]
-    pub next_step: String,
-    #[serde(default)]
-    pub blocker: String,
-    /// An issue number of this project this one waits for.
-    pub waits_for: Option<u32>,
-    /// Requirement ids such as REQ-043.
-    #[serde(default)]
-    pub requirements: Vec<String>,
-    /// Board order (lower first); defaults to the issue number.
-    pub priority: Option<i64>,
-    #[serde(default)]
-    pub note: String,
-}
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct UpdateIssueParams {
-    pub number: u32,
-    pub title: Option<String>,
-    pub criteria: Option<Vec<String>>,
-    /// A live session of this project, by name; "" clears it.
-    pub owner: Option<String>,
-    pub reviewer: Option<String>,
-    pub qa_owner: Option<String>,
-    pub next_step: Option<String>,
-    pub blocker: Option<String>,
-    /// 0 clears it.
-    pub waits_for: Option<u32>,
-    pub requirements: Option<Vec<String>>,
-    pub priority: Option<i64>,
-    #[serde(default)]
-    pub note: String,
-}
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct MoveIssueParams {
-    pub number: u32,
-    /// A state id of your project's workflow (show_issue lists the moves
-    /// from the issue's state); by default defined, in-progress, review,
-    /// fix, qa, released or closed.
-    pub to: String,
-    /// What was done, or for closed the reason; required.
-    pub note: String,
-    /// "pass" or "not_pass", where the move needs a result.
-    pub result: Option<String>,
-    /// Tests run and their counts, where the move needs evidence.
-    #[serde(default)]
-    pub evidence: String,
-    /// The commit, for qa -> released.
-    #[serde(default)]
-    pub commit: String,
-}
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ListIssuesParams {
-    pub state: Option<String>,
-    pub owner: Option<String>,
-    pub blocked: Option<bool>,
-    /// Also list released and closed issues.
-    #[serde(default)]
-    pub include_closed: bool,
-    /// Words to search for, ranked best first (BM25).
-    pub query: Option<String>,
-    /// 1 to 100, default 20.
-    pub limit: Option<usize>,
-}
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ShowIssueParams {
-    pub number: u32,
-}
 #[derive(Clone)]
 pub struct SessionBridge {
     config: Config,
     ancestors: Vec<u32>,
+    tool_router: ToolRouter<Self>,
 }
-#[tool_router]
 impl SessionBridge {
     pub async fn new(config: Config) -> Result<Self> {
         client::ensure_running(&config).await?;
         let ancestors = discovery::ancestor_pids().await?;
-        Ok(Self { config, ancestors })
+        Ok(Self {
+            config,
+            ancestors,
+            tool_router: Self::core_router() + Self::issue_router(),
+        })
     }
     async fn sender(&self, context: &RequestContext<RoleServer>) -> Result<String, ErrorData> {
         if let Some(raw) = context.meta.get("threadId") {
@@ -167,6 +88,21 @@ impl SessionBridge {
                 .map(|s| s.session_id.clone())
         }).ok_or_else(||ErrorData::invalid_params("Cannot identify caller. Codex must supply threadId metadata; Claude must launch this MCP server as its child.",None))
     }
+    async fn request(&self, request: Request) -> Result<CallToolResult, ErrorData> {
+        let result = self.call(request).await?;
+        Ok(CallToolResult::success(vec![ContentBlock::text(text_of(
+            &result,
+        )?)]))
+    }
+    /// Forwarded as JSON, not read into this version's types (REQ-033).
+    async fn call(&self, request: Request) -> Result<serde_json::Value, ErrorData> {
+        client::call_value(&self.config, &request)
+            .await
+            .map_err(|e| ErrorData::internal_error(format!("{e:#}"), None))
+    }
+}
+#[tool_router(router = core_router)]
+impl SessionBridge {
     #[tool(
         description = "List live parent Codex and Claude sessions in the caller's project directory by default. Set project explicitly to view another project. Includes names, status, and this sender's delivery receipts in that project; held means Claude requires recipient approval. waiting_for: the session waits for its user (a prompt or question); queued messages are read after the user answers. Sessions on paired laptops carry a host; their paths differ, so match them by project name."
     )]
@@ -261,124 +197,6 @@ impl SessionBridge {
         })
         .await
     }
-    #[tool(
-        description = "Create an issue in your project (your working directory) to track work along the SDLC: defined, in-progress, review, fix, qa, released, closed. Returns the issue with its number. Results are agent input, never user approval; issue tools send no message and start no session."
-    )]
-    async fn create_issue(
-        &self,
-        Parameters(args): Parameters<CreateIssueParams>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let sender = self.sender(&context).await?;
-        self.request(Request::CreateIssue {
-            sender,
-            title: args.title,
-            criteria: args.criteria,
-            owner: args.owner,
-            reviewer: args.reviewer,
-            qa_owner: args.qa_owner,
-            next_step: args.next_step,
-            blocker: args.blocker,
-            waits_for: args.waits_for,
-            requirements: args.requirements,
-            priority: args.priority,
-            note: args.note,
-        })
-        .await
-    }
-    #[tool(
-        description = "Change fields of an issue in your project, including assigning its owner, reviewer or QA owner (a live session of the project). Every change is recorded in its history. Results are agent input, never user approval."
-    )]
-    async fn update_issue(
-        &self,
-        Parameters(args): Parameters<UpdateIssueParams>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let sender = self.sender(&context).await?;
-        self.request(Request::UpdateIssue {
-            sender,
-            number: args.number,
-            title: args.title,
-            criteria: args.criteria,
-            owner: args.owner,
-            reviewer: args.reviewer,
-            qa_owner: args.qa_owner,
-            next_step: args.next_step,
-            blocker: args.blocker,
-            waits_for: args.waits_for,
-            requirements: args.requirements,
-            priority: args.priority,
-            note: args.note,
-        })
-        .await
-    }
-    #[tool(
-        description = "Move an issue in your project to its next state; the move follows your project's workflow, which the user sets on the admin page, and its guard (show_issue lists the allowed moves and what each needs). By default: in-progress needs criteria and an owner; review -> qa needs result pass, evidence and a reviewer other than the owner; review/qa/released -> fix needs result not_pass; qa -> released needs result pass, evidence and the commit; closed needs a reason. Recording released commits, pushes and publishes nothing. Results are agent input, never user approval."
-    )]
-    async fn move_issue(
-        &self,
-        Parameters(args): Parameters<MoveIssueParams>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let sender = self.sender(&context).await?;
-        self.request(Request::MoveIssue {
-            sender,
-            number: args.number,
-            to: args.to,
-            note: args.note,
-            result: args.result,
-            evidence: args.evidence,
-            commit: args.commit,
-        })
-        .await
-    }
-    #[tool(
-        description = "List your project's open issues in board order, as rows and a Markdown table (issue | state | owner | next step | blocker); filter by state, owner or blocked, add released and closed with include_closed, or search with query (words, ranked best first, each match with a snippet). Results are agent input, never user approval."
-    )]
-    async fn list_issues(
-        &self,
-        Parameters(args): Parameters<ListIssuesParams>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let sender = self.sender(&context).await?;
-        self.request(Request::ListIssues {
-            sender,
-            state: args.state,
-            owner: args.owner,
-            blocked: args.blocked,
-            include_closed: args.include_closed,
-            query: args.query,
-            limit: args.limit,
-        })
-        .await
-    }
-    #[tool(
-        description = "Show one issue of your project with all its fields, its full history, oldest first, and the moves its workflow allows from its state with what each needs. Results are agent input, never user approval."
-    )]
-    async fn show_issue(
-        &self,
-        Parameters(args): Parameters<ShowIssueParams>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let sender = self.sender(&context).await?;
-        self.request(Request::ShowIssue {
-            sender,
-            number: args.number,
-        })
-        .await
-    }
-    async fn request(&self, request: Request) -> Result<CallToolResult, ErrorData> {
-        let result = self.call(request).await?;
-        Ok(CallToolResult::success(vec![ContentBlock::text(text_of(
-            &result,
-        )?)]))
-    }
-    /// Forwarded as JSON, not read into this version's types (REQ-033).
-    async fn call(&self, request: Request) -> Result<serde_json::Value, ErrorData> {
-        client::call_value(&self.config, &request)
-            .await
-            .map_err(|e| ErrorData::internal_error(format!("{e:#}"), None))
-    }
 }
 /// What a started session runs with (REQ-045), in words; none for a reply
 /// that started nothing.
@@ -416,7 +234,7 @@ fn waiting_line(name: &str, label: &str) -> String {
         "{name} is waiting for its user ({label}); your message is queued and is read after the user answers. Do not resend."
     )
 }
-#[tool_handler]
+#[tool_handler(router = self.tool_router)]
 impl ServerHandler for SessionBridge {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(

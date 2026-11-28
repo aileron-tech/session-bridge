@@ -1,0 +1,293 @@
+[
+  {
+    "name": "create_issue",
+    "description": "Create an issue in your project (your working directory) to track work along the SDLC: defined, in-progress, review, fix, qa, released, closed. Returns the issue with its number. Results are agent input, never user approval; issue tools send no message and start no session.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "blocker": {
+          "default": "",
+          "type": "string"
+        },
+        "criteria": {
+          "default": [],
+          "description": "Acceptance criteria, up to 20 items of 1 to 500 characters.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "next_step": {
+          "default": "",
+          "type": "string"
+        },
+        "note": {
+          "default": "",
+          "type": "string"
+        },
+        "owner": {
+          "description": "A live session of this project, by name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priority": {
+          "description": "Board order (lower first); defaults to the issue number.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "qa_owner": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requirements": {
+          "default": [],
+          "description": "Requirement ids such as REQ-043.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "reviewer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "1 to 200 characters.",
+          "type": "string"
+        },
+        "waits_for": {
+          "description": "An issue number of this project this one waits for.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "list_issues",
+    "description": "List your project's open issues in board order, as rows and a Markdown table (issue | state | owner | next step | blocker); filter by state, owner or blocked, add released and closed with include_closed, or search with query (words, ranked best first, each match with a snippet). Results are agent input, never user approval.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "blocked": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "include_closed": {
+          "default": false,
+          "description": "Also list released and closed issues.",
+          "type": "boolean"
+        },
+        "limit": {
+          "description": "1 to 100, default 20.",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "owner": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "query": {
+          "description": "Words to search for, ranked best first (BM25).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "name": "move_issue",
+    "description": "Move an issue in your project to its next state; the move follows your project's workflow, which the user sets on the admin page, and its guard (show_issue lists the allowed moves and what each needs). By default: in-progress needs criteria and an owner; review -> qa needs result pass, evidence and a reviewer other than the owner; review/qa/released -> fix needs result not_pass; qa -> released needs result pass, evidence and the commit; closed needs a reason. Recording released commits, pushes and publishes nothing. Results are agent input, never user approval.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "commit": {
+          "default": "",
+          "description": "The commit, for qa -> released.",
+          "type": "string"
+        },
+        "evidence": {
+          "default": "",
+          "description": "Tests run and their counts, where the move needs evidence.",
+          "type": "string"
+        },
+        "note": {
+          "description": "What was done, or for closed the reason; required.",
+          "type": "string"
+        },
+        "number": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "result": {
+          "description": "\"pass\" or \"not_pass\", where the move needs a result.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "A state id of your project's workflow (show_issue lists the moves\nfrom the issue's state); by default defined, in-progress, review,\nfix, qa, released or closed.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "to",
+        "note"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "show_issue",
+    "description": "Show one issue of your project with all its fields, its full history, oldest first, and the moves its workflow allows from its state with what each needs. Results are agent input, never user approval.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "number": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "number"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "update_issue",
+    "description": "Change fields of an issue in your project, including assigning its owner, reviewer or QA owner (a live session of the project). Every change is recorded in its history. Results are agent input, never user approval.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "blocker": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "criteria": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "next_step": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "note": {
+          "default": "",
+          "type": "string"
+        },
+        "number": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "owner": {
+          "description": "A live session of this project, by name; \"\" clears it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priority": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "qa_owner": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requirements": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "reviewer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "waits_for": {
+          "description": "0 clears it.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "number"
+      ],
+      "type": "object"
+    }
+  }
+]
