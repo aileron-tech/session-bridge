@@ -1,6 +1,7 @@
 //! Issue calls (REQ-043): a session's tools act on its own project (its
 //! working directory as the bridge knows it, spelled as REQ-040 does); the
-//! admin page reads a project's board and moves cards as the user. Each
+//! admin page reads a project's board and moves cards as the user, and
+//! reads, checks and saves the project's workflow (REQ-048). Each
 //! project's `issues.db` is opened on its first call and kept open; a
 //! store that could not be opened refuses that project's calls until the
 //! bridge restarts. Off the message loop.
@@ -12,14 +13,16 @@ use crate::{
         Move, Mover, StateId, Verdict, Who,
         board::{self, Filter},
         fields::{Edit, NewIssue},
+        store::SavedWorkflow,
         store::{FILE, IssueStore, Refusal},
-        view::{Board, BoardProject, Card, IssueRow, IssueView},
+        view::{Board, BoardProject, Card, IssueRow, IssueView, StateView},
     },
     project_store::{self, StoreError},
     protocol::{Reply, Request},
-    workflow::{Workflow, default_workflow},
+    workflow::{self, Workflow, default_workflow},
 };
 use anyhow::{Context, Result};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// A project's store, or why it cannot be used.
@@ -244,7 +247,16 @@ impl Control {
                     evidence,
                     commit,
                 };
-                let mover = Mover::new(Who::Session(session.name.clone()), Vec::new());
+                // A role guard sees the role the session acts in; root only
+                // when the session itself holds it (REQ-028).
+                let roles = {
+                    let book = self.roles.lock().await;
+                    self.acting_role(&book, session)?
+                        .map(str::to_owned)
+                        .into_iter()
+                        .collect()
+                };
+                let mover = Mover::new(Who::Session(session.name.clone()), roles);
                 let at = now()?;
                 let shown = self
                     .with_store(&folder, false, |store| {
@@ -364,8 +376,106 @@ impl Control {
                     Err(message) => Reply::Conflict { message },
                 })
             }
+            Request::Workflow { project } => {
+                let folder = project_store::spell(&project)?;
+                let known = self.role_names().await;
+                let read = self
+                    .with_store(&folder, false, |store| {
+                        Ok((
+                            store.saved_workflow().map_err(refusal)?,
+                            store.state_counts().map_err(refusal)?,
+                        ))
+                    })
+                    .await?;
+                let (saved, counts) = read.unwrap_or_else(|| {
+                    (
+                        SavedWorkflow {
+                            workflow: default_workflow(),
+                            version: 0,
+                            default: true,
+                        },
+                        BTreeMap::new(),
+                    )
+                });
+                Ok(workflow_reply(saved, counts, &known))
+            }
+            Request::WorkflowCheck {
+                project,
+                workflow: next,
+                moves,
+            } => {
+                let folder = project_store::spell(&project)?;
+                let known = self.role_names().await;
+                let known_role = |r: &str| known.iter().any(|k| k == r);
+                let counts = self
+                    .with_store(&folder, false, |store| {
+                        store.state_counts().map_err(refusal)
+                    })
+                    .await?
+                    .unwrap_or_default();
+                Ok(
+                    match workflow::plan_change(&next, &counts, &moves, &known_role) {
+                        Ok(plan) => Reply::WorkflowCheck {
+                            errors: Vec::new(),
+                            warnings: plan.warnings,
+                            moving: plan.moving,
+                        },
+                        Err(checked) => Reply::WorkflowCheck {
+                            errors: checked.errors,
+                            warnings: checked.warnings,
+                            moving: workflow::removed_with_issues(&next, &counts),
+                        },
+                    },
+                )
+            }
+            Request::UserSaveWorkflow {
+                project,
+                version,
+                workflow: next,
+                moves,
+            } => {
+                let folder = project_store::spell(&project)?;
+                anyhow::ensure!(
+                    folder.is_dir(),
+                    "{} no longer exists; its issues are read-only",
+                    folder.display()
+                );
+                let known = self.role_names().await;
+                let known_role = |r: &str| known.iter().any(|k| k == r);
+                let at = now()?;
+                let saved = self
+                    .with_store(&folder, true, |store| {
+                        match store.save_workflow(version, next, &moves, at, &known_role) {
+                            Ok(saved) => Ok(Ok((saved, store.state_counts().map_err(refusal)?))),
+                            Err(conflict @ Refusal::WorkflowConflict { .. }) => {
+                                Ok(Err(conflict.to_string()))
+                            }
+                            Err(Refusal::Workflow(problems)) => Err(anyhow::anyhow!(
+                                "The workflow was not saved: {}",
+                                problems
+                                    .iter()
+                                    .map(|p| p.text.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join("; ")
+                            )),
+                            Err(e) => Err(refusal(e)),
+                        }
+                    })
+                    .await?
+                    .context("The project's issues cannot be opened")?;
+                Ok(match saved {
+                    Ok((saved, counts)) => workflow_reply(saved, counts, &known),
+                    Err(message) => Reply::Conflict { message },
+                })
+            }
             other => anyhow::bail!("Not an issue call: {other:?}"),
         }
+    }
+
+    /// The names of the roles, for a workflow's role warnings (V-6).
+    async fn role_names(&self) -> Vec<String> {
+        let book = self.roles.lock().await;
+        book.roles.iter().map(|r| r.name.clone()).collect()
     }
 
     /// The workflow of `folder`'s issues: the default while it has no store.
@@ -453,8 +563,39 @@ impl Control {
                 revision: all.iter().map(|i| i.version()).sum(),
                 closed_count: all.iter().filter(|i| workflow.is_final(&i.state)).count(),
                 cards,
+                states: StateView::all(&workflow),
             },
         })
+    }
+}
+
+/// The `workflow` reply, with the saved workflow's warnings and, should it
+/// no longer validate, its errors (also logged).
+fn workflow_reply(
+    saved: SavedWorkflow,
+    counts: BTreeMap<StateId, usize>,
+    known: &[String],
+) -> Reply {
+    let known_role = |r: &str| known.iter().any(|k| k == r);
+    let workflow::Checked { errors, warnings } = workflow::validate(&saved.workflow, &known_role);
+    if !errors.is_empty() {
+        eprintln!(
+            "The saved workflow (version {}) is not valid: {}",
+            saved.version,
+            errors
+                .iter()
+                .map(|p| p.text.as_str())
+                .collect::<Vec<_>>()
+                .join("; ")
+        );
+    }
+    Reply::Workflow {
+        workflow: saved.workflow,
+        version: saved.version,
+        default: saved.default,
+        counts,
+        warnings,
+        errors,
     }
 }
 

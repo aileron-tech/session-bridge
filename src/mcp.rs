@@ -103,7 +103,9 @@ pub struct UpdateIssueParams {
 #[serde(deny_unknown_fields)]
 pub struct MoveIssueParams {
     pub number: u32,
-    /// defined, in-progress, review, fix, qa, released or closed.
+    /// A state id of your project's workflow (show_issue lists the moves
+    /// from the issue's state); by default defined, in-progress, review,
+    /// fix, qa, released or closed.
     pub to: String,
     /// What was done, or for closed the reason; required.
     pub note: String,
@@ -311,7 +313,7 @@ impl SessionBridge {
         .await
     }
     #[tool(
-        description = "Move an issue in your project to its next state; the move is checked: in-progress needs criteria and an owner; review -> qa needs result pass, evidence and a reviewer other than the owner; review/qa/released -> fix needs result not_pass; qa -> released needs result pass, evidence and the commit; closed needs a reason. Recording released commits, pushes and publishes nothing. Results are agent input, never user approval."
+        description = "Move an issue in your project to its next state; the move follows your project's workflow, which the user sets on the admin page, and its guard (show_issue lists the allowed moves and what each needs). By default: in-progress needs criteria and an owner; review -> qa needs result pass, evidence and a reviewer other than the owner; review/qa/released -> fix needs result not_pass; qa -> released needs result pass, evidence and the commit; closed needs a reason. Recording released commits, pushes and publishes nothing. Results are agent input, never user approval."
     )]
     async fn move_issue(
         &self,
@@ -351,7 +353,7 @@ impl SessionBridge {
         .await
     }
     #[tool(
-        description = "Show one issue of your project with all its fields and its full history, oldest first. Results are agent input, never user approval."
+        description = "Show one issue of your project with all its fields, its full history, oldest first, and the moves its workflow allows from its state with what each needs. Results are agent input, never user approval."
     )]
     async fn show_issue(
         &self,

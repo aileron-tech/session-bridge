@@ -406,6 +406,27 @@ pub enum Request {
         #[serde(default)]
         commit: String,
     },
+    /// A project's issue workflow with its version (REQ-048); admin page.
+    Workflow {
+        project: std::path::PathBuf,
+    },
+    /// What saving `workflow` would do, without saving; admin page.
+    WorkflowCheck {
+        project: std::path::PathBuf,
+        workflow: crate::workflow::Workflow,
+        /// A removed state that holds issues to the state they move to.
+        #[serde(default)]
+        moves: std::collections::BTreeMap<crate::workflow::StateId, crate::workflow::StateId>,
+    },
+    /// The user saves a project's workflow (admin page only); a stale
+    /// `version` is a conflict.
+    UserSaveWorkflow {
+        project: std::path::PathBuf,
+        version: u64,
+        workflow: crate::workflow::Workflow,
+        #[serde(default)]
+        moves: std::collections::BTreeMap<crate::workflow::StateId, crate::workflow::StateId>,
+    },
     /// CPU, memory and disk of this laptop and paired bridges, and of each
     /// local session's process (REQ-029).
     Usage,
@@ -627,6 +648,25 @@ pub enum Reply {
     IssueBoard {
         #[serde(flatten)]
         board: crate::issues::view::Board,
+    },
+    /// A project's workflow (REQ-048): `version` is what a save carries
+    /// (0 while REQ-043's default applies), `counts` the issues per state.
+    Workflow {
+        workflow: crate::workflow::Workflow,
+        version: u64,
+        default: bool,
+        counts: std::collections::BTreeMap<crate::workflow::StateId, usize>,
+        warnings: Vec<crate::workflow::Problem>,
+        /// Empty for a workflow the bridge saved; a stored one that no
+        /// longer validates lists why.
+        errors: Vec<crate::workflow::Problem>,
+    },
+    /// `workflow_check`: every error (nothing would be saved when any),
+    /// the warnings, and how many issues each removed state moves.
+    WorkflowCheck {
+        errors: Vec<crate::workflow::Problem>,
+        warnings: Vec<crate::workflow::Problem>,
+        moving: std::collections::BTreeMap<crate::workflow::StateId, usize>,
     },
     /// Session id to what waits for it; sessions with nothing waiting are left out.
     Waiting {

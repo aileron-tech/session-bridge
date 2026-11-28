@@ -15,6 +15,9 @@ pub struct IssueView {
     pub version: usize,
     /// Where a move may go from here.
     pub allowed_targets: Vec<StateId>,
+    /// The same moves with their target's label and what each needs
+    /// (REQ-048 AC-9).
+    pub moves: Vec<MoveView>,
 }
 /// The states a move from `issue`'s state may go to.
 fn targets(workflow: &Workflow, issue: &Issue) -> Vec<StateId> {
@@ -24,11 +27,62 @@ fn targets(workflow: &Workflow, issue: &Issue) -> Vec<StateId> {
         .map(|(to, _)| to.clone())
         .collect()
 }
+
+/// A move the workflow allows from an issue's state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoveView {
+    pub to: StateId,
+    pub label: String,
+    /// What the move needs besides its note: `result PASS`, `evidence`,
+    /// `not owner`, `roles: reviewer`, ...
+    pub guard: Vec<String>,
+}
+fn moves(workflow: &Workflow, issue: &Issue) -> Vec<MoveView> {
+    workflow
+        .targets(&issue.state)
+        .into_iter()
+        .map(|(to, guard)| MoveView {
+            to: to.clone(),
+            label: workflow
+                .state(to)
+                .map_or_else(|| to.to_string(), |s| s.label.clone()),
+            guard: guard.items(),
+        })
+        .collect()
+}
+
+/// A state of the project's workflow, as the board's lanes show it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StateView {
+    pub id: StateId,
+    pub label: String,
+    pub start: bool,
+    pub open: bool,
+    #[serde(rename = "final")]
+    pub is_final: bool,
+}
+impl StateView {
+    /// The workflow's states in board order.
+    pub fn all(workflow: &Workflow) -> Vec<StateView> {
+        workflow
+            .states
+            .iter()
+            .map(|s| StateView {
+                id: s.id.clone(),
+                label: s.label.clone(),
+                start: s.start,
+                open: s.open,
+                is_final: workflow.is_final(&s.id),
+            })
+            .collect()
+    }
+}
 impl IssueView {
     pub fn new(workflow: &Workflow, issue: Issue, blocked: bool) -> Self {
         Self {
             version: issue.version(),
             allowed_targets: targets(workflow, &issue),
+            moves: moves(workflow, &issue),
             issue,
             blocked,
         }
@@ -100,6 +154,8 @@ pub struct Card {
     pub version: usize,
     /// Empty on a read-only board.
     pub allowed_targets: Vec<StateId>,
+    /// Empty on a read-only board.
+    pub moves: Vec<MoveView>,
 }
 impl Card {
     pub fn new(workflow: &Workflow, issue: &Issue, blocked: bool, read_only: bool) -> Self {
@@ -119,6 +175,11 @@ impl Card {
             } else {
                 targets(workflow, issue)
             },
+            moves: if read_only {
+                Vec::new()
+            } else {
+                moves(workflow, issue)
+            },
         }
     }
 }
@@ -133,4 +194,6 @@ pub struct Board {
     pub revision: usize,
     pub closed_count: usize,
     pub cards: Vec<Card>,
+    /// The workflow's states in lane order (REQ-048).
+    pub states: Vec<StateView>,
 }

@@ -162,6 +162,9 @@ fn allowed(request: &Request) -> bool {
             | Request::Issues { .. }
             | Request::Issue { .. }
             | Request::UserMoveIssue { .. }
+            | Request::Workflow { .. }
+            | Request::WorkflowCheck { .. }
+            | Request::UserSaveWorkflow { .. }
             | Request::Usage
             | Request::Phones
             | Request::PhoneAccess { .. }
@@ -447,6 +450,28 @@ mod tests {
         assert!(allowed(&Request::ProjectStar {
             dir: "/w/shop".into(),
             starred: true
+        }));
+    }
+
+    /* REQ-048: AC-8: the page reads, checks and saves a project's
+    workflow. */
+    #[test]
+    fn allows_the_workflow_calls() {
+        let project = std::path::PathBuf::from("/w/shop");
+        let workflow = crate::workflow::default_workflow();
+        assert!(allowed(&Request::Workflow {
+            project: project.clone()
+        }));
+        assert!(allowed(&Request::WorkflowCheck {
+            project: project.clone(),
+            workflow: workflow.clone(),
+            moves: Default::default(),
+        }));
+        assert!(allowed(&Request::UserSaveWorkflow {
+            project,
+            version: 0,
+            workflow,
+            moves: Default::default(),
         }));
     }
 

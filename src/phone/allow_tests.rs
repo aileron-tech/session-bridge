@@ -85,6 +85,19 @@ fn phone_has_no_issue_calls() {
     }
 }
 
+/* REQ-048: AC-8: the phone cannot read, check or save a workflow. */
+#[test]
+fn phone_has_no_workflow_calls() {
+    let workflow = serde_json::to_value(crate::workflow::default_workflow()).unwrap();
+    for refused in [
+        json!({"method": "workflow", "project": "/w/shop"}),
+        json!({"method": "workflow_check", "project": "/w/shop", "workflow": workflow}),
+        json!({"method": "user_save_workflow", "project": "/w/shop", "version": 0, "workflow": workflow}),
+    ] {
+        assert!(!phone_allowed(&request(refused.clone())), "{refused}");
+    }
+}
+
 /* REQ-040: The phone sees which projects are starred but cannot star one. */
 #[test]
 fn phone_sees_stars_but_may_not_star() {

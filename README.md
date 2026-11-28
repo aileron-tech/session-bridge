@@ -444,6 +444,19 @@ owner; going to `fix` needs result `not_pass`; `qa -> released` needs result
 `pass`, evidence and the commit; closing needs a reason. Recording
 `released` commits, pushes and publishes nothing.
 
+These are the default workflow. Each project can have its own: its states
+(an id, a label, whether it is open), one start state, at least one final
+state, and the moves between states, each with a guard naming what it
+needs: a result, evidence, a commit, acceptance criteria, an owner, a mover
+other than the owner, or one of some roles (the role a session acts in;
+root only for the session that holds it; the user is never refused by
+role). Only the admin page saves a workflow, after checking it (every
+state reachable from the start, a final state reachable from every state);
+removing a state that holds issues needs a state to move them to, and each
+moved issue gets one `workflow` entry in its history. `show_issue` and the
+board list the moves an issue can make (`moves`, with what each needs), and
+`list_issues` lists the open states by default.
+
 The issues of a project live in the data folder as
 `~/.session-bridge/<project-id>/issues.db` (SQLite, owner-only), never in the
 project folder; `project.json` beside it names the folder. A moved folder is

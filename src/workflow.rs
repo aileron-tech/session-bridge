@@ -2,6 +2,7 @@
 //! between them and the guard of each. REQ-043's states, moves and exit
 //! checks are the default workflow. Pure: no I/O.
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// The ids of the default workflow's states (REQ-043).
 pub mod states {
@@ -148,6 +149,36 @@ pub struct Guard {
     pub roles: Vec<String>,
 }
 
+impl Guard {
+    /// What the guard needs, as the board and `show_issue` name it.
+    pub fn items(&self) -> Vec<String> {
+        let mut items = Vec::new();
+        if self.note_label == NoteLabel::Reason {
+            items.push("reason".to_owned());
+        }
+        match self.result {
+            Some(Verdict::Pass) => items.push("result PASS".to_owned()),
+            Some(Verdict::NotPass) => items.push("result NOT PASS".to_owned()),
+            None => {}
+        }
+        for (on, item) in [
+            (self.evidence, "evidence"),
+            (self.commit, "commit"),
+            (self.criteria, "acceptance criteria"),
+            (self.owner, "owner"),
+            (self.not_owner, "not owner"),
+        ] {
+            if on {
+                items.push(item.to_owned());
+            }
+        }
+        if !self.roles.is_empty() {
+            items.push(format!("roles: {}", self.roles.join(", ")));
+        }
+        items
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Transition {
@@ -289,3 +320,315 @@ pub fn default_workflow() -> Workflow {
         ],
     }
 }
+
+pub const STATES_MAX: usize = 20;
+pub const TRANSITIONS_MAX: usize = 80;
+pub const LABEL_MAX: usize = 40;
+pub const ROLE_MAX: usize = 100;
+
+/// A problem with a workflow, at the state or transition (its index in
+/// `transitions`) it concerns. An error refuses a save; a warning does not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Problem {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<StateId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<usize>,
+}
+impl Problem {
+    fn general(text: impl Into<String>) -> Self {
+        Problem {
+            text: text.into(),
+            state: None,
+            transition: None,
+        }
+    }
+    fn at_state(id: &StateId, text: impl Into<String>) -> Self {
+        Problem {
+            text: format!("State {id}: {}", text.into()),
+            state: Some(id.clone()),
+            transition: None,
+        }
+    }
+    fn at_transition(index: usize, t: &Transition, text: impl Into<String>) -> Self {
+        Problem {
+            text: format!(
+                "Transition {} -> {}: {}",
+                String::from(t.from.clone()),
+                t.to,
+                text.into()
+            ),
+            state: None,
+            transition: Some(index),
+        }
+    }
+}
+
+fn is_plain_line(text: &str) -> bool {
+    !text
+        .chars()
+        .any(|c| c.is_control() || crate::text::is_format(c))
+}
+
+/// What validating a workflow found: errors refuse a save, warnings (a
+/// role no role has, V-6) do not.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Checked {
+    pub errors: Vec<Problem>,
+    pub warnings: Vec<Problem>,
+}
+impl Checked {
+    pub fn is_valid(&self) -> bool {
+        self.errors.is_empty()
+    }
+}
+
+/// Checks V-1..V-6 (REQ-048) and reports every problem at once, warnings
+/// beside errors. Reachability (V-2..V-4) is computed over the transitions
+/// whose endpoints are sound, from every start state, so a structural error
+/// hides no other. `known_role` says whether a role name exists. Pure.
+pub fn validate(workflow: &Workflow, known_role: &dyn Fn(&str) -> bool) -> Checked {
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+    // V-5: limits, ids, labels, endpoints.
+    if workflow.states.len() > STATES_MAX {
+        errors.push(Problem::general(format!("At most {STATES_MAX} states")));
+    }
+    if workflow.transitions.len() > TRANSITIONS_MAX {
+        errors.push(Problem::general(format!(
+            "At most {TRANSITIONS_MAX} transitions"
+        )));
+    }
+    for (i, state) in workflow.states.iter().enumerate() {
+        let n = state.label.trim().chars().count();
+        if n == 0 || n > LABEL_MAX || !is_plain_line(&state.label) {
+            errors.push(Problem::at_state(
+                &state.id,
+                format!("label is 1 to {LABEL_MAX} characters, no control characters"),
+            ));
+        }
+        if workflow.states[..i].iter().any(|s| s.id == state.id) {
+            errors.push(Problem::at_state(&state.id, "id is used twice"));
+        }
+    }
+    let known = |id: &StateId| workflow.state(id).is_some();
+    // The transitions reachability is computed over.
+    let mut sound = Vec::new();
+    for (i, t) in workflow.transitions.iter().enumerate() {
+        let mut ok = true;
+        if let Source::State(from) = &t.from
+            && !known(from)
+        {
+            ok = false;
+            errors.push(Problem::at_transition(i, t, format!("no state {from}")));
+        }
+        if !known(&t.to) {
+            ok = false;
+            errors.push(Problem::at_transition(i, t, format!("no state {}", t.to)));
+        }
+        if matches!(&t.from, Source::State(from) if from == &t.to) {
+            ok = false;
+            errors.push(Problem::at_transition(
+                i,
+                t,
+                "a state cannot move to itself",
+            ));
+        }
+        if workflow.transitions[..i]
+            .iter()
+            .any(|e| e.from == t.from && e.to == t.to)
+        {
+            errors.push(Problem::at_transition(i, t, "listed twice"));
+        }
+        for role in &t.guard.roles {
+            let n = role.chars().count();
+            if role.trim().is_empty() || n > ROLE_MAX || !is_plain_line(role) {
+                errors.push(Problem::at_transition(
+                    i,
+                    t,
+                    format!("a role name is 1 to {ROLE_MAX} characters, no control characters"),
+                ));
+            } else if !known_role(role) {
+                // V-6: a role that no longer exists is allowed.
+                warnings.push(Problem::at_transition(
+                    i,
+                    t,
+                    format!("no role {role} exists"),
+                ));
+            }
+        }
+        if ok {
+            sound.push(t.clone());
+        }
+    }
+    let graph = Workflow {
+        states: workflow.states.clone(),
+        transitions: sound,
+    };
+    // Each id once, in board order (a repeated id is already an error).
+    let mut ids: Vec<&StateId> = Vec::new();
+    for state in &workflow.states {
+        if !ids.contains(&&state.id) {
+            ids.push(&state.id);
+        }
+    }
+    // V-1: exactly one start state, and it is open.
+    let starts: Vec<&StateDef> = workflow.states.iter().filter(|s| s.start).collect();
+    match starts.as_slice() {
+        [] => errors.push(Problem::general("No start state")),
+        [start] if !start.open => {
+            errors.push(Problem::at_state(&start.id, "the start state must be open"));
+        }
+        [_] => {}
+        several => {
+            for s in several {
+                errors.push(Problem::at_state(&s.id, "only one state can be the start"));
+            }
+        }
+    }
+    // V-2: at least one final state.
+    let finals: Vec<&StateId> = ids
+        .iter()
+        .copied()
+        .filter(|id| graph.is_final(id))
+        .collect();
+    if finals.is_empty() {
+        errors.push(Problem::general(
+            "No final state (a state with no move out)",
+        ));
+    }
+    // V-3: reachable from a start state (with none, "No start state"
+    // above says it all); V-4: some final state reachable (with none,
+    // "No final state" does).
+    let seeds: Vec<&StateId> = starts.iter().map(|s| &s.id).collect();
+    let reached = reachable(&graph, &seeds, false);
+    let reaches_final = reachable(&graph, &finals, true);
+    for id in &ids {
+        if !seeds.is_empty() && !reached.contains(id) {
+            errors.push(Problem::at_state(id, "not reachable from the start state"));
+        }
+        if !finals.is_empty() && !reaches_final.contains(id) {
+            errors.push(Problem::at_state(
+                id,
+                "no final state can be reached from it",
+            ));
+        }
+    }
+    Checked { errors, warnings }
+}
+
+/// The states reachable from `seeds` along the moves, or (`backward`) the
+/// states that can reach one of them.
+fn reachable<'a>(
+    workflow: &'a Workflow,
+    seeds: &[&'a StateId],
+    backward: bool,
+) -> Vec<&'a StateId> {
+    let edges: Vec<(&StateId, &StateId)> = workflow
+        .states
+        .iter()
+        .flat_map(|s| {
+            workflow
+                .targets(&s.id)
+                .into_iter()
+                .map(move |(to, _)| (&s.id, to))
+        })
+        .collect();
+    let mut seen: Vec<&StateId> = seeds.to_vec();
+    let mut queue: Vec<&StateId> = seeds.to_vec();
+    while let Some(at) = queue.pop() {
+        for &(from, to) in &edges {
+            let (here, next) = if backward { (to, from) } else { (from, to) };
+            if here == at && !seen.contains(&next) {
+                seen.push(next);
+                queue.push(next);
+            }
+        }
+    }
+    seen
+}
+
+/// What saving a workflow does to the issues: the warnings, and for each
+/// removed state that holds issues, how many move and where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    pub warnings: Vec<Problem>,
+    /// Removed state to the number of its issues that move.
+    pub moving: BTreeMap<StateId, usize>,
+    targets: BTreeMap<StateId, StateId>,
+}
+impl Plan {
+    /// Where the issues of `state` move, when it is removed.
+    pub fn target(&self, state: &StateId) -> Option<&StateId> {
+        self.targets.get(state)
+    }
+}
+
+/// The states `next` removes that hold issues, with how many each holds:
+/// what a save of `next` moves (AC-13), mapped or not yet. Pure.
+pub fn removed_with_issues(
+    next: &Workflow,
+    counts: &BTreeMap<StateId, usize>,
+) -> BTreeMap<StateId, usize> {
+    counts
+        .iter()
+        .filter(|(id, n)| **n > 0 && next.state(id).is_none())
+        .map(|(id, n)| (id.clone(), *n))
+        .collect()
+}
+
+/// Checks saving `next` over issues counted per state (`counts`): `next`
+/// is valid, and every removed state that holds issues has a target state
+/// of `next` in `moves` (D-3: no silent move); `moves` names nothing else.
+/// Pure.
+pub fn plan_change(
+    next: &Workflow,
+    counts: &BTreeMap<StateId, usize>,
+    moves: &BTreeMap<StateId, StateId>,
+    known_role: &dyn Fn(&str) -> bool,
+) -> Result<Plan, Checked> {
+    let Checked {
+        mut errors,
+        warnings,
+    } = validate(next, known_role);
+    let removed = removed_with_issues(next, counts);
+    let mut targets = BTreeMap::new();
+    for (old, &n) in &removed {
+        match moves.get(old) {
+            None => errors.push(Problem::at_state(
+                old,
+                format!(
+                    "is removed but holds {n} issue{}; choose a state for them",
+                    if n == 1 { "" } else { "s" }
+                ),
+            )),
+            Some(to) if next.state(to).is_none() => errors.push(Problem::at_state(
+                old,
+                format!("its issues cannot move to {to}, which is not a state"),
+            )),
+            Some(to) => {
+                targets.insert(old.clone(), to.clone());
+            }
+        }
+    }
+    for old in moves.keys().filter(|old| !removed.contains_key(old)) {
+        errors.push(Problem::at_state(
+            old,
+            "is not a removed state that holds issues; nothing to move",
+        ));
+    }
+    if errors.is_empty() {
+        Ok(Plan {
+            warnings,
+            moving: removed,
+            targets,
+        })
+    } else {
+        Err(Checked { errors, warnings })
+    }
+}
+
+#[cfg(test)]
+#[path = "workflow_tests.rs"]
+mod tests;

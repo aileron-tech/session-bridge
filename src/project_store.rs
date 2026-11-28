@@ -3,7 +3,7 @@
 //! and one SQLite database per kind (`issues.db`). The id and slug are
 //! pure; the folder, marker and database opening are infrastructure.
 use crate::platform;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Component, Path, PathBuf};
@@ -190,23 +190,46 @@ pub fn open_db(path: &Path, migrations: &[&str]) -> Result<Connection, StoreErro
     if found > ours {
         return Err(StoreError::Newer { file, found });
     }
-    db.execute_batch(
-        "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;",
-    )
-    .map_err(|e| sql_error(&file, &e))?;
+    db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;")
+        .map_err(|e| sql_error(&file, &e))?;
     if found < ours {
+        // Foreign keys are off while migrating, so a step may rebuild a
+        // table others reference (SQLite's ALTER TABLE procedure); the
+        // pragma cannot change inside a transaction. `foreign_key_check`
+        // proves every reference before COMMIT.
+        db.execute_batch("PRAGMA foreign_keys = OFF;")
+            .map_err(|e| sql_error(&file, &e))?;
         let start = usize::try_from(found).unwrap_or(0);
         let mut batch = String::from("BEGIN IMMEDIATE;\n");
         for step in &migrations[start..] {
             batch.push_str(step);
             batch.push('\n');
         }
-        batch.push_str(&format!("PRAGMA user_version = {ours};\nCOMMIT;"));
-        if let Err(e) = db.execute_batch(&batch) {
+        batch.push_str(&format!("PRAGMA user_version = {ours};"));
+        let migrated = db
+            .execute_batch(&batch)
+            .and_then(|()| {
+                db.query_row("PRAGMA foreign_key_check", [], |row| {
+                    row.get::<_, String>(0)
+                })
+                .optional()
+            })
+            .map_err(|e| sql_error(&file, &e))
+            .and_then(|broken| match broken {
+                Some(table) => Err(unreadable(format!(
+                    "migration left a broken reference in {table}"
+                ))),
+                None => db
+                    .execute_batch("COMMIT;")
+                    .map_err(|e| sql_error(&file, &e)),
+            });
+        if let Err(e) = migrated {
             let _ = db.execute_batch("ROLLBACK;");
-            return Err(sql_error(&file, &e));
+            return Err(e);
         }
     }
+    db.execute_batch("PRAGMA foreign_keys = ON;")
+        .map_err(|e| sql_error(&file, &e))?;
     Ok(db)
 }
 

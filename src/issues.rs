@@ -27,6 +27,8 @@ pub enum ChangeKind {
     Create,
     Edit,
     Move,
+    /// Moved because the workflow removed its state (REQ-048).
+    Workflow,
 }
 impl ChangeKind {
     pub fn as_str(self) -> &'static str {
@@ -34,6 +36,7 @@ impl ChangeKind {
             ChangeKind::Create => "create",
             ChangeKind::Edit => "edit",
             ChangeKind::Move => "move",
+            ChangeKind::Workflow => "workflow",
         }
     }
 }
@@ -235,6 +238,29 @@ pub fn apply_move(
     Ok(next)
 }
 
+/// The issue moved to `to` by the user's workflow save, because its state
+/// was removed (REQ-048 AC-7), with its one `workflow` entry. Pure.
+pub fn move_by_workflow(issue: &Issue, to: StateId, at: u64) -> Issue {
+    let mut next = issue.clone();
+    next.history.push(Change {
+        at,
+        who: Who::User,
+        kind: ChangeKind::Workflow,
+        from: Some(issue.state.clone()),
+        to: Some(to.clone()),
+        result: None,
+        note: format!("workflow changed: {} removed", issue.state),
+        evidence: String::new(),
+        commit: String::new(),
+    });
+    next.state = to;
+    next.updated_at = at;
+    next
+}
+
+#[cfg(test)]
+#[path = "issues/guard_tests.rs"]
+mod guard_tests;
 #[cfg(test)]
 #[path = "issues_tests.rs"]
 mod tests;

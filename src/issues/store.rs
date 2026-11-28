@@ -1,5 +1,5 @@
-//! A project's issues in `issues.db` (REQ-043 Storage and Search): schema
-//! v1 and its queries. Every change is one `BEGIN IMMEDIATE` transaction:
+//! A project's issues in `issues.db` (REQ-043 Storage and Search) and their
+//! workflow (REQ-048): schema v1, its v2 migration and their queries. Every change is one `BEGIN IMMEDIATE` transaction:
 //! the issue row, one appended history row and the search index (kept by
 //! triggers) change together or not at all. History rows are append-only
 //! (triggers refuse UPDATE and DELETE). Infrastructure; the checks are the
@@ -8,8 +8,9 @@ use super::board::{self, Filter};
 use super::fields::{self, Context, Edit, NewIssue};
 use super::{Change, ChangeKind, Issue, IssueError, Move, Mover, StateId, Verdict, Who};
 use crate::project_store::{self, StoreError};
-use crate::workflow::{Workflow, default_workflow};
+use crate::workflow::{self, Checked, Plan, Problem, Workflow, default_workflow};
 use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::BTreeMap;
 use std::path::Path;
 use thiserror::Error;
 
@@ -83,6 +84,91 @@ CREATE TRIGGER history_fts_insert AFTER INSERT ON history BEGIN
 END;
 "#;
 
+/// Schema v2 (REQ-048): states are a workflow's ids, history records
+/// workflow moves, and the workflow and its history are kept. SQLite cannot
+/// drop a CHECK, so `issues` and `history` are rebuilt (SQLite's ALTER
+/// TABLE procedure; `open_db` runs it with foreign keys off and checks them
+/// before COMMIT). The append-only triggers are dropped only here and
+/// recreated before the step ends; the search index is kept as it is.
+pub const SCHEMA_V2: &str = r#"
+DROP TRIGGER history_no_update;
+DROP TRIGGER history_no_delete;
+CREATE TABLE issues_v2 (
+    number INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    criteria TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (length(state) BETWEEN 1 AND 32),
+    owner TEXT,
+    reviewer TEXT,
+    qa_owner TEXT,
+    next_step TEXT NOT NULL,
+    blocker TEXT NOT NULL,
+    waits_for INTEGER REFERENCES issues(number),
+    priority INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+INSERT INTO issues_v2 (number, title, criteria, state, owner, reviewer, qa_owner, next_step,
+    blocker, waits_for, priority, created_at, updated_at)
+SELECT number, title, criteria, state, owner, reviewer, qa_owner, next_step,
+    blocker, waits_for, priority, created_at, updated_at FROM issues;
+DROP TABLE issues;
+ALTER TABLE issues_v2 RENAME TO issues;
+CREATE TABLE history_v2 (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    number INTEGER NOT NULL REFERENCES issues(number),
+    at INTEGER NOT NULL,
+    who_kind TEXT NOT NULL CHECK (who_kind IN ('user','session')),
+    who TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('create','edit','move','workflow')),
+    from_state TEXT,
+    to_state TEXT,
+    result TEXT,
+    note TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    commit_ref TEXT NOT NULL
+);
+INSERT INTO history_v2 (id, number, at, who_kind, who, kind, from_state, to_state, result,
+    note, evidence, commit_ref)
+SELECT id, number, at, who_kind, who, kind, from_state, to_state, result,
+    note, evidence, commit_ref FROM history;
+DROP TABLE history;
+ALTER TABLE history_v2 RENAME TO history;
+CREATE INDEX history_number ON history(number, id);
+CREATE TRIGGER history_no_update BEFORE UPDATE ON history
+BEGIN SELECT RAISE(ABORT, 'history is append-only'); END;
+CREATE TRIGGER history_no_delete BEFORE DELETE ON history
+BEGIN SELECT RAISE(ABORT, 'history is append-only'); END;
+CREATE TRIGGER issues_fts_insert AFTER INSERT ON issues BEGIN
+    INSERT INTO issues_fts(rowid, title, criteria, next_step, blocker, reqs, notes)
+    VALUES (new.number, new.title, new.criteria, new.next_step, new.blocker, '', '');
+END;
+CREATE TRIGGER issues_fts_update AFTER UPDATE ON issues BEGIN
+    UPDATE issues_fts SET title = new.title, criteria = new.criteria,
+        next_step = new.next_step, blocker = new.blocker
+    WHERE rowid = new.number;
+END;
+CREATE TRIGGER history_fts_insert AFTER INSERT ON history BEGIN
+    UPDATE issues_fts SET notes = notes || ' ' || new.note || ' ' || new.evidence
+    WHERE rowid = new.number;
+END;
+CREATE TABLE workflow (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    json TEXT NOT NULL,
+    version INTEGER NOT NULL CHECK (version >= 1)
+);
+CREATE TABLE workflow_history (
+    version INTEGER PRIMARY KEY CHECK (version >= 1),
+    at INTEGER NOT NULL,
+    who TEXT NOT NULL,
+    json TEXT NOT NULL
+);
+CREATE TRIGGER workflow_history_no_update BEFORE UPDATE ON workflow_history
+BEGIN SELECT RAISE(ABORT, 'workflow history is append-only'); END;
+CREATE TRIGGER workflow_history_no_delete BEFORE DELETE ON workflow_history
+BEGIN SELECT RAISE(ABORT, 'workflow history is append-only'); END;
+"#;
+
 /// Why a call on the store is refused.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum Refusal {
@@ -93,6 +179,12 @@ pub enum Refusal {
     /// A page move carried a version that is no longer current (AC-24).
     #[error("Issue #{number} changed since it was read (version {current})")]
     Conflict { number: u32, current: usize },
+    /// A workflow save carried a version that is no longer current.
+    #[error("The workflow changed since it was read (version {current})")]
+    WorkflowConflict { current: u64 },
+    /// A workflow save was refused: every problem found.
+    #[error("{}", .0.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("; "))]
+    Workflow(Vec<Problem>),
 }
 
 /// One search match: the issue, its snippet and its blocker mark.
@@ -101,6 +193,16 @@ pub struct Found {
     pub issue: Issue,
     pub snippet: String,
     pub blocked: bool,
+}
+
+/// The workflow a project's issues follow, with the version a save must
+/// carry (0 while the default applies).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedWorkflow {
+    pub workflow: Workflow,
+    pub version: u64,
+    /// No workflow was saved: REQ-043's default applies.
+    pub default: bool,
 }
 
 pub struct IssueStore {
@@ -145,7 +247,7 @@ impl IssueStore {
     /// Opens (or creates) the project's `issues.db` in its id folder.
     pub fn open(dir: &Path) -> Result<Self, StoreError> {
         Ok(Self {
-            db: project_store::open_db(&dir.join(FILE), &[SCHEMA_V1])?,
+            db: project_store::open_db(&dir.join(FILE), &[SCHEMA_V1, SCHEMA_V2])?,
             #[cfg(test)]
             fail_before_commit: false,
         })
@@ -212,6 +314,7 @@ impl IssueStore {
                     kind: match kind.as_str() {
                         "create" => ChangeKind::Create,
                         "edit" => ChangeKind::Edit,
+                        "workflow" => ChangeKind::Workflow,
                         _ => ChangeKind::Move,
                     },
                     from: state(4)?,
@@ -325,9 +428,140 @@ impl IssueStore {
         Ok(next)
     }
 
-    /// The project's workflow (REQ-048).
+    fn read_workflow(db: &Connection) -> Result<SavedWorkflow, Refusal> {
+        let row: Option<(String, i64)> = db
+            .query_row("SELECT json, version FROM workflow WHERE id = 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()
+            .map_err(sql)?;
+        Ok(match row {
+            None => SavedWorkflow {
+                workflow: default_workflow(),
+                version: 0,
+                default: true,
+            },
+            Some((json, version)) => SavedWorkflow {
+                workflow: serde_json::from_str(&json)
+                    .map_err(|e| unreadable(&format!("workflow: {e}")))?,
+                version: u64::try_from(version).map_err(|_| unreadable("workflow version"))?,
+                default: false,
+            },
+        })
+    }
+
+    /// The issues in each state.
+    fn counts(db: &Connection) -> Result<BTreeMap<StateId, usize>, Refusal> {
+        let mut query = db
+            .prepare_cached("SELECT state, count(*) FROM issues GROUP BY state")
+            .map_err(sql)?;
+        let rows: Vec<(String, i64)> = query
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(sql)?
+            .collect::<Result<_, _>>()
+            .map_err(sql)?;
+        rows.into_iter()
+            .map(|(state, n)| {
+                let id = StateId::parse(&state).ok_or_else(|| unreadable("state"))?;
+                Ok((id, usize::try_from(n).unwrap_or(0)))
+            })
+            .collect()
+    }
+
+    /// The project's workflow and its version (REQ-048).
+    pub fn saved_workflow(&self) -> Result<SavedWorkflow, Refusal> {
+        Self::read_workflow(&self.db)
+    }
     pub fn workflow(&self) -> Result<Workflow, Refusal> {
-        Ok(default_workflow())
+        Ok(self.saved_workflow()?.workflow)
+    }
+    pub fn state_counts(&self) -> Result<BTreeMap<StateId, usize>, Refusal> {
+        Self::counts(&self.db)
+    }
+
+    /// What saving `next` would do, without saving (`workflow_check`).
+    pub fn check_workflow(
+        &self,
+        next: &Workflow,
+        moves: &BTreeMap<StateId, StateId>,
+        known_role: &dyn Fn(&str) -> bool,
+    ) -> Result<Result<Plan, Checked>, Refusal> {
+        Ok(workflow::plan_change(
+            next,
+            &Self::counts(&self.db)?,
+            moves,
+            known_role,
+        ))
+    }
+
+    /// Saves `next` by the user in one `BEGIN IMMEDIATE` transaction
+    /// (REQ-048 AC-6, AC-7): `version` must be the stored one; the workflow
+    /// must be valid; the issues of each removed state move to the state
+    /// `moves` names, each with one `workflow` history entry; then the
+    /// workflow and its history row are written.
+    pub fn save_workflow(
+        &mut self,
+        version: u64,
+        next: Workflow,
+        moves: &BTreeMap<StateId, StateId>,
+        at: u64,
+        known_role: &dyn Fn(&str) -> bool,
+    ) -> Result<SavedWorkflow, Refusal> {
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        let current = Self::read_workflow(&tx)?;
+        if current.version != version {
+            return Err(Refusal::WorkflowConflict {
+                current: current.version,
+            });
+        }
+        let plan = workflow::plan_change(&next, &Self::counts(&tx)?, moves, known_role)
+            .map_err(|checked| Refusal::Workflow(checked.errors))?;
+        let numbers: Vec<u32> = {
+            let mut query = tx
+                .prepare_cached("SELECT number FROM issues ORDER BY number")
+                .map_err(sql)?;
+            query
+                .query_map([], |r| r.get(0))
+                .map_err(sql)?
+                .collect::<Result<_, _>>()
+                .map_err(sql)?
+        };
+        for number in numbers {
+            let before = Self::read_issue(&tx, number)
+                .map_err(sql)?
+                .ok_or(IssueError::NotFound(number))?;
+            if let Some(to) = plan.target(&before.state) {
+                let next_issue = super::move_by_workflow(&before, to.clone(), at);
+                Self::write(&tx, &next_issue, Some(&before)).map_err(sql)?;
+            }
+        }
+        let json = serde_json::to_string(&next).map_err(|_| unreadable("workflow"))?;
+        let saved = version + 1;
+        let stored = i64::try_from(saved).map_err(|_| unreadable("workflow version"))?;
+        tx.execute(
+            "INSERT INTO workflow_history (version, at, who, json) VALUES (?1, ?2, 'user', ?3)",
+            params![stored, stored_time(at).map_err(sql)?, json],
+        )
+        .map_err(sql)?;
+        tx.execute(
+            "INSERT INTO workflow (id, json, version) VALUES (1, ?1, ?2) \
+             ON CONFLICT (id) DO UPDATE SET json = excluded.json, version = excluded.version",
+            params![json, stored],
+        )
+        .map_err(sql)?;
+        #[cfg(test)]
+        if self.fail_before_commit {
+            return Err(unreadable("fault injected before commit"));
+        }
+        tx.commit().map_err(sql)?;
+        Ok(SavedWorkflow {
+            workflow: next,
+            version: saved,
+            default: false,
+        })
     }
 
     fn exists(db: &Connection, number: u32) -> bool {
@@ -346,8 +580,8 @@ impl IssueStore {
         at: u64,
         live: &dyn Fn(&str) -> bool,
     ) -> Result<Issue, Refusal> {
-        let workflow = self.workflow()?;
         self.change(None, |db, _| {
+            let workflow = Self::read_workflow(db)?.workflow;
             let start = workflow
                 .start()
                 .ok_or_else(|| unreadable("the workflow has no start state"))?;
@@ -394,8 +628,8 @@ impl IssueStore {
         at: u64,
         version: Option<usize>,
     ) -> Result<Issue, Refusal> {
-        let workflow = self.workflow()?;
-        self.change(Some(number), |_, before| {
+        self.change(Some(number), |db, before| {
+            let workflow = Self::read_workflow(db)?.workflow;
             let before = before.ok_or(IssueError::NotFound(number))?;
             if let Some(version) = version
                 && version != before.version()
@@ -482,3 +716,6 @@ impl IssueStore {
 #[cfg(test)]
 #[path = "store_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "workflow_store_tests.rs"]
+mod workflow_tests;

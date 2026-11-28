@@ -327,7 +327,7 @@ impl Control {
 
     /// The role a calling session acts with: its name's role, except that
     /// root counts only for the session that holds it itself (REQ-028).
-    fn acting_role<'a>(
+    pub(super) fn acting_role<'a>(
         &self,
         book: &'a crate::roles::RoleBook,
         own: &Session,

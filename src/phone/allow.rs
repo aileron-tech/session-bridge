@@ -64,6 +64,9 @@ pub fn phone_allowed(request: &Request) -> bool {
         | Request::Issues { .. }
         | Request::Issue { .. }
         | Request::UserMoveIssue { .. }
+        | Request::Workflow { .. }
+        | Request::WorkflowCheck { .. }
+        | Request::UserSaveWorkflow { .. }
         | Request::Usage
         | Request::Phones
         | Request::PhoneAccess { .. }

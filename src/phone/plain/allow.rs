@@ -60,6 +60,9 @@ pub fn plain_allowed(request: &Request, send_as_user: bool) -> bool {
         | Request::Issues { .. }
         | Request::Issue { .. }
         | Request::UserMoveIssue { .. }
+        | Request::Workflow { .. }
+        | Request::WorkflowCheck { .. }
+        | Request::UserSaveWorkflow { .. }
         | Request::Usage
         | Request::Phones
         | Request::PhoneAccess { .. }
@@ -114,5 +117,18 @@ mod tests {
         }
         let scheduled = json!({"method": "user_send", "session_id": "claude:1", "message": "hi", "scheduled": true});
         assert!(!plain_allowed(&request(scheduled), true));
+    }
+    /* REQ-048: AC-8: a phone in no-certificate mode cannot read, check or
+    save a workflow, even with sending as the user turned on. */
+    #[test]
+    fn refuses_workflow_calls() {
+        let workflow = serde_json::to_value(crate::workflow::default_workflow()).unwrap();
+        for refused in [
+            json!({"method": "workflow", "project": "/w/shop"}),
+            json!({"method": "workflow_check", "project": "/w/shop", "workflow": workflow}),
+            json!({"method": "user_save_workflow", "project": "/w/shop", "version": 0, "workflow": workflow}),
+        ] {
+            assert!(!plain_allowed(&request(refused.clone()), true), "{refused}");
+        }
     }
 }

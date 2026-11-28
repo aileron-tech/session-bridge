@@ -5,6 +5,18 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ## Unreleased
 
+### Changes
+
+- Issues: each project's moves follow its workflow, kept in its
+  `issues.db`; without one, today's states, moves and checks apply. A
+  workflow lists states, the moves between them and what each move needs
+  (a result, evidence, a commit, criteria, an owner, a mover other than
+  the owner, or one of some roles). Only the admin page checks and saves
+  one; a save that removes a state with issues says how many and moves
+  them where you choose. `show_issue` and the board list each issue's
+  moves with what they need. A bridge with issues upgrades `issues.db`
+  once on its first start; the issues stay as they were.
+
 ## 0.6.0 - 2026-11-28
 
 ### Changes

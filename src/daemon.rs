@@ -207,6 +207,16 @@ impl Control {
         }
         if matches!(
             request,
+            Request::Workflow { .. }
+                | Request::WorkflowCheck { .. }
+                | Request::UserSaveWorkflow { .. }
+        ) {
+            return Reply::Error {
+                message: "Only the admin page reads, checks and saves a workflow".into(),
+            };
+        }
+        if matches!(
+            request,
             Request::UserSend { .. }
                 | Request::ChannelSend { .. }
                 | Request::ChannelDefault { .. }
@@ -623,7 +633,10 @@ impl Control {
             | Request::ShowIssue { .. }
             | Request::Issues { .. }
             | Request::Issue { .. }
-            | Request::UserMoveIssue { .. }) => self.issue_call(request).await?,
+            | Request::UserMoveIssue { .. }
+            | Request::Workflow { .. }
+            | Request::WorkflowCheck { .. }
+            | Request::UserSaveWorkflow { .. }) => self.issue_call(request).await?,
             Request::Usage => self.usage().await?,
             Request::SaveSpawnSettings {
                 project,
@@ -1921,6 +1934,9 @@ impl Bridge {
             | Request::Issues { .. }
             | Request::Issue { .. }
             | Request::UserMoveIssue { .. }
+            | Request::Workflow { .. }
+            | Request::WorkflowCheck { .. }
+            | Request::UserSaveWorkflow { .. }
             | Request::Phones
             | Request::PhoneAccess { .. }
             | Request::PhoneOffer
