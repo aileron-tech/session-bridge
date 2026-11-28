@@ -135,6 +135,30 @@ function inlineNode(item) {
     default: return document.createTextNode("");
   }
 }
+// The plain text of a message's blocks, without Markdown marks: the chat
+// list's one-line preview (REQ-036).
+function inlineText(items) {
+  return items.map((item) => (item.type === "text" || item.type === "code" ? item.text
+    : item.type === "break" ? " "
+    : item.content ? inlineText(item.content) : "")).join("");
+}
+function blocksText(blocks) {
+  return blocks.map((block) => {
+    switch (block.type) {
+      case "paragraph": case "heading": return inlineText(block.content);
+      case "code": return block.text;
+      case "list": return block.items.map(blocksText).join(" ");
+      case "quote": return blocksText(block.blocks);
+      case "table": return [block.head, ...block.rows].map((row) => row.map(inlineText).join(" ")).join(" ");
+      default: return "";
+    }
+  }).join(" ").replace(/\s+/g, " ").trim();
+}
+// A message in the chat list: its plain text, cut to 80 characters (not
+// UTF-16 units, so an emoji at the cut stays whole).
+function previewText(m) {
+  return Array.from(m.blocks ? blocksText(m.blocks) : m.message).slice(0, 80).join("");
+}
 function blockNodes(blocks, parent) {
   for (const block of blocks) parent.append(blockNode(block));
   return parent;
@@ -280,7 +304,7 @@ function renderChats() {
     if (count) name.append(element("span", "badge", `${count} unread`));
     button.append(name);
     const last = messages.filter((m) => inConversation(m, c)).sort((a, b) => chronological(b, a))[0];
-    button.append(element("span", "list__meta", last ? `${last.sender_label}: ${last.message.slice(0, 80)}` : c.kind === "channel" ? "Channel" : c.project));
+    button.append(element("span", "list__meta", last ? `${last.sender_label}: ${previewText(last)}` : c.kind === "channel" ? "Channel" : c.project));
     button.addEventListener("click", () => { open = c; show("conversation"); renderThread(); });
     item.append(button);
     list.append(item);

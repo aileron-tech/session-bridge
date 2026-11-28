@@ -1018,8 +1018,17 @@ function insertMention(name) {
   const input = $("composer-text");
   const at = input.selectionStart ?? input.value.length;
   const before = input.value.slice(0, at);
-  const text = `${before && !/\s$/.test(before) ? " " : ""}@${name} `;
-  input.setRangeText(text, at, input.selectionEnd ?? at, "end");
+  // A mention being typed ("@", "@le") is completed, not followed: an "@" the
+  // bridge reads as a mention start (not after a letter, digit or "_", as in
+  // an address) with name characters after it (REQ-020).
+  const partial = /(?<![\p{L}\p{N}_])@[\p{L}\p{N}._-]*$/u.exec(before);
+  const from = partial ? partial.index : at;
+  // With the caret inside that mention ("@le|ad"), its rest is replaced too.
+  const end = input.selectionEnd ?? at;
+  const to = partial ? end + /^[\p{L}\p{N}._-]*/u.exec(input.value.slice(end))[0].length : end;
+  const space = /^\s/.test(input.value.slice(to)) ? "" : " ";
+  const text = `${!partial && before && !/\s$/.test(before) ? " " : ""}@${name}${space}`;
+  input.setRangeText(text, from, to, "end");
   input.focus();
 }
 

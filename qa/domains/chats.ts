@@ -213,6 +213,34 @@ export const chats: Domain = {
       });
     },
 
+    /* REQ-020: a mention chip completes a mention typed before the caret ("@", "@le"); otherwise it adds the mention after the text. */
+    "mention.partial": async (ctx) => {
+      const project = ctx.uid("mpart");
+      const name = ctx.uid("mp");
+      await ctx.step("a session", () => ctx.bridge.addClaude(name, project));
+      await ctx.step("open the channel", () => openConversation(ctx, `#${project}`));
+      const start = name.slice(0, 3);
+      const cases: [string, string][] = [
+        ["@", `@${name} `],
+        [`@${start}`, `@${name} `],
+        [`hi @${start}`, `hi @${name} `],
+        ["hello", `hello @${name} `],
+        ["hello ", `hello @${name} `],
+        ["mail me@ex", `mail me@ex @${name} `], // an address, not a mention
+        [`hi @${start}|${name.slice(3)} there`, `hi @${name} there`], // "|": the caret, inside the mention
+      ];
+      for (const [typed, want] of cases) {
+        await ctx.step(`"${typed}" then the chip gives "${want}"`, async () => {
+          await ctx.page.type("#composer-text", typed.replace("|", ""));
+          const caret = typed.indexOf("|");
+          if (caret >= 0) await ctx.page.evaluate((at: number) => { (document.getElementById("composer-text") as HTMLTextAreaElement).setSelectionRange(at, at); return true; }, caret);
+          await ctx.page.click(`[data-qa="mention:session:${name}"]`);
+          const got = await ctx.page.value("#composer-text");
+          ctx.expect(got === want, `"${typed}" gave "${got}"`);
+        });
+      }
+    },
+
     /** Kickoff fills the composer and the post carries the team table. */
     kickoff: async (ctx) => {
       const project = ctx.uid("kick");

@@ -4,11 +4,28 @@
 // PhoneClient (the app's own requests) under any driver, and the phone app's
 // page itself (app.pair) under the headless driver only: Arc does not trust
 // the bridge's root, and it is never installed in the user's keychain.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Json } from "../framework/bridge";
 import type { Ctx, Domain } from "../framework/context";
 import { PhoneClient, freePortPair } from "../framework/phone";
 
 const PROJECT = "mono";
+
+/** Named top-level functions of the phone app's script, to run them on real replies without a phone. */
+function phoneFunctions(...names: string[]): Record<string, (...args: any[]) => any> {
+  const source = readFileSync(join(import.meta.dir, "../../src/phone/web/phone.js"), "utf8");
+  const body = (name: string) => {
+    const start = source.indexOf(`function ${name}(`);
+    if (start < 0) throw new Error(`phone.js has no function ${name}`);
+    for (let i = source.indexOf("{", start), depth = 0; i < source.length; i++) {
+      if (source[i] === "{") depth++;
+      if (source[i] === "}" && --depth === 0) return source.slice(start, i + 1);
+    }
+    throw new Error(`phone.js: ${name} is not closed`);
+  };
+  return new Function(`${names.map(body).join("\n")}\nreturn { ${names.join(", ")} };`)();
+}
 
 async function openPhones(ctx: Ctx) {
   await ctx.open("peers");
@@ -78,6 +95,31 @@ async function pairedPhone(ctx: Ctx, name = "QA phone"): Promise<PhoneClient> {
 export const phones: Domain = {
   name: "phones",
   actions: {
+    /* REQ-036: the phone's chat list previews a message as its plain text, without Markdown marks. */
+    "preview.plain": async (ctx) => {
+      const name = ctx.uid("pv");
+      const tag = ctx.uid("t");
+      await ctx.step("a session", () => ctx.bridge.addClaude(name, PROJECT));
+      const text = `@${name} ${tag}: PR **approved**, tag \`rc1\` and see [the notes](https://example.com)\n\n- one\n- *two*\n\n## Next`;
+      const blocks = await ctx.step("a Markdown post, as the bridge lists it", async () => {
+        await ctx.pageOk({ method: "channel_send", project: PROJECT, message: text, team_report: false, client_id: ctx.uid("c") });
+        return ctx.eventually("the post is listed with blocks", async () =>
+          (await ctx.pageOk({ method: "messages" })).messages.find((m: Json) => m.message === text)?.blocks);
+      });
+      const phone = phoneFunctions("inlineText", "blocksText", "previewText");
+      await ctx.step("the preview text has no Markdown marks", async () => {
+        const got = phone.blocksText(blocks);
+        const want = `@${name} ${tag}: PR approved, tag rc1 and see the notes one two Next`;
+        ctx.expect(got === want, `preview "${got}"`);
+        ctx.expect(phone.previewText({ blocks }) === want, `previewText "${phone.previewText({ blocks })}"`);
+      });
+      await ctx.step("the preview is cut to 80 characters, an emoji at the cut kept whole", async () => {
+        const long = `${"a".repeat(79)}\u{1F680}tail`;
+        const got = phone.previewText({ message: long });
+        ctx.expect(Array.from(got).length === 80 && got.endsWith("\u{1F680}"), `cut "${got.slice(-4)}" (${Array.from(got).length} characters)`);
+      });
+    },
+
     /** Turning phone access on starts the listener and shows step 1 with the IP link. */
     on: async (ctx) => {
       ctx.needsLan("Phone access");

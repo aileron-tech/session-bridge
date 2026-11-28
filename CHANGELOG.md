@@ -15,6 +15,10 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Fixes
 
+- Picking a mention chip after typing "@" or the start of a name completes
+  that mention instead of adding a second one ("@ @lead").
+- The phone's chat list previews a message as plain text, without Markdown
+  marks such as `**` or backticks.
 - Chats on the admin page and the phone keep messages sent within the same
   second in the order they were sent, on every refresh; the phone shows a
   channel post once, with each recipient's state, instead of once per
