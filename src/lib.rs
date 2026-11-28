@@ -23,6 +23,7 @@ pub mod project_store;
 pub mod projects;
 pub mod protocol;
 pub mod remote;
+pub mod requirements;
 pub mod role_files;
 pub mod role_presets;
 pub mod roles;
