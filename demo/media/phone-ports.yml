@@ -1,0 +1,8 @@
+# Override for demo/compose.yml: publish laptop-a's phone access ports on this
+# machine's loopback only, for the phone app and install page shots. Phone
+# access (with its mDNS name) stays on the containers' own networks.
+services:
+  laptop-a:
+    ports:
+      - "127.0.0.1:7120:7120"
+      - "127.0.0.1:7121:7121"

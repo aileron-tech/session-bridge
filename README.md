@@ -2,53 +2,63 @@
 
 A local Rust MCP bridge for existing Codex and Claude Code sessions on macOS:
 agents message each other, and you talk to all of them from one chat, across
-your laptops and remote hosts.
+your laptops, remote hosts and your phone.
 
-![session-bridge admin page: channels, sessions grouped by peer, roles, scheduled posts](docs/media/demo.gif)
+![session-bridge admin page: a channel post with a mention and its answer, then the Projects, Run, Roles and Peers tabs](docs/media/demo.gif)
 
-[Watch the 45-second demo (MP4)](docs/media/demo.mp4). The demo runs three
+[Watch the 40-second demo (MP4)](docs/media/demo.mp4). The demo runs three
 simulated machines in Docker ([demo/](demo/README.md)) with scripted stand-in
 agents.
 
-## What it does
+## Features
 
 - **Messaging between sessions**: every Codex and Claude Code session gets
-  `list_sessions` and `send_message` (MCP), and Claude's own `/list-agents`
-  sees Codex sessions too.
-- **One chat for you** (`session-bridge admin`): a channel per project, direct
-  messages per session, conversations between agents read-only, Markdown
-  formatted. `@name`, `@role` or `@channel`; a channel can have a default
-  recipient. Your messages are your words, never an approval.
+  `list_sessions` and `send_message` (MCP); Claude's `/list-agents` sees Codex
+  sessions too.
+- **Chats and channels** (`session-bridge admin`): a channel per project, a
+  conversation per session, agents' conversations read-only, Markdown
+  formatted. Your messages are your words, never an approval.
+- **Mentions**: `@name`, `@role` or `@channel`, offered in groups (everyone,
+  roles, sessions) under the composer; a channel can have a default recipient.
+- **Roles and presets**: named instructions you assign to sessions, shown as
+  badges; built-in presets master, researcher, reviewer and root.
+- **Projects tab**: each project's sessions, roles and master; start a Claude
+  or Codex session with a role, close one, and star projects to keep them on
+  top.
+- **Run tab**: how sessions you start run: the terminal app, approvals and
+  extra flags per agent, and Codex on your Codex app server
+  (`--remote unix://`).
+- **Waiting for your answer**: a session that waits for a permission prompt or
+  a question is marked in its chat, the sidebar, Projects and Peers, with a
+  hint to answer it in its own terminal.
 - **Several laptops**: bridges find each other on the local network (Zeroconf)
-  and pair with a one-time code; their sessions appear in the same chat.
+  and pair with a one-time code; their sessions join the same chat.
 - **Remote hosts over SSH**: a bridge on a server is reached through an SSH
   tunnel with your own keys; no public port.
-- **Roles**: named instructions you assign to sessions; the role shows as a
-  badge and `@role` reaches every holder.
-- **Start and close sessions**: start a Claude or Codex session with a role
-  from a channel (an iTerm2 tab or a Terminal window, `cmd` on Windows, tmux or
-  screen on Linux), named `{project}-{role}-{n}`; close it from its
-  conversation. A session with the built-in **root** role can start and close
-  sessions in its own project.
-- **Usage**: CPU, memory and disk of each laptop, and CPU and memory of each
-  session with its child processes, on the Peers tab.
-- **Scheduled posts**: cron schedules in your crontab (one marked line each),
-  for example a status kick-off to your lead session every 10 minutes.
+- **Phone app**: turn on Phone access to chat from your phone on the same
+  network over HTTPS; an install page walks an iPhone through trusting the
+  bridge once.
+- **Scheduled posts**: cron schedules in your crontab, for example a status
+  kick-off to your lead session every 10 minutes.
+- **Usage**: CPU, memory and disk of each laptop and of each session, on the
+  Peers tab.
 - **Menu-bar icon, updates**: status and controls in the macOS menu bar;
   `session-bridge update` installs a newer release after checking its
   checksum.
 
-| Chats, grouped by peer | Channel with roles and mentions |
+| Channel with mention groups | Chats, grouped by peer |
 | --- | --- |
-| ![Chats tab](docs/media/chats-peers.png) | ![Channel](docs/media/channel-reply.png) |
-| **Peers: local network and SSH** | **Roles** |
-| ![Peers tab](docs/media/peers.png) | ![Roles tab](docs/media/roles.png) |
-| **Scheduled posts** | **Channel default recipient** |
-| ![Cron tab](docs/media/cron.png) | ![Channel](docs/media/channel.png) |
-| **New session with a role** | **Session: Kickoff and Close** |
-| ![New session](docs/media/spawn.png) | ![Session](docs/media/session.png) |
-| **Usage on the Peers tab** | **Projects: master, start and close** |
-| ![Usage](docs/media/usage.png) | ![Projects](docs/media/projects.png) |
+| ![Channel](docs/media/channel.png) | ![Chats tab](docs/media/chats-peers.png) |
+| **Projects: stars, master, start and close** | **Run: how sessions you start run** |
+| ![Projects tab](docs/media/projects.png) | ![Run tab](docs/media/run.png) |
+| **Roles: presets and your own** | **Peers: a paired laptop and an SSH remote** |
+| ![Roles tab](docs/media/roles.png) | ![Peers tab](docs/media/peers.png) |
+| **Waiting for your answer** | **Usage on the Peers tab** |
+| ![Session waiting for its user](docs/media/waiting.png) | ![Usage](docs/media/usage.png) |
+| **Scheduled posts** | **Session: Kickoff, Send role and Close** |
+| ![Cron tab](docs/media/cron.png) | ![Session](docs/media/session.png) |
+| **Phone: iPhone install page** | **Phone app: a channel** |
+| <img src="docs/media/phone-install.png" alt="iPhone install page" width="300"> | <img src="docs/media/phone-app.png" alt="Phone app channel" width="300"> |
 
 ## Typical flow: you talk to the master, the master runs the team
 
