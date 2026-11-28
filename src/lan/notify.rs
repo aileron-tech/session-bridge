@@ -27,7 +27,9 @@ async fn run(mut command: Command) {
     }
 }
 
-/// Quotes `value` for an AppleScript or PowerShell string literal.
+/// Quotes `value` for an AppleScript or PowerShell string literal (macOS
+/// and Windows only: other systems show no desktop notification).
+#[cfg(any(target_os = "macos", windows, test))]
 pub(crate) fn quoted(value: &str, quote: char) -> String {
     let mut out = String::from(quote);
     for c in value.chars().filter(|c| !c.is_control()) {
