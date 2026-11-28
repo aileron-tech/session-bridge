@@ -391,7 +391,7 @@ is not closed this way; close it in its terminal. From a shell:
 
 The built-in **root** role coordinates a project. A session with it gets two
 more MCP tools: `spawn_session(role, agent?, model?, effort?)` starts a session with any role
-but root in its own project (at most 8 live sessions there), and
+but root in its own project (at most 16 live sessions there), and
 `close_session(session_id)` closes a session there that does not hold root.
 Only you assign root or start a root session; you can edit root's
 instructions on the Roles tab but not rename or delete it. Root's own project

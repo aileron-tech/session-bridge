@@ -7,6 +7,8 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Changes
 
+- A root session may now start sessions while its project has fewer than 16
+  live sessions (was 8).
 - Issues: each project's moves follow its workflow, kept in its
   `issues.db`; without one, today's states, moves and checks apply. A
   workflow lists states, the moves between them and what each move needs
