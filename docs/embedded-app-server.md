@@ -1,5 +1,9 @@
 # Embedded Codex App Server
 
+> Historical. This design is superseded by REQ-015 (docs/requirements.md):
+> the bridge no longer embeds, starts or links Codex App Server, and
+> REQ-010 to REQ-013 are no longer implemented. Kept for the record only.
+
 Upstream source commit: `e58bf8f5233b51e7cd1679d947e3028c1ed91b06` from
 `https://github.com/openai/codex.git`. `vendor/codex` is a pinned Git submodule,
 as requested by the user on 2026-11-13. Validation results and installation state
