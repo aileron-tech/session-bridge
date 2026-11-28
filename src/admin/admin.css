@@ -438,6 +438,22 @@ body.app-full .chat { height: 100%; min-height: 0; grid-template-rows: minmax(0,
 .qr { width: 180px; height: 180px; flex: 0 0 auto; background: #fff; border-radius: 6px; }
 .qr svg { width: 100%; height: 100%; display: block; }
 .phones__new td { background: var(--hover); font-weight: 600; }
+/* REQ-047: the phone mode, its risk text, and the confirmations. */
+.phones__mode { display: grid; gap: 6px; margin: 0 0 10px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; }
+.phones__mode legend { padding: 0 4px; font-weight: 600; }
+.phones__choice { display: flex; gap: 8px; align-items: center; }
+.phones__choice input { min-height: 0; padding: 0; margin: 0; flex: none; accent-color: var(--accent); }
+.phones__fp { overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.phones__risk { margin: 8px 0; padding: 8px 12px; border: 1px solid var(--warn-line); border-radius: 6px; background: var(--warn-bg); color: var(--ink); }
+.phones__risk summary { cursor: pointer; }
+.phones__badge { font-weight: 700; }
+.phones__risk-list { margin: 8px 0; padding-left: 20px; display: grid; gap: 4px; }
+.dialog { max-width: min(36rem, calc(100vw - 32px)); padding: 20px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); }
+.dialog:modal { overscroll-behavior: contain; }
+.dialog::backdrop { overflow: hidden; overscroll-behavior: contain; background: rgba(0, 0, 0, 0.4); }
+.dialog__title { margin: 0 0 10px; font-size: 17px; }
+.dialog__actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
+.dialog .phones__risk-list { margin-top: 0; }
 @media (max-width: 720px) {
   body.app-full { overflow: auto; }
   body.app-full .admin { height: auto; min-height: 100dvh; }

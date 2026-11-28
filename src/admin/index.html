@@ -205,6 +205,11 @@
         <h2 class="panel__title">Phone access</h2>
         <span class="panel__note" id="phones-note"></span>
       </div>
+      <fieldset class="phones__mode" id="phones-mode" data-qa="phones-mode" hidden>
+        <legend>How phones connect</legend>
+        <label class="phones__choice"><input type="radio" name="phones-mode" value="no_certificate" data-qa="phones-mode-no-certificate"> <span><strong>No certificate</strong>: pair by QR code, nothing to install on the phone</span></label>
+        <label class="phones__choice"><input type="radio" name="phones-mode" value="certificate" data-qa="phones-mode-certificate"> <span><strong>Certificate (strongest)</strong>: install this bridge's profile on the phone once</span></label>
+      </fieldset>
       <form class="network" id="phones-switch">
         <label class="network__field">Port <input id="phones-port" inputmode="numeric" autocomplete="off" placeholder="47821"></label>
         <button class="button" id="phones-toggle" type="submit">Turn phone access on</button>
@@ -235,13 +240,14 @@
         </div>
       </div>
       <div class="phones__step" id="phones-step2" hidden>
-        <h3 class="phones__title">2. Pair a phone</h3>
+        <h3 class="phones__title" id="phones-step2-title">2. Pair a phone</h3>
         <button class="button" type="button" id="phones-offer">Pair a phone</button>
         <div class="phones__row" id="phones-offer-box" hidden>
           <div class="qr" id="phones-offer-qr"></div>
           <div>
             <p class="phones__text" id="phones-offer-hint">Scan with the phone, or type this code in the session-bridge app on its Home Screen:</p>
             <p class="phones__code" id="phones-offer-code"></p>
+            <p class="phones__text phones__fp" id="phones-offer-fingerprint" hidden></p>
             <p class="phones__text" id="phones-offer-state"></p>
             <div class="phones__confirm" id="phones-confirm" hidden>
               <p class="phones__text" id="phones-confirm-text"></p>
@@ -251,14 +257,44 @@
           </div>
         </div>
       </div>
+      <details class="phones__risk" id="phones-risk" data-qa="phones-risk" hidden>
+        <summary><span class="phones__badge">No certificate mode</span> what it protects and what it does not</summary>
+        <div id="phones-risk-text">
+          <ul class="phones__risk-list">
+            <li>Someone who only watches your Wi-Fi sees that your phone talks to this laptop, and when, but no codes, keys or messages.</li>
+            <li>Someone who can change traffic on your Wi-Fi can replace the phone app's page as it loads. Their code then sees what you see and type, and can copy this phone's key.</li>
+            <li>With a copied key they can act as this phone until you unpair it here, or until the pairing ends after 30 days. A sign-in from a new address shows a notification on this laptop.</li>
+            <li>This includes pairing: they can pair their own key and show a matching code on the phone, so comparing the codes does not catch them.</li>
+            <li>If the phone may send as you, they can write to your agents as you, and a session that runs without approval prompts acts on it without asking.</li>
+          </ul>
+          <p class="phones__text"><strong>Use certificate mode for the strongest protection</strong>: after a one-time profile install, the app arrives encrypted and cannot be replaced.</p>
+        </div>
+      </details>
       <p class="panel__empty" id="phones-empty">No phones paired.</p>
       <div class="table-scroll" role="region" aria-label="Paired phones">
       <table class="hosts" id="phones-devices" hidden>
-        <thead><tr><th>Phone</th><th>Key</th><th>Paired</th><th>Last seen</th><th>Sessions</th><th></th></tr></thead>
+        <thead><tr><th>Phone</th><th>Key</th><th>Paired</th><th>Last seen</th><th>Sessions</th><th id="phones-send-head" hidden>Send messages as you</th><th></th></tr></thead>
         <tbody id="phones-devices-body"></tbody>
       </table>
       </div>
+      <p class="schedule-form__hint" id="phones-send-hint" hidden>Send messages as you: off by default. Anyone who copies this phone's key can then write to your agents as you, and a session that runs without approval prompts acts on it without asking. Turn it on only if you need it.</p>
       <p class="schedule-form__hint" id="phones-hint">Phones reach this bridge on the local network over HTTPS with this bridge's own certificate. A paired phone writes as you, never as an approval. Unpair a phone you no longer use.</p>
+      <dialog class="dialog" id="phones-risk-dialog" aria-labelledby="phones-risk-dialog-title" data-qa="phones-risk-dialog">
+        <h1 class="dialog__title" id="phones-risk-dialog-title">No certificate mode: what it protects and what it does not</h1>
+        <div id="phones-risk-dialog-body"></div>
+        <form method="dialog" class="dialog__actions">
+          <button class="button button--quiet" value="cancel" autofocus>Cancel</button>
+          <button class="button" value="on" data-qa="phones-risk-on">Turn phone access on</button>
+        </form>
+      </dialog>
+      <dialog class="dialog" id="phones-mode-dialog" aria-labelledby="phones-mode-dialog-title" aria-describedby="phones-mode-dialog-text" data-qa="phones-mode-dialog">
+        <h1 class="dialog__title" id="phones-mode-dialog-title"></h1>
+        <p id="phones-mode-dialog-text">This unpairs every phone and ends its sessions; pair them again afterwards.</p>
+        <form method="dialog" class="dialog__actions">
+          <button class="button button--quiet" value="cancel" autofocus>Cancel</button>
+          <button class="button button--danger" value="switch" data-qa="phones-mode-switch">Switch</button>
+        </form>
+      </dialog>
     </section>
     </div>
     </div>

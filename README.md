@@ -36,8 +36,9 @@ agents.
 - **Remote hosts over SSH**: a bridge on a server is reached through an SSH
   tunnel with your own keys; no public port.
 - **Phone app**: turn on Phone access to chat from your phone on the same
-  network over HTTPS; an install page walks an iPhone through trusting the
-  bridge once.
+  network: pair by QR code with nothing to install (no certificate mode, the
+  default), or install the bridge's certificate once for the strongest
+  protection (certificate mode).
 - **Scheduled posts**: cron schedules in your crontab, for example a status
   kick-off to your lead session every 10 minutes.
 - **Usage**: CPU, memory and disk of each laptop and of each session, on the

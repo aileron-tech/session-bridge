@@ -2253,7 +2253,7 @@ function renderPeersNav() {
     ] },
     { heading: "Phones", items: [
       { key: "phones", label: "Phone access", sub: phones ? (phones.enabled ? (phones.listening ? "on" : "on, not listening") : "off") : "", pane: "phones" },
-      ...(phones?.devices ?? []).map((d) => ({ key: `phone:${d.id}`, label: d.name, sub: `key ${d.key}`, pane: "phones" })),
+      ...(phones?.devices ?? []).map((d) => ({ key: `phone:${d.id}`, label: d.name, sub: phones.mode === "no_certificate" && d.phone_id ? `fingerprint ${d.phone_id.slice(0, 9)}...` : `key ${d.key}`, pane: "phones" })),
     ] },
   ]);
 }
@@ -2833,6 +2833,7 @@ function offerStateText(offer) {
   const s = offer.state.state;
   if (s === "waiting") return `Waiting for a phone. The code expires in ${offer.expires_in} s.`;
   if (s === "scanned") return "A phone is asking to pair.";
+  if (s === "confirmed") return "A phone confirmed the code and asks to pair.";
   if (s === "paired") return "Paired.";
   if (s === "declined") return "You declined that phone. Start again to pair another one.";
   if (s === "expired") return "The code expired. Start again to pair a phone.";
@@ -2847,13 +2848,21 @@ function renderPhones() {
   const key = JSON.stringify([phones, phoneAddress]);
   if (key === shownPhones) return;
   shownPhones = key;
+  // REQ-047: "no_certificate" (plain HTTP, sealed requests) or "certificate"
+  // (REQ-036); a bridge without the field shows no choice.
+  const plain = phones.mode === "no_certificate";
+  $("phones-mode").hidden = phones.mode === undefined;
+  if (!$("phones-mode-dialog").open) {
+    for (const radio of document.querySelectorAll('input[name="phones-mode"]')) radio.checked = radio.value === phones.mode;
+  }
+  $("phones-port").placeholder = plain ? "47822" : "47821";
   $("phones-toggle").textContent = phones.enabled ? "Turn phone access off" : "Turn phone access on";
   $("phones-toggle").dataset.enabled = String(phones.enabled);
   $("phones-toggle").classList.toggle("button--quiet", phones.enabled);
   if (document.activeElement !== $("phones-port")) $("phones-port").value = phones.port ?? "";
   $("phones-status").textContent = !phones.enabled ? "Phone access is off."
     : phones.problem ? `Not listening: ${phones.problem}`
-    : phones.listening ? `Listening on https://${phoneAddress ?? phones.host}:${phones.port}.`
+    : phones.listening ? `Listening on ${plain ? "http" : "https"}://${phoneAddress ?? phones.host}:${phones.port}.`
     : "Starting...";
   const ready = phones.enabled && phones.listening;
   // Several addresses (Wi-Fi and Ethernet, a VPN): the user picks the phone's network.
@@ -2867,9 +2876,11 @@ function renderPhones() {
   }) : []));
   // The links for the chosen address, falling back to the first ones.
   const linkFor = (links, url, qr) => links?.find((l) => l.address === phoneAddress) ?? { url, qr };
-  $("phones-step1").hidden = !ready;
+  // No certificate mode has nothing to install: pairing is the only step.
+  $("phones-step1").hidden = !ready || plain;
   $("phones-step2").hidden = !ready;
-  if (ready) {
+  $("phones-step2-title").textContent = plain ? "Pair a phone" : "2. Pair a phone";
+  if (ready && !plain) {
     const profile = linkFor(phones.profile_links, phones.profile_url, phones.profile_qr);
     $("phones-profile-qr").replaceChildren(...(profile.qr ? [qrSvg(profile.qr)] : []));
     // A link only for an http(s) address; its text is the address itself.
@@ -2884,28 +2895,43 @@ function renderPhones() {
   const offer = phones.offer;
   $("phones-offer-box").hidden = !ready || !offer;
   if (ready && offer) {
-    const open = offer.state.state === "waiting" || offer.state.state === "scanned";
+    // No certificate mode: once both sides confirmed the code it is used,
+    // so only the accept question stays.
+    const open = offer.state.state === "waiting" || (!plain && offer.state.state === "scanned");
     const pairing = linkFor(offer.links, offer.url, offer.qr);
     $("phones-offer-qr").replaceChildren(...(open && pairing.qr ? [qrSvg(pairing.qr)] : []));
     $("phones-offer-qr").hidden = !open;
     $("phones-offer-code").textContent = open ? offer.code : "";
     // Once the offer has ended, only its outcome is shown.
+    $("phones-offer-hint").textContent = plain
+      ? "Scan with the phone's camera: the page it opens pairs the phone. The code, and this laptop's fingerprint the phone checks:"
+      : "Scan with the phone, or type this code in the session-bridge app on its Home Screen:";
     $("phones-offer-hint").hidden = !open;
     $("phones-offer-code").hidden = !open;
+    $("phones-offer-fingerprint").textContent = plain && open ? `Laptop fingerprint: ${offer.fingerprint ?? ""}` : "";
+    $("phones-offer-fingerprint").hidden = !plain || !open;
     $("phones-offer-state").textContent = offerStateText(offer);
-    const scanned = offer.state.state === "scanned";
-    $("phones-confirm").hidden = !scanned;
+    const asking = offer.state.state === (plain ? "confirmed" : "scanned");
+    $("phones-confirm").hidden = !asking;
     // The name is the phone's own claim; the key is what to compare.
-    if (scanned) $("phones-confirm-text").textContent = `Pair the phone with key ${offer.state.key}? It calls itself "${offer.state.device_name}". Accept only if the phone you are holding shows this key.`;
+    if (asking) {
+      $("phones-confirm-text").textContent = plain
+        ? `Pair the phone "${offer.state.device_name}" with fingerprint ${groupBy4(offer.state.key)}? Accept only if the phone you are holding shows the same fingerprint. On a network you don't trust, use certificate mode.`
+        : `Pair the phone with key ${offer.state.key}? It calls itself "${offer.state.device_name}". Accept only if the phone you are holding shows this key.`;
+    }
   }
+  $("phones-risk").hidden = !plain;
   const devices = phones.devices ?? [];
   $("phones-empty").hidden = devices.length > 0;
   $("phones-devices").hidden = devices.length === 0;
   const pairedNow = offer?.state.state === "paired" ? offer.state.device_id : null;
+  $("phones-send-head").hidden = !plain;
+  $("phones-send-hint").hidden = !plain || devices.length === 0;
   $("phones-devices-body").replaceChildren(...devices.map((d) => {
     const row = document.createElement("tr");
     if (d.id === pairedNow) row.className = "phones__new";
-    row.append(cell(d.name), cell(d.key, "mono"), cell(since(d.paired_at)), cell(d.last_seen ? `${since(d.last_seen)}${d.last_address ? `, ${d.last_address}` : ""}` : "never"), cell(String(d.sessions ?? 0)));
+    row.append(cell(d.name), cell(plain ? groupBy4(d.phone_id ?? "") : d.key, "mono"), cell(since(d.paired_at)), cell(d.last_seen ? `${since(d.last_seen)}${d.last_address ? `, ${d.last_address}` : ""}` : "never"), cell(String(d.sessions ?? 0)));
+    if (plain) row.append(sendAsUserCell(d));
     const actions = document.createElement("td");
     row.dataset.qa = `phone:${d.id}`;
     const unpair = element("button", "button button--danger schedule__action", "Unpair");
@@ -2916,8 +2942,68 @@ function renderPhones() {
     row.append(actions);
     return row;
   }));
-  $("phones-hint").textContent = `Up to ${phones.max_devices ?? 5} phones. Phones reach this bridge on the local network over HTTPS with this bridge's own certificate. A paired phone writes as you, never as an approval. Unpair a phone you no longer use.`;
+  $("phones-hint").textContent = plain
+    ? `Up to ${phones.max_devices ?? 5} phones. Phones reach this bridge on the local network over plain HTTP; every request and reply is signed and encrypted. A phone writes as you only where you allow it above, and never as an approval. Unpair a phone you no longer use.`
+    : `Up to ${phones.max_devices ?? 5} phones. Phones reach this bridge on the local network over HTTPS with this bridge's own certificate. A paired phone writes as you, never as an approval. Unpair a phone you no longer use.`;
   renderPeersNav();
+}
+
+const groupBy4 = (text) => (text.match(/.{1,4}/g) ?? []).join(" ");
+
+// REQ-047 D-3: whether a phone in no-certificate mode may send as the user;
+// off by default, its risk in #phones-send-hint.
+function sendAsUserCell(device) {
+  const td = document.createElement("td");
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.setAttribute("switch", "");
+  input.checked = device.send_as_user === true;
+  input.dataset.qa = "phone-send-as-user";
+  input.setAttribute("aria-label", `Send messages as you from ${device.name}`);
+  input.setAttribute("aria-describedby", "phones-send-hint");
+  input.addEventListener("change", () => phonesCall(
+    { method: "phone_send_as_user", device_id: device.id, enabled: input.checked },
+    input.checked ? `${device.name} may now send messages as you.` : `${device.name} can no longer send messages as you.`,
+  ));
+  td.append(input);
+  return td;
+}
+
+const MODE_NAMES = { no_certificate: "No certificate", certificate: "Certificate (strongest)" };
+
+// M-3: a mode change unpairs every phone, so it waits for a confirmation in
+// the page; until then the current mode stays selected.
+function askPhoneMode(mode) {
+  if (!phones || mode === phones.mode) return;
+  const dialog = $("phones-mode-dialog");
+  dialog.dataset.mode = mode;
+  $("phones-mode-dialog-title").textContent = `Switch to ${MODE_NAMES[mode]}?`;
+  dialog.showModal();
+}
+function phoneModeClosed() {
+  const dialog = $("phones-mode-dialog");
+  const choice = dialog.returnValue;
+  dialog.returnValue = "";
+  const mode = dialog.dataset.mode;
+  if (choice === "switch" && phones) {
+    phonesCall({ method: "phone_mode", mode, from: phones.mode }, `Switched to ${MODE_NAMES[mode]}. Pair your phones again.`);
+  } else {
+    for (const radio of document.querySelectorAll('input[name="phones-mode"]')) radio.checked = radio.value === phones?.mode;
+  }
+}
+
+// X-1, AC-18: in no-certificate mode the risk is shown before phone access
+// goes on; the text is the one under "No certificate mode".
+function askPhonesOn(turnOn) {
+  const dialog = $("phones-risk-dialog");
+  $("phones-risk-dialog-body").replaceChildren($("phones-risk-text").cloneNode(true));
+  $("phones-risk-dialog-body").firstElementChild.removeAttribute("id");
+  dialog.onclose = () => {
+    const choice = dialog.returnValue;
+    dialog.returnValue = "";
+    if (choice === "on") turnOn();
+  };
+  dialog.showModal();
 }
 
 async function phonesCall(body, done) {
@@ -2927,6 +3013,10 @@ async function phonesCall(body, done) {
     if (done) $("phones-note").textContent = done;
     showError(null);
   } catch (error) {
+    // A refused change shows the bridge's last state again, so a control
+    // the user moved (the send-as-you switch) never shows what is not so.
+    shownPhones = "";
+    renderPhones();
     $("phones-note").textContent = error.message;
     showError(error);
   }
@@ -2951,7 +3041,9 @@ function togglePhones(event) {
   const port = Number($("phones-port").value.trim());
   const body = { method: "phone_access", enabled };
   if (enabled && port) body.port = port;
-  phonesCall(body, enabled ? "Phone access on." : "Phone access off.");
+  const go = () => phonesCall(body, enabled ? "Phone access on." : "Phone access off.");
+  if (enabled && phones?.mode === "no_certificate") askPhonesOn(go);
+  else go();
 }
 
 function unpairPhone(device) {
@@ -2982,6 +3074,10 @@ async function downloadPhoneProfile() {
 
 document.addEventListener("DOMContentLoaded", () => {
   $("phones-switch").addEventListener("submit", togglePhones);
+  for (const radio of document.querySelectorAll('input[name="phones-mode"]')) {
+    radio.addEventListener("change", () => { if (radio.checked) askPhoneMode(radio.value); });
+  }
+  $("phones-mode-dialog").addEventListener("close", phoneModeClosed);
   $("phones-airdrop").addEventListener("click", downloadPhoneProfile);
   $("phones-offer").addEventListener("click", () => phonesCall({ method: "phone_offer" }, "Scan the code with the phone."));
   $("phones-accept").addEventListener("click", () => confirmPhone(true));
