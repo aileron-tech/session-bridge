@@ -1,3 +1,6 @@
 # Vendored files are checked byte for byte against SHA256SUMS by build.rs
 # (REQ-047): never convert their line endings on checkout.
 src/phone/web/vendor/** -text
+
+# Test vectors are compared byte for byte by the tests: keep LF on checkout.
+tests/vectors/** -text
