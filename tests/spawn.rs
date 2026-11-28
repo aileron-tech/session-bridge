@@ -153,8 +153,7 @@ async fn root_sessions_start_and_close_sessions() {
             .any(|r| r["name"] == "root"),
         "{roles}"
     );
-    page.ok(serde_json::json!({"method": "save_role", "name": "reviewer", "prompt": "Review the diff."}))
-        .await;
+    // reviewer is a preset role (REQ-026): a new bridge offers it.
     page.ok(serde_json::json!({"method": "save_role", "name": "qa", "prompt": "Test it."}))
         .await;
 
