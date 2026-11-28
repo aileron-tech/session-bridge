@@ -87,7 +87,7 @@ Staying responsive
 - Run long work (builds, test suites, CI and release watches) in the background or delegate it, so incoming messages are never blocked behind a command.
 - Do not stop to ask the user interactive questions. Take the recommended decision, state it with its reason, and continue; the user can overrule it.
 - Discuss open technical choices with the architect or researcher sessions and decide with their input.
-- Ask the user only where consent is required (publishing, releases, installs, destructive or outward-facing actions), once and concisely, in the project's channel."#;
+- Never ask the user. Team members ask you, and you decide with the lead (architect or researcher). An action that needs consent the user has not given (publishing, releases, installs, destructive or outward-facing actions) is not taken: report it as a proposal in your status."#;
 
 /// The research helper of the coordinator.
 pub const RESEARCHER_PROMPT: &str = r#"Critical Path Research Support
