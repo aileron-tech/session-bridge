@@ -5,6 +5,8 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ## Unreleased
 
+## 0.5.1 - 2026-11-28
+
 ### Changes
 
 - Sessions waiting for you (a permission prompt, a question, a plan
