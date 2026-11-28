@@ -1,0 +1,216 @@
+// The Requirements tab (REQ-044, AC-19..AC-24): a project's requirements as
+// a tree with filters, search and the trace summary, one requirement's
+// detail, and the user's creates and edits. Requirements are written by a
+// stand-in session with the requirements role over the control socket, as
+// its requirement tools would.
+import { rename } from "node:fs/promises";
+import type { Ctx, Domain } from "../framework/context";
+
+type Json = Record<string, any>;
+
+/** A live stand-in with the requirements role in a new project. */
+async function project(ctx: Ctx) {
+  const name = ctx.uid("req");
+  const s = await ctx.bridge.addClaude(name, ctx.uid("rqp"));
+  const sender = s.session_id as string;
+  await ctx.pageOk({ method: "save_role", name: "requirements", prompt: "You keep the requirements.", previous: null, version: null }).catch(() => null);
+  await ctx.pageOk({ method: "assign_role", session_id: sender, role: "requirements" });
+  const create = async (text: string, fields: Json = {}) => {
+    const reply = await ctx.bridge.rpc({ method: "create_requirement", sender, text, level: "high", note: "", ...fields });
+    ctx.expect(reply.result === "requirement", `create_requirement: ${JSON.stringify(reply)}`);
+    return reply.requirement.id as string;
+  };
+  const update = async (id: string, fields: Json) => {
+    const reply = await ctx.bridge.rpc({ method: "update_requirement", sender, id, note: "", ...fields });
+    ctx.expect(reply.result === "requirement", `update_requirement: ${JSON.stringify(reply)}`);
+  };
+  const issue = async (title: string) => {
+    const reply = await ctx.bridge.rpc({ method: "create_issue", sender, title, criteria: ["It works"] });
+    ctx.expect(reply.result === "issue_shown", `create_issue: ${JSON.stringify(reply)}`);
+    return reply.issue.number as number;
+  };
+  return { name, folder: s.cwd as string, create, update, issue };
+}
+
+async function openTab(ctx: Ctx, folder: string) {
+  await ctx.open("requirements");
+  await ctx.page.select("#requirements-project", folder);
+  await ctx.eventually(`the requirements of ${folder}`, async () =>
+    (await ctx.page.evaluate((f: string) => document.getElementById("req-tree")?.dataset.project === f, folder)) || null);
+}
+
+const row = (id: string) => `[data-qa="req:${id}"]`;
+const ids = (ctx: Ctx): Promise<string[]> =>
+  ctx.page.evaluate(() => [...document.querySelectorAll('#req-tree [data-qa^="req:"]')].map((e) => (e as HTMLElement).dataset.qa!.slice(4)));
+async function showsIds(ctx: Ctx, want: string[], what: string) {
+  await ctx.eventually(what, async () => (JSON.stringify(await ids(ctx)) === JSON.stringify(want)) || null);
+}
+async function openDetail(ctx: Ctx, id: string) {
+  // The detail replaces the list (the split pane): back to the list first.
+  if (!(await ctx.page.isVisible(row(id)))) await ctx.page.click('[data-qa="nav:requirements:all"]');
+  await ctx.page.click(row(id));
+  await ctx.eventually(`${id} open`, async () =>
+    (await ctx.page.evaluate((i: string) => document.getElementById("req-detail-title")?.textContent?.startsWith(i), id)) || null);
+}
+
+export const requirements: Domain = {
+  name: "requirements",
+  actions: {
+    /** AC-19..AC-22: the tab, the picker, the tree with children and an
+     * orphan, filters, ranked search with marks, the trace summary before a
+     * trace, and the detail with its links. */
+    tree: async (ctx) => {
+      const p = await ctx.step("a project with a requirements keeper", () => project(ctx));
+      const markup = 'Text <img src=x onerror="window.__req=1"> and **markdown** stay literal';
+      const [high, low] = await ctx.step("create a tree", async () => {
+        const high = await p.create("Sessions message each other");
+        const low = await p.create("A send to an ended session is refused", { level: "low", parent: high });
+        await p.create("Logs rotate daily", { level: "low", derived: true, status: "approved" });
+        await p.create(markup);
+        return [high, low];
+      });
+      const issue = await ctx.step("an issue linked to the high-level one", async () => {
+        const n = await p.issue("Messaging");
+        await p.update(high, { add_issues: [n] });
+        return n;
+      });
+      await ctx.step("open the tab on that project", () => openTab(ctx, p.folder));
+      await ctx.step("AC-19: the tab follows Issues and works like the others", async () => {
+        const tab = await ctx.page.evaluate(() => {
+          const tabs = [...document.querySelectorAll(".tabs__tab")] as HTMLElement[];
+          const button = document.getElementById("tabbtn-requirements")!;
+          return { after: tabs[tabs.indexOf(button) - 1]?.dataset.tab, controls: button.getAttribute("aria-controls"), selected: button.getAttribute("aria-selected") };
+        });
+        ctx.expect(tab.after === "issues" && tab.controls === "tab-requirements" && tab.selected === "true", JSON.stringify(tab));
+        const picked = await ctx.page.evaluate(() => (document.getElementById("requirements-project") as HTMLSelectElement).value);
+        ctx.expect(picked === p.folder, `picker shows ${picked}`);
+      });
+      await ctx.step("AC-20: high level with its low-level children; derived on top", async () => {
+        const tree = await ctx.page.evaluate((h: string) => ({
+          top: [...document.querySelectorAll("#req-tree > li > .req-row")].map((b) => (b as HTMLElement).dataset.qa),
+          nested: [...document.querySelectorAll(`#req-tree [data-qa="req:${h}"] + ul .req-row`)].map((b) => (b as HTMLElement).dataset.qa),
+        }), high);
+        ctx.expect(JSON.stringify(tree.top) === JSON.stringify(["req:REQ-001", "req:REQ-003", "req:REQ-004"]), JSON.stringify(tree));
+        ctx.expect(JSON.stringify(tree.nested) === JSON.stringify([`req:${low}`]), JSON.stringify(tree));
+      });
+      await ctx.step("AC-20: level and status filters", async () => {
+        await ctx.page.select("#req-level", "low");
+        await showsIds(ctx, ["REQ-002", "REQ-003"], "low only");
+        await ctx.page.select("#req-level", "");
+        await ctx.page.select("#req-status", "deprecated");
+        await ctx.page.visible('[data-qa="req-empty"]');
+        await ctx.page.select("#req-status", "");
+        await showsIds(ctx, ["REQ-001", "REQ-002", "REQ-003", "REQ-004"], "all again");
+      });
+      await ctx.step("AC-20: search ranks matches and marks the words (BM25)", async () => {
+        await ctx.page.type("#req-query", "ended session");
+        await ctx.eventually("search results", async () => ((await ids(ctx))[0] === "REQ-002") || null);
+        const marks = await ctx.page.evaluate(() => [...document.querySelectorAll(`[data-qa="req:REQ-002"] mark`)].map((m) => m.textContent));
+        ctx.expect(marks.includes("ended") && marks.includes("session"), JSON.stringify(marks));
+        await ctx.page.type("#req-query", "");
+        await showsIds(ctx, ["REQ-001", "REQ-002", "REQ-003", "REQ-004"], "search cleared");
+      });
+      await ctx.step("AC-22: before a trace, the summary says so", async () => {
+        await ctx.eventually("no trace yet", async () => ((await ctx.page.text("#req-trace-state")) === "No trace yet.") || null);
+        const gaps = await ctx.page.evaluate(() => (document.getElementById("req-gaps") as HTMLInputElement).disabled);
+        ctx.expect(gaps, "Gaps only is off until a trace exists (the bridge refuses a gap filter)");
+      });
+      await ctx.step("history names an import as an import, not as a session of that name", async () => {
+        const who = await ctx.page.evaluate(() => (window as any).reqWhoText({ kind: "import", name: "docs/requirements.md" }));
+        ctx.expect(who === "import (docs/requirements.md)", who);
+      });
+      await ctx.step("AC-21: the detail, its child and its issue", async () => {
+        await openDetail(ctx, high);
+        const detail = await ctx.page.evaluate(() => ({
+          text: document.getElementById("req-detail-text")!.textContent,
+          attrs: document.getElementById("req-detail-attrs")!.textContent,
+          issues: [...document.querySelectorAll("#req-detail-issues li")].map((li) => li.textContent),
+          history: [...document.querySelectorAll("#req-detail-history li")].map((li) => li.textContent),
+        }));
+        ctx.expect(detail.text === "Sessions message each other", JSON.stringify(detail));
+        ctx.expect(detail.attrs!.includes(low), `children: ${detail.attrs}`);
+        ctx.expect(detail.issues[0] === `#${issue} Messaging (defined)`, JSON.stringify(detail.issues));
+        ctx.expect(detail.history.some((h: string | null) => h!.includes(p.name)), JSON.stringify(detail.history));
+        await ctx.page.click(`[data-qa="req-link:${low}"]`);
+        await ctx.eventually("the child opens", async () =>
+          (await ctx.page.evaluate((i: string) => document.getElementById("req-detail-title")!.textContent!.startsWith(i), low)) || null);
+        await openDetail(ctx, high);
+        await ctx.page.click(`[data-qa="req-issue:${issue}"]`);
+        await ctx.page.visible('[data-qa="issue-detail"]');
+        ctx.expect(!(await ctx.page.evaluate(() => document.getElementById("tab-issues")!.hidden)), "the Issues tab is shown");
+      });
+      await ctx.step("AC-21: from an issue card, openRequirement opens it; text is literal", async () => {
+        await ctx.page.evaluate((f: string) => ((window as any).openRequirement(f, "REQ-004"), true), p.folder);
+        await ctx.eventually("REQ-004 opens", async () =>
+          (await ctx.page.evaluate(() => !document.getElementById("tab-requirements")!.hidden && document.getElementById("req-detail-title")!.textContent!.startsWith("REQ-004"))) || null);
+        const literal = await ctx.page.evaluate(() => ({
+          text: document.getElementById("req-detail-text")!.textContent,
+          markup: document.querySelectorAll("#req-detail-text img, #req-detail-text strong").length,
+          ran: (window as any).__req ?? null,
+        }));
+        ctx.expect(literal.text === markup && literal.markup === 0 && literal.ran === null, JSON.stringify(literal));
+      });
+    },
+
+    /** AC-23, AC-24: the user creates (a refused check names the field),
+     * edits, meets a change made meanwhile (409, the form kept), saves after
+     * review; an agent's change appears while the tab is open; a project
+     * whose folder is gone is read-only. */
+    edit: async (ctx) => {
+      const p = await ctx.step("a project with one requirement", async () => {
+        const p = await project(ctx);
+        await p.create("Sessions message each other");
+        return p;
+      });
+      await ctx.step("open the tab on that project", () => openTab(ctx, p.folder));
+      await ctx.step("AC-23: a refused check names the field and keeps the form", async () => {
+        await ctx.page.click('[data-qa="nav:requirements:new"]');
+        await ctx.page.visible('[data-qa="req-form"]');
+        await ctx.page.type("#req-text", "Phones pair by QR code");
+        await ctx.page.select("#req-form-level", "low");
+        await ctx.page.click('[data-qa="req-save"]');
+        await ctx.eventually("the field is named", async () =>
+          ((await ctx.page.text("#req-form-changed")).startsWith("parent:")) || null);
+        ctx.expect((await ctx.page.value("#req-text")) === "Phones pair by QR code", "the text is kept");
+      });
+      await ctx.step("AC-23: create as the user", async () => {
+        await ctx.page.select("#req-parent", "REQ-001");
+        await ctx.page.type("#req-note", "from the phone spec");
+        await ctx.page.click('[data-qa="req-save"]');
+        await ctx.eventually("REQ-002 created", async () =>
+          ((await ctx.page.text("#req-detail-title")).startsWith("REQ-002")) || null);
+        const history = await ctx.page.text("#req-detail-history");
+        ctx.expect(history.includes("you") && history.includes("from the phone spec"), history);
+      });
+      await ctx.step("AC-23: a stale edit is refused (409); the form takes their change and keeps the user's", async () => {
+        await ctx.page.click('[data-qa="req-edit"]');
+        await ctx.page.visible('[data-qa="req-form"]');
+        await ctx.page.type("#req-text", "Phones pair by a QR code with a one-time code");
+        await p.update("REQ-002", { status: "approved" });
+        await ctx.page.click('[data-qa="req-save"]');
+        await ctx.eventually("the change meanwhile is named", async () =>
+          ((await ctx.page.text("#req-form-changed")).includes("Taken into the form: status")) || null);
+        ctx.expect((await ctx.page.value("#req-text")) === "Phones pair by a QR code with a one-time code", "the edit is kept");
+        ctx.expect((await ctx.page.value("#req-form-status")) === "approved", "their status is taken, not reverted");
+        await ctx.page.click('[data-qa="req-save"]');
+        await ctx.eventually("saved after review", async () =>
+          ((await ctx.page.text("#req-detail-text")) === "Phones pair by a QR code with a one-time code") || null);
+        const title = await ctx.page.text("#req-detail-title");
+        ctx.expect(title.includes("approved"), `no lost update: ${title}`);
+      });
+      await ctx.step("AC-24: an agent's change shows while the tab is open", async () => {
+        await ctx.page.click('[data-qa="nav:requirements:all"]');
+        const t0 = Date.now();
+        await p.create("Added by an agent");
+        await ctx.page.visible(row("REQ-003"), 6000);
+        ctx.expect(Date.now() - t0 < 6000, `${Date.now() - t0} ms`);
+      });
+      await ctx.step("a project whose folder is gone is read-only", async () => {
+        await rename(p.folder, `${p.folder}-moved`);
+        await ctx.eventually("the read-only note", async () =>
+          ((await ctx.page.text("#requirements-note")).includes("read-only")) || null, 20_000);
+        ctx.expect(!(await ctx.page.isVisible('[data-qa="nav:requirements:new"]')), "no New requirement");
+      });
+    },
+  },
+};

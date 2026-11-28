@@ -24,6 +24,7 @@
         <button class="tabs__tab" type="button" role="tab" id="tabbtn-peers" data-tab="peers" aria-controls="tab-peers" aria-selected="false" tabindex="-1">Peers</button>
         <button class="tabs__tab" type="button" role="tab" id="tabbtn-projects" data-tab="projects" aria-controls="tab-projects" aria-selected="false" tabindex="-1">Projects</button>
         <button class="tabs__tab" type="button" role="tab" id="tabbtn-issues" data-tab="issues" aria-controls="tab-issues" aria-selected="false" tabindex="-1">Issues</button>
+        <button class="tabs__tab" type="button" role="tab" id="tabbtn-requirements" data-tab="requirements" aria-controls="tab-requirements" aria-selected="false" tabindex="-1">Requirements</button>
         <button class="tabs__tab" type="button" role="tab" id="tabbtn-run" data-tab="run" aria-controls="tab-run" aria-selected="false" tabindex="-1">Run</button>
         <button class="tabs__tab" type="button" role="tab" id="tabbtn-roles" data-tab="roles" aria-controls="tab-roles" aria-selected="false" tabindex="-1">Roles</button>
       </div>
@@ -373,6 +374,80 @@
         </fieldset>
       </form>
     </dialog>
+    </div>
+
+    <div class="tab" id="tab-requirements" role="tabpanel" aria-labelledby="tabbtn-requirements" hidden>
+    <div class="split">
+    <div class="split__nav split__nav--search">
+      <div class="search">
+        <label class="visually-hidden" for="requirements-project">Project</label>
+        <select class="board-picker" id="requirements-project" data-qa="requirements-project"></select>
+      </div>
+      <nav id="requirements-nav" aria-label="Requirements"></nav>
+    </div>
+    <div class="split__main">
+    <p class="split__status" id="requirements-note" role="status"></p>
+    <section class="panel" data-pane="all">
+      <div class="panel__head">
+        <h2 class="panel__title">Requirements</h2>
+      </div>
+      <div class="req-trace" id="req-trace" data-qa="req-trace">
+        <p class="req-trace__state" id="req-trace-state"></p>
+        <div class="req-trace__gaps" id="req-trace-gaps"></div>
+      </div>
+      <form class="req-filters" id="req-filters" role="search">
+        <label class="req-filters__field">Search <input type="search" id="req-query" data-qa="req-query" autocomplete="off" spellcheck="false" placeholder="Words or REQ-NNN"></label>
+        <label class="req-filters__field">Level <select id="req-level" data-qa="req-level"><option value="">All</option><option value="high">High</option><option value="low">Low</option></select></label>
+        <label class="req-filters__field">Status <select id="req-status" data-qa="req-status"><option value="">All</option><option value="draft">Draft</option><option value="approved">Approved</option><option value="deprecated">Deprecated</option></select></label>
+        <label class="req-filters__check"><input type="checkbox" id="req-gaps" data-qa="req-gaps"> Gaps only</label>
+        <button class="button button--small button--quiet" type="button" id="req-gap-chip" data-qa="req-gap-chip" hidden></button>
+      </form>
+      <p class="panel__empty" id="req-empty" data-qa="req-empty" hidden>No requirements match.</p>
+      <ul class="req-tree" id="req-tree" data-qa="req-tree" aria-label="Requirements"></ul>
+    </section>
+    <section class="panel req-detail" id="req-detail" data-qa="req-detail" data-pane="detail">
+      <div class="panel__head">
+        <h2 class="panel__title" id="req-detail-title"></h2>
+        <button class="button button--quiet" type="button" id="req-edit" data-qa="req-edit">Edit</button>
+      </div>
+      <p class="req-detail__text" id="req-detail-text"></p>
+      <dl class="req-attrs" id="req-detail-attrs"></dl>
+      <h3 class="req-detail__heading">Issues</h3>
+      <ul class="req-links" id="req-detail-issues"></ul>
+      <h3 class="req-detail__heading">Tests</h3>
+      <ul class="req-refs" id="req-detail-tests"></ul>
+      <h3 class="req-detail__heading">Code</h3>
+      <ul class="req-refs" id="req-detail-code"></ul>
+      <p class="schedule-form__hint" id="req-detail-trace"></p>
+      <h3 class="req-detail__heading">History</h3>
+      <ol class="req-history" id="req-detail-history"></ol>
+    </section>
+    <section class="panel" data-pane="form">
+      <div class="panel__head">
+        <h2 class="panel__title" id="req-form-title">New requirement</h2>
+      </div>
+      <form class="req-form" id="req-form" data-qa="req-form">
+        <label class="req-form__wide">Text <textarea id="req-text" data-qa="req-text" rows="5" maxlength="4000" required></textarea></label>
+        <label>Level <select id="req-form-level" data-qa="req-form-level"><option value="high">High</option><option value="low">Low</option></select></label>
+        <label id="req-parent-field">Parent <select id="req-parent" data-qa="req-parent"></select></label>
+        <label class="req-form__check" id="req-derived-field"><input type="checkbox" id="req-derived" data-qa="req-derived"> Derived (no parent)</label>
+        <label>Status <select id="req-form-status" data-qa="req-form-status"><option value="draft">Draft</option><option value="approved">Approved</option><option value="deprecated">Deprecated</option></select></label>
+        <fieldset class="req-form__methods">
+          <legend>Verified by</legend>
+          <label><input type="checkbox" name="req-verification" value="test" data-qa="req-verify-test"> Test</label>
+          <label><input type="checkbox" name="req-verification" value="review" data-qa="req-verify-review"> Review</label>
+          <label><input type="checkbox" name="req-verification" value="analysis" data-qa="req-verify-analysis"> Analysis</label>
+        </fieldset>
+        <label class="req-form__wide">Note for the history <input id="req-note" data-qa="req-note" autocomplete="off"></label>
+        <p class="req-form__changed" id="req-form-changed" role="status"></p>
+        <div class="schedule-form__actions req-form__wide">
+          <button class="button" type="submit" id="req-save" data-qa="req-save">Save requirement</button>
+          <button class="button button--quiet" type="button" id="req-cancel">Cancel</button>
+        </div>
+      </form>
+    </section>
+    </div>
+    </div>
     </div>
 
     <div class="tab" id="tab-run" role="tabpanel" aria-labelledby="tabbtn-run" hidden>

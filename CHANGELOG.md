@@ -7,6 +7,10 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Changes
 
+- Requirements: sessions with the requirements (or root) role create and
+  update the project's requirements through four MCP tools and link them
+  to issues; any session of the project lists and reads them; the admin
+  page has a Requirements tab.
 - A root session may now start sessions while its project has fewer than 16
   live sessions (was 8).
 - Issues: each project's moves follow its workflow, kept in its

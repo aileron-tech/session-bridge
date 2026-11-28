@@ -1419,6 +1419,10 @@ function showTab(name) {
   if (name === "projects") refreshProjects();
   if (name === "issues") refreshIssues(true);
   if (name === "run") refreshRun();
+  if (name === "requirements") {
+    refreshRequirements(true);
+    refreshReqTrace();
+  }
 }
 
 // Arrow keys, Home and End move focus along the tab list; Enter or Space
@@ -2185,7 +2189,7 @@ document.addEventListener("DOMContentLoaded", () => {
 // Every non-chat tab: a sidebar of the tab's items (`#<tab>-nav`) and a main
 // pane showing the selected one. Panes are the elements with `data-pane`
 // inside the tab; choosing an item shows its pane and may open it for editing.
-const navSelection = { cron: "all", peers: "self", projects: "all", run: "all", roles: "all" };
+const navSelection = { cron: "all", peers: "self", projects: "all", run: "all", roles: "all", requirements: "all" };
 
 function showPane(tab, pane) {
   for (const el of document.querySelectorAll(`#tab-${tab} [data-pane]`)) {
@@ -2236,7 +2240,7 @@ function openNavItem(tab, key, open) {
 }
 
 function renderNavFor(tab) {
-  ({ cron: renderCronNav, peers: renderPeersNav, projects: renderProjectsNav, run: renderRunNav, roles: renderRolesNav, issues: renderIssuesNav })[tab]?.();
+  ({ cron: renderCronNav, peers: renderPeersNav, projects: renderProjectsNav, run: renderRunNav, roles: renderRolesNav, requirements: renderRequirementsNav, issues: renderIssuesNav })[tab]?.();
 }
 
 function renderCronNav() {
@@ -2374,6 +2378,417 @@ function renderRolesNav() {
     ] },
   ]);
 }
+
+// --- Requirements (REQ-044) ------------------------------------------------
+// A project's requirements as a tree (high level with its low-level
+// children), the trace summary, the detail, and create and edit (never
+// delete). Every text is shown as text only.
+let reqProject = null; // the folder the shown rows belong to
+let reqProjects = [];
+let reqRows = [];
+let reqRowsTraced = null;
+let reqDetail = null; // the requirement open in the detail pane
+let reqDetailTrace = null;
+let reqEditing = null; // { id, version, base } while editing; null for a new one
+let reqGap = null; // the trace summary's gap filter (AC-22)
+let reqTrace = null;
+let reqBusy = false;
+let shownReq = "";
+
+const GAP_NAMES = {
+  "G-1": "approved and verified by test, but no test",
+  "G-2": "a test without a requirement",
+  "G-3": "a reference to an unknown id",
+  "G-4": "a reference to a deprecated id",
+  "G-5": "low level without a high-level parent",
+  "G-6": "approved, but no issue names it",
+  "G-7": "a released issue's requirement has no test",
+  "G-8": "docs/requirements.md differs from the store",
+  "G-9": "code that no test reaches",
+};
+const REQ_FIELDS = ["text", "level", "parent", "derived", "status", "verification"];
+
+// The project: the one last chosen here or on Issues (ui-ux-1's shared
+// picker when it is there), else the first project on this laptop.
+// The project is the one the Issues tab shows (boardFolder), so both tabs
+// stay on the same project.
+function chooseReqFolder(folder) {
+  chooseBoardFolder(folder);
+  reqProject = folder;
+  reqDetail = null;
+  reqEditing = null;
+  navSelection.requirements = "all";
+  refreshRequirements(true);
+  refreshReqTrace();
+}
+function reqMissing() {
+  return reqProjects.find((p) => p.folder === reqProject)?.missing === true;
+}
+function renderReqPicker() {
+  renderProjectPicker($("requirements-project"), reqProjects, chooseReqFolder);
+}
+
+function reqRequest(folder) {
+  const body = { method: "requirements", project: folder };
+  const query = $("req-query").value.trim();
+  if ($("req-level").value) body.level = $("req-level").value;
+  if ($("req-status").value) body.status = $("req-status").value;
+  if (reqGap) body.gap = reqGap;
+  else if ($("req-gaps").checked) body.gaps = true;
+  if (query) body.query = query;
+  return body;
+}
+async function refreshRequirements(force = false) {
+  if ($("tab-requirements").hidden || (reqBusy && !force)) return;
+  reqBusy = true;
+  try {
+    if (!boardFolder()) projectViews = (await call({ method: "projects" })).projects;
+    const folder = boardFolder();
+    if (!folder) {
+      $("requirements-note").textContent = "No project on this laptop yet: start a session in a folder first.";
+      return;
+    }
+    const request = reqRequest(folder);
+    const reply = await call(request);
+    reqProjects = reply.projects ?? [];
+    reqProject = reply.project;
+    $("req-tree").dataset.project = reqProject ?? "";
+    reqRows = reply.rows ?? [];
+    reqRowsTraced = reply.trace ?? null;
+    renderReqPicker();
+    const key = JSON.stringify([reply.project, reply.revision, request, reqRowsTraced, reqMissing()]);
+    if (force || key !== shownReq) {
+      shownReq = key;
+      renderReqTree();
+      renderRequirementsNav();
+    }
+    $("requirements-note").textContent = reqMissing() ? `This project's folder no longer exists; its requirements are read-only.` : "";
+    // The open requirement follows a change made elsewhere, by an agent too (AC-24).
+    const row = reqDetail && reqRows.find((r) => r.id === reqDetail.id);
+    if (row && row.version !== reqDetail.version && navSelection.requirements === "detail") await openReqDetail(reqDetail.id, true);
+  } catch (error) {
+    $("requirements-note").textContent = error.message;
+  } finally {
+    reqBusy = false;
+  }
+}
+
+async function refreshReqTrace() {
+  const folder = boardFolder();
+  if ($("tab-requirements").hidden || !folder) return;
+  try {
+    reqTrace = (await call({ method: "trace_summary", project: folder })).trace;
+  } catch (error) {
+    reqTrace = { state: "failed", error: error.message, counts: {} };
+  }
+  renderReqTrace();
+}
+function traceAsOf(trace) {
+  return trace?.as_of ? `as of ${since(trace.as_of)}` : "";
+}
+function renderReqTrace() {
+  const trace = reqTrace;
+  const state = $("req-trace-state");
+  const mode = trace?.mode ? ` (${trace.mode} mode${trace.reason ? `: ${trace.reason}` : ""})` : "";
+  state.textContent = !trace || trace.state === "none" ? "No trace yet."
+    : trace.state === "failed" ? `The trace failed: ${trace.error ?? "unknown error"}.`
+    : trace.state === "building" ? `Updating the trace...${trace.as_of ? ` Showing the trace ${traceAsOf(trace)}.` : ""}`
+    : `Trace ${traceAsOf(trace)}${mode}.`;
+  const counts = Object.entries(trace?.counts ?? {}).filter(([, n]) => n > 0);
+  const buttons = counts.map(([gap, n]) => {
+    const button = element("button", `button button--small ${reqGap === gap ? "" : "button--quiet"}`.trim(), `${gap}: ${n}`);
+    button.type = "button";
+    button.title = GAP_NAMES[gap] ?? gap;
+    button.setAttribute("aria-label", `${gap}, ${GAP_NAMES[gap] ?? ""}: ${n}`);
+    button.setAttribute("aria-pressed", String(reqGap === gap));
+    button.dataset.qa = `req-gap:${gap}`;
+    button.addEventListener("click", () => setReqGap(reqGap === gap ? null : gap));
+    return button;
+  });
+  if (trace && trace.state === "ready" && counts.length === 0) buttons.push(element("span", "req-trace__none", "No gaps."));
+  $("req-trace-gaps").replaceChildren(...buttons);
+  // Gaps need the trace: until one exists the filter is off and says why.
+  const traced = trace?.state === "ready" || (trace?.state === "building" && !!trace.as_of);
+  const box = $("req-gaps");
+  box.disabled = !traced;
+  box.closest("label").title = traced ? "" : "Gaps need the trace; none is built yet.";
+  if (!traced && box.checked) box.checked = false;
+}
+function setReqGap(gap) {
+  reqGap = gap;
+  const chip = $("req-gap-chip");
+  chip.hidden = !gap;
+  chip.textContent = gap ? `${gap}: ${GAP_NAMES[gap] ?? ""} (clear)` : "";
+  navSelection.requirements = "all";
+  renderReqTrace();
+  refreshRequirements(true);
+}
+
+// Search snippets mark matches as [word]: shown as <mark>, built from text.
+function snippetNodes(snippet) {
+  const out = [];
+  for (const [i, part] of snippet.split(/\[([^\]]*)\]/).entries()) {
+    if (i % 2) out.push(element("mark", null, part));
+    else if (part) out.push(document.createTextNode(part));
+  }
+  return out;
+}
+function reqItem(row, children, orphan) {
+  const li = element("li", "req-tree__item");
+  const button = element("button", "req-row");
+  button.type = "button";
+  button.dataset.qa = `req:${row.id}`;
+  const text = element("span", "req-row__text");
+  if (row.snippet) text.append(...snippetNodes(row.snippet));
+  else text.textContent = row.text;
+  button.append(element("span", "req-row__id", row.id), badge(row.status, `req-${row.status}`), text);
+  for (const gap of row.gaps ?? []) {
+    const mark = badge(gap, "req-gap");
+    mark.title = GAP_NAMES[gap] ?? gap;
+    button.append(mark);
+  }
+  if (orphan) button.append(element("span", "req-row__note", row.parent ? `parent ${row.parent} not shown` : "no parent"));
+  button.addEventListener("click", () => openReqDetail(row.id));
+  li.append(button);
+  if (children.length) {
+    const list = element("ul", "req-tree req-tree--children");
+    list.append(...children.map((child) => reqItem(child, [], false)));
+    li.append(list);
+  }
+  return li;
+}
+function renderReqTree() {
+  $("req-empty").hidden = reqRows.length > 0;
+  // A search lists matches in rank order; otherwise high level with its
+  // low-level children, and a low-level row whose parent is not shown on top.
+  if ($("req-query").value.trim()) {
+    $("req-tree").replaceChildren(...reqRows.map((row) => reqItem(row, [], false)));
+    return;
+  }
+  const shown = new Set(reqRows.map((r) => r.id));
+  const children = new Map();
+  const top = [];
+  for (const row of reqRows) {
+    if (row.level === "low" && row.parent && shown.has(row.parent)) children.set(row.parent, [...(children.get(row.parent) ?? []), row]);
+    else top.push(row);
+  }
+  $("req-tree").replaceChildren(...top.map((row) => reqItem(row, children.get(row.id) ?? [], row.level === "low" && !row.derived)));
+}
+
+function renderRequirementsNav() {
+  const items = [{ key: "all", label: "All requirements", sub: `${reqRows.length} shown`, pane: "all" }];
+  if (reqDetail) items.push({ key: "detail", label: reqDetail.id, sub: reqDetail.status, pane: "detail" });
+  if (reqEditing) items.push({ key: "edit", label: `Edit ${reqEditing.id}`, pane: "form" });
+  const actions = reqMissing() ? [] : [{ key: "new", label: "New requirement", pane: "form", open: () => startReqForm(null) }];
+  renderNav("requirements", [{ items }, { items: actions }]);
+}
+
+async function openReqDetail(id, quiet = false) {
+  try {
+    const reply = await call({ method: "requirement", project: reqProject, id });
+    reqDetail = reply.requirement;
+    reqDetailTrace = reply.trace;
+    renderReqDetail();
+    if (!quiet) openNavItem("requirements", "detail");
+    else renderRequirementsNav();
+  } catch (error) {
+    $("requirements-note").textContent = error.message;
+  }
+}
+/** Opens a requirement of a project, from an issue card (ui-ux-1's Issues tab). */
+function openRequirement(folder, id) {
+  showTab("requirements");
+  if (folder !== reqProject) chooseReqFolder(folder);
+  openReqDetail(id);
+}
+function reqLink(id) {
+  const button = element("button", "link-button", id);
+  button.type = "button";
+  button.dataset.qa = `req-link:${id}`;
+  button.addEventListener("click", () => openReqDetail(id));
+  return button;
+}
+function refItems(refs, traced) {
+  if (!refs.length) return [element("li", "req-refs__none", traced ? "None found." : "Not traced yet.")];
+  return refs.map((ref) => element("li", "mono", `${ref.file}:${ref.line}`));
+}
+function reqWhoText(who) {
+  if (who.kind === "user") return "you";
+  if (who.kind === "import") return `import (${who.name})`;
+  return who.name;
+}
+function renderReqDetail() {
+  const r = reqDetail;
+  if (!r) return;
+  $("req-detail-title").replaceChildren(document.createTextNode(`${r.id} `), badge(r.status, `req-${r.status}`), badge(`${r.level} level`, "req-level"));
+  $("req-detail-text").textContent = r.text;
+  $("req-edit").hidden = reqMissing();
+  const attrs = [
+    ["Parent", r.parent ? [reqLink(r.parent)] : [document.createTextNode(r.derived ? "none (derived)" : "none")]],
+    ["Children", r.children.length ? r.children.flatMap((id, i) => (i ? [document.createTextNode(", "), reqLink(id)] : [reqLink(id)])) : [document.createTextNode("none")]],
+    ["Verified by", [document.createTextNode(r.verification.join(", "))]],
+    ["Gaps", [document.createTextNode(r.gaps.length ? r.gaps.map((g) => `${g} (${GAP_NAMES[g] ?? g})`).join("; ") : "none")]],
+  ];
+  $("req-detail-attrs").replaceChildren(...attrs.flatMap(([name, nodes]) => {
+    const dd = element("dd");
+    dd.append(...nodes);
+    return [element("dt", null, name), dd];
+  }));
+  $("req-detail-issues").replaceChildren(...(r.issues.length ? r.issues.map((issue) => {
+    const li = element("li");
+    const label = `#${issue.number} ${issue.title} (${issue.state})`;
+    const button = element("button", "link-button", label);
+    button.type = "button";
+    button.dataset.qa = `req-issue:${issue.number}`;
+    button.addEventListener("click", () => openIssue(reqProject, issue.number));
+    li.append(button);
+    return li;
+  }) : [element("li", "req-refs__none", "No issue names it.")]));
+  const traced = reqDetailTrace?.state === "ready" || Boolean(reqDetailTrace?.as_of);
+  $("req-detail-tests").replaceChildren(...refItems(r.tests, traced));
+  $("req-detail-code").replaceChildren(...refItems(r.code, traced));
+  $("req-detail-trace").textContent = traced ? `Tests, code and gaps from the trace ${traceAsOf(reqDetailTrace)}.` : "Tests, code and gaps appear once the trace is built.";
+  $("req-detail-history").replaceChildren(...r.history.map((entry) => {
+    const changes = entry.fields.map((f) => `${f.field}: ${f.old ?? "none"} -> ${f.new ?? "none"}`).join("; ");
+    return element("li", null, `${since(entry.at)}, ${reqWhoText(entry.who)}: ${changes || "no field changed"}${entry.note ? `. ${entry.note}` : ""}`);
+  }));
+}
+
+// Create and edit (AC-23): every field is sent (a full replace); an edit
+// carries the version it showed, so a change made meanwhile is refused.
+// The form's fields as the bridge stores them (REQ_FIELDS).
+function reqFormFields() {
+  const low = $("req-form-level").value === "low";
+  const derived = low && $("req-derived").checked;
+  return {
+    text: $("req-text").value,
+    level: $("req-form-level").value,
+    parent: low && !derived ? $("req-parent").value || null : null,
+    derived,
+    status: $("req-form-status").value,
+    verification: [...document.querySelectorAll('input[name="req-verification"]:checked')].map((box) => box.value),
+  };
+}
+function fillReqForm(fields) {
+  $("req-text").value = fields.text;
+  $("req-form-level").value = fields.level;
+  $("req-derived").checked = fields.derived;
+  $("req-parent").value = fields.parent ?? "";
+  $("req-form-status").value = fields.status;
+  for (const box of document.querySelectorAll('input[name="req-verification"]')) {
+    box.checked = fields.verification.includes(box.value);
+  }
+  syncReqForm();
+}
+// One field's value for comparing: verification in any order is the same.
+function reqFieldKey(field, value) {
+  return JSON.stringify(field === "verification" ? [...(value ?? [])].sort() : value ?? null);
+}
+async function startReqForm(detail) {
+  reqEditing = detail ? { id: detail.id, version: detail.version, base: detail } : null;
+  $("req-form-title").textContent = detail ? `Edit ${detail.id}` : "New requirement";
+  $("req-text").value = detail?.text ?? "";
+  $("req-form-level").value = detail?.level ?? "high";
+  $("req-derived").checked = detail?.derived ?? false;
+  $("req-form-status").value = detail?.status ?? "draft";
+  for (const box of document.querySelectorAll('input[name="req-verification"]')) {
+    box.checked = (detail?.verification ?? ["test"]).includes(box.value);
+  }
+  $("req-note").value = "";
+  $("req-form-changed").textContent = "";
+  // Parents: the project's high-level requirements, whatever the list shows.
+  let parents = [];
+  try {
+    parents = (await call({ method: "requirements", project: reqProject, level: "high" })).rows ?? [];
+  } catch (error) {
+    $("req-form-changed").textContent = error.message;
+  }
+  $("req-parent").replaceChildren(element("option", null, "Choose a parent"), ...parents.filter((p) => p.id !== detail?.id).map((p) => {
+    const option = element("option", null, `${p.id}: ${p.text.slice(0, 60)}`);
+    option.value = p.id;
+    return option;
+  }));
+  $("req-parent").firstElementChild.value = "";
+  $("req-parent").value = detail?.parent ?? "";
+  syncReqForm();
+  openNavItem("requirements", detail ? "edit" : "new");
+  $("req-text").focus();
+}
+// Parent and derived apply to a low-level requirement only; derived has none.
+function syncReqForm() {
+  const low = $("req-form-level").value === "low";
+  $("req-parent-field").hidden = !low;
+  $("req-derived-field").hidden = !low;
+  $("req-parent").disabled = $("req-derived").checked;
+}
+async function saveReq(event) {
+  event.preventDefault();
+  const body = {
+    method: "user_save_requirement",
+    project: reqProject,
+    id: reqEditing?.id ?? null,
+    version: reqEditing?.version ?? null,
+    ...reqFormFields(),
+    note: $("req-note").value.trim(),
+  };
+  try {
+    const reply = await call(body);
+    reqDetail = reply.requirement;
+    reqEditing = null;
+    $("requirements-note").textContent = `${reqDetail.id} saved.`;
+    renderReqDetail();
+    openNavItem("requirements", "detail");
+    refreshRequirements(true);
+  } catch (error) {
+    if (error.status === 409 && reqEditing) {
+      // Changed meanwhile: merge onto the new version. A field the user left
+      // as it was takes the new value; a field the user edited keeps the
+      // edit; one changed on both sides keeps the user's value and is named,
+      // so saving again replaces only what the user chose.
+      try {
+        const current = (await call({ method: "requirement", project: reqProject, id: reqEditing.id })).requirement;
+        const base = reqEditing.base;
+        const mine = reqFormFields();
+        const key = reqFieldKey;
+        const changed = REQ_FIELDS.filter((f) => key(f, current[f]) !== key(f, base[f]));
+        const both = changed.filter((f) => key(f, mine[f]) !== key(f, base[f]) && key(f, mine[f]) !== key(f, current[f]));
+        const merged = Object.fromEntries(REQ_FIELDS.map((f) => [f, key(f, mine[f]) !== key(f, base[f]) ? mine[f] : current[f]]));
+        fillReqForm(merged);
+        reqEditing = { id: current.id, version: current.version, base: current };
+        const taken = changed.filter((f) => !both.includes(f));
+        $("req-form-changed").textContent = `${error.message}. ${changed.length ? `Changed meanwhile: ${changed.join(", ")}.` : "Only its history changed."}`
+          + (taken.length ? ` Taken into the form: ${taken.join(", ")}.` : "")
+          + (both.length ? ` You changed ${both.join(", ")} too; your value is kept and saving replaces theirs.` : "")
+          + " Check the form and save again.";
+      } catch (reload) {
+        $("req-form-changed").textContent = `${error.message}. ${reload.message}`;
+      }
+    } else {
+      $("req-form-changed").textContent = error.message;
+    }
+  }
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  let typing = null;
+  $("req-query").addEventListener("input", () => {
+    clearTimeout(typing);
+    typing = setTimeout(() => refreshRequirements(true), 250);
+  });
+  for (const id of ["req-level", "req-status", "req-gaps"]) $(id).addEventListener("change", () => refreshRequirements(true));
+  $("req-filters").addEventListener("submit", (event) => event.preventDefault());
+  $("req-gap-chip").addEventListener("click", () => setReqGap(null));
+  $("req-edit").addEventListener("click", () => startReqForm(reqDetail));
+  $("req-form-level").addEventListener("change", syncReqForm);
+  $("req-derived").addEventListener("change", syncReqForm);
+  $("req-form").addEventListener("submit", saveReq);
+  $("req-cancel").addEventListener("click", () => {
+    reqEditing = null;
+    openNavItem("requirements", reqDetail ? "detail" : "all");
+  });
+  setInterval(() => refreshRequirements(), 2000);
+  setInterval(refreshReqTrace, 5000);
+});
 
 // Issues tab (REQ-043): one project's board, a lane per SDLC state, cards
 // that open a dialog with the criteria and history, and the user's own moves.
