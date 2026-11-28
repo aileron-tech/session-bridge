@@ -31,6 +31,16 @@ User-facing changes to session-bridge. Newest first. Each version lists
   moves with what they need. A bridge with issues upgrades `issues.db`
   once on its first start; the issues stay as they were.
 
+### Fixes
+
+- A command or session tool used while the bridge is still starting no
+  longer fails with "Message read timeout" or starts a second service: it
+  waits for the bridge, up to 30 seconds, and then says "The bridge is
+  still starting after 30 s; inspect daemon.stderr.log". A restarted
+  service is also waited for up to 30 seconds (was 5). A bridge whose
+  first look for sessions fails under load now starts anyway and finds
+  them on its next pass, and keeps your queued messages meanwhile.
+
 ## 0.6.0 - 2026-11-28
 
 ### Changes

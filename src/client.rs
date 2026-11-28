@@ -20,8 +20,36 @@ pub async fn service_pid(config: &Config) -> Result<u32> {
 async fn probe(config: &Config) -> Result<()> {
     service_pid(config).await.map(|_| ())
 }
+/// How long a client waits for a bridge that is starting (REQ-050).
+const START_WAIT: Duration = Duration::from_secs(30);
+
+/// Waits until the bridge answers, at most `wait`.
+async fn wait_until_up(config: &Config, wait: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + wait;
+    while tokio::time::Instant::now() < deadline {
+        if probe(config).await.is_ok() {
+            return true;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
 pub async fn ensure_running(config: &Config) -> Result<()> {
+    ensure_running_within(config, START_WAIT).await
+}
+async fn ensure_running_within(config: &Config, wait: Duration) -> Result<()> {
     if probe(config).await.is_ok() {
+        return Ok(());
+    }
+    // A bridge holds the lock while it starts (REQ-050): wait for it, and
+    // never start a second one.
+    if crate::platform::lock_held(&config.state.join("daemon.lock")) {
+        anyhow::ensure!(
+            wait_until_up(config, wait).await,
+            "The bridge is still starting after {} s; inspect daemon.stderr.log",
+            wait.as_secs()
+        );
         return Ok(());
     }
     anyhow::ensure!(
@@ -30,13 +58,12 @@ pub async fn ensure_running(config: &Config) -> Result<()> {
         config.state.display()
     );
     install::start_service().await?;
-    for _ in 0..50 {
-        if probe(config).await.is_ok() {
-            return Ok(());
-        }
-        sleep(Duration::from_millis(100)).await;
-    }
-    anyhow::bail!("Bridge did not recover within 5 seconds; inspect daemon.stderr.log")
+    anyhow::ensure!(
+        wait_until_up(config, wait).await,
+        "Bridge did not recover within {} seconds; inspect daemon.stderr.log",
+        wait.as_secs()
+    );
+    Ok(())
 }
 /// Like [`call`], but returns the bridge's reply as JSON without reading it
 /// into this version's types: the MCP server forwards it as it is, so a
@@ -73,4 +100,61 @@ pub async fn call(config: &Config, request: &Request) -> Result<Reply> {
         anyhow::bail!("{message}");
     }
     Ok(reply)
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+    use fs2::FileExt;
+
+    fn unsupervised(state: &std::path::Path) -> Config {
+        Config {
+            supervised: false,
+            tray: false,
+            releases: String::new(),
+            crontab: String::new(),
+            ssh: String::new(),
+            terminal: None,
+            state: state.to_path_buf(),
+            data: state.to_path_buf(),
+            home: state.to_path_buf(),
+            sources: crate::discovery::Sources {
+                codex_home: state.join(".codex"),
+                claude_home: state.join(".claude"),
+            },
+            codex: "codex".into(),
+            notify: false,
+        }
+    }
+
+    /* REQ-050: AC-5: with the daemon's lock held and no control socket, a
+    client waits the whole start wait and then fails with the "still
+    starting" text, never trying to start a service; with no lock held an
+    unsupervised client fails at once with the existing text. */
+    #[tokio::test]
+    async fn waits_for_a_starting_bridge_and_starts_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = unsupervised(dir.path());
+        let started = tokio::time::Instant::now();
+        let none = ensure_running_within(&config, Duration::from_secs(3))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(none.starts_with("No bridge is running for"), "{none}");
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        let holder = std::fs::File::create(dir.path().join("daemon.lock")).unwrap();
+        holder.try_lock_exclusive().unwrap();
+        let started = tokio::time::Instant::now();
+        let starting = ensure_running_within(&config, Duration::from_secs(2))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            starting,
+            "The bridge is still starting after 2 s; inspect daemon.stderr.log"
+        );
+        assert!(started.elapsed() >= Duration::from_secs(2));
+        FileExt::unlock(&holder).unwrap();
+    }
 }

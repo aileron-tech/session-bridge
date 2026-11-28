@@ -773,6 +773,16 @@ Codex discovery reads process-owned rollout or writer-lock handles and opens
 the native metadata database read-only. It does not share conversation histories. Codex status `open` means loaded in a
 live process, not necessarily actively generating a response.
 
+A starting bridge takes its lock (retrying for up to 1 second, so a client
+checking it at that moment does not stop the start) and tidies its history
+first, and opens its control socket only once it can answer, so a call during startup is never
+left waiting unanswered. A command or session tool that finds the bridge
+starting (its lock held) waits for it, up to 30 seconds, and starts no other
+service; after that it says "The bridge is still starting after 30 s; inspect
+daemon.stderr.log". With no bridge running, a shell bridge's client says so
+at once, and the installed service is started and waited for up to 30
+seconds.
+
 Logs: `~/.local/state/session-bridge/daemon.stderr.log`.
 Configuration backups: `~/.local/state/session-bridge/install-backups/`.
 Source references and boundaries: [docs/design.md](docs/design.md).

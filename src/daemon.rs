@@ -1076,6 +1076,32 @@ struct Bridge {
     /// Copies an edit is taking out of Codex's queue (REQ-046): their
     /// leaving it is not a delivery.
     taking_from_codex: BTreeSet<Uuid>,
+    /// A discovery has succeeded since the start (REQ-050). Until then an
+    /// empty live list says nothing about who ended, so no message is
+    /// refused as sent to an ended session (REQ-038).
+    discovered: bool,
+}
+/// How long a starting daemon retries its lock (REQ-050): a client's check
+/// of the lock holds it for a moment, which must not stop the start it is
+/// waiting for. A second daemon beside a running one still fails, after
+/// this long.
+const LOCK_RETRY: Duration = Duration::from_secs(1);
+
+/// Takes the single-instance lock (REQ-021), retrying a held lock every
+/// 50 ms for up to [`LOCK_RETRY`].
+async fn take_lock(lock: &std::fs::File) -> std::io::Result<()> {
+    let deadline = tokio::time::Instant::now() + LOCK_RETRY;
+    loop {
+        match lock.try_lock_exclusive() {
+            Err(e)
+                if e.kind() == fs2::lock_contended_error().kind()
+                    && tokio::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            taken => return taken,
+        }
+    }
 }
 pub async fn run(config: Config) -> Result<()> {
     store::ensure_private_dir(&config.state)?;
@@ -1085,7 +1111,8 @@ pub async fn run(config: Config) -> Result<()> {
         .read(true)
         .write(true)
         .open(config.state.join("daemon.lock"))?;
-    lock.try_lock_exclusive()
+    take_lock(&lock)
+        .await
         .context("Another session-bridge daemon is running")?;
     // The installed bridge's first start in its data folder (REQ-039).
     if config.supervised {
@@ -1124,8 +1151,6 @@ pub async fn run(config: Config) -> Result<()> {
         ),
     }
     let socket = config.socket();
-    platform::remove_stale_endpoint(&socket)?;
-    let mut listener = platform::Listener::bind(&socket)?;
     let (events, mut receiver) = mpsc::channel(128);
     let (inbound, mut inbound_receiver) = mpsc::channel(64);
     let (live_sessions, live) = watch::channel(Vec::new());
@@ -1331,8 +1356,15 @@ pub async fn run(config: Config) -> Result<()> {
         names,
         codex_waiting: BTreeMap::new(),
         taking_from_codex: BTreeSet::new(),
+        discovered: false,
     };
-    bridge.refresh().await?;
+    // A failed first discovery (a Codex scan timing out under load) does not
+    // stop the start: as in the loop, it is logged, the bridge starts with
+    // the sessions it knows, and the next pass, 3 s on, fills in (REQ-050).
+    match discovery::discover(&bridge.config.sources).await {
+        Ok(live) => bridge.apply(live).await?,
+        Err(e) => eprintln!("Session discovery failed at start; the next pass retries: {e:#}"),
+    }
     // Discovery runs on its own from here, every 3 s after the previous one
     // finished; the loop only takes in its results.
     {
@@ -1377,6 +1409,18 @@ pub async fn run(config: Config) -> Result<()> {
     } else {
         None
     };
+    // The control socket exists only once the loop is about to accept
+    // (REQ-050): until then a client's connect is refused at once instead
+    // of waiting in the backlog. The lock and the history tidy came first.
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("SESSION_BRIDGE_TEST_START_DELAY_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+    }
+    platform::remove_stale_endpoint(&socket)?;
+    let mut listener = platform::Listener::bind(&socket)?;
     eprintln!(
         "session-bridge ready: {} ({} live sessions)",
         socket.display(),
@@ -1512,8 +1556,8 @@ fn now() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
 impl Bridge {
-    /// Discovers now, inside the loop: only at start and for a session the
-    /// background discovery has not reported yet.
+    /// Discovers now, inside the loop: only for a session the background
+    /// discovery has not reported yet.
     async fn refresh(&mut self) -> Result<()> {
         let live = discovery::discover(&self.config.sources).await?;
         self.apply(live).await
@@ -1544,6 +1588,7 @@ impl Bridge {
             changed
         });
         self.native_peers.sync(&self.config, &self.live).await?;
+        self.discovered = true;
         Ok(())
     }
     /// Gives started sessions their names (REQ-028).
@@ -2247,6 +2292,11 @@ impl Bridge {
             .find(|s| s.session_id == message.recipient.to_string())
             .cloned()
         else {
+            if !self.discovered {
+                // Not known yet whether it ended: the message stays
+                // pending and the next retry, after a discovery, decides.
+                return Ok(());
+            }
             // A local session that is not live has ended (REQ-038).
             let name = self
                 .known
