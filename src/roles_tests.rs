@@ -100,14 +100,14 @@ fn keeps_the_builtin_root_role() {
     assert_eq!(assigned.role_of("mono-root-1"), Some("root"));
 }
 
-/* REQ-026: The preset roles master and researcher are offered once, before
-root, with the user's texts; a role the user already has under that name
+/* REQ-026: The preset roles master, researcher and reviewer are offered once,
+before root, with the user's texts; a role the user already has under that name
 keeps its text, and a preset the user deleted is not offered again. */
 #[test]
 fn offers_the_preset_roles_once() {
     let book = RoleBook::default().with_root().with_presets();
     let names: Vec<&str> = book.roles.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(names, ["master", "researcher", "root"]);
+    assert_eq!(names, ["master", "researcher", "reviewer", "root"]);
     assert!(
         book.role("master")
             .unwrap()
@@ -119,6 +119,12 @@ fn offers_the_preset_roles_once() {
             .unwrap()
             .prompt
             .starts_with("Critical Path Research Support")
+    );
+    assert!(
+        book.role("reviewer")
+            .unwrap()
+            .prompt
+            .starts_with("Independent Code Review")
     );
     assert_eq!(book.clone().with_presets(), book);
 
@@ -143,10 +149,62 @@ fn offers_the_preset_roles_once() {
     for preset in [
         crate::role_presets::MASTER_PROMPT,
         crate::role_presets::RESEARCHER_PROMPT,
+        crate::role_presets::REVIEWER_PROMPT,
     ] {
         assert!(preset.is_ascii());
         assert!(preset.len() <= 16_000);
     }
+}
+
+/* REQ-026: A bridge upgraded from a version without the reviewer preset
+offers it once, keeping the presets offered before (a deleted one stays
+deleted); a role the user already named reviewer keeps its text and is not
+offered again after the user deletes it. */
+#[test]
+fn offers_a_new_preset_once_on_upgrade() {
+    let before: RoleBook = serde_json::from_str(
+        r#"{"roles": [{"name": "master", "prompt": "Lead."}],
+            "presets": ["master", "researcher"]}"#,
+    )
+    .unwrap();
+    let upgraded = before.with_root().with_presets();
+    let names: Vec<&str> = upgraded.roles.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["master", "reviewer", "root"]);
+    assert_eq!(upgraded.role("master").unwrap().prompt, "Lead.");
+    assert_eq!(
+        upgraded.role("reviewer").unwrap().prompt,
+        crate::role_presets::REVIEWER_PROMPT
+    );
+    let deleted = upgraded.delete("reviewer").unwrap();
+    let reloaded: RoleBook =
+        serde_json::from_value(serde_json::to_value(&deleted).unwrap()).unwrap();
+    assert!(
+        reloaded
+            .with_root()
+            .with_presets()
+            .role("reviewer")
+            .is_none()
+    );
+
+    let mine: RoleBook = serde_json::from_str(
+        r#"{"roles": [{"name": "Reviewer", "prompt": "Read every diff twice."}],
+            "presets": ["master", "researcher"]}"#,
+    )
+    .unwrap();
+    let kept = mine.with_root().with_presets();
+    assert_eq!(
+        kept.roles
+            .iter()
+            .filter(|r| r.name.eq_ignore_ascii_case("reviewer"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        kept.role("reviewer").unwrap().prompt,
+        "Read every diff twice."
+    );
+    let gone = kept.delete("Reviewer").unwrap();
+    assert!(gone.with_presets().role("reviewer").is_none());
 }
 
 /* REQ-037: A role file is `<name>.md` with the prompt as is; hidden, editor

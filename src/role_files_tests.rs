@@ -34,7 +34,9 @@ fn migrates_roles_json_to_files() {
     let mut book = legacy;
     let (scan, _, changed) = load(&folder, &mut book).unwrap();
     assert!(changed, "roles.json must be saved without its roles");
-    assert_eq!(names(&book), ["master", "qa", "root"]);
+    // A preset added after 0.4.4 is offered once on the upgrade (REQ-026).
+    assert_eq!(names(&book), ["master", "qa", "reviewer", "root"]);
+    assert!(folder.exists("reviewer"));
     assert_eq!(book.role("qa").unwrap().prompt, "Edited in an editor.");
     assert_eq!(
         fs::read_to_string(folder.path("master")).unwrap(),
@@ -65,7 +67,7 @@ fn migrates_roles_json_to_files() {
     let mut again: RoleBook = serde_json::from_value(saved).unwrap();
     let (_, _, changed) = load(&folder, &mut again).unwrap();
     assert!(!changed);
-    assert_eq!(names(&again), ["master", "qa", "root"]);
+    assert_eq!(names(&again), ["master", "qa", "reviewer", "root"]);
 }
 
 /* REQ-037: A new bridge writes the preset roles and root as files, once. */
@@ -75,8 +77,8 @@ fn starts_with_preset_and_root_files() {
     let mut book = RoleBook::default();
     let (_, _, changed) = load(&folder, &mut book).unwrap();
     assert!(changed);
-    assert_eq!(names(&book), ["master", "researcher", "root"]);
-    for name in ["master", "researcher", "root"] {
+    assert_eq!(names(&book), ["master", "researcher", "reviewer", "root"]);
+    for name in ["master", "researcher", "reviewer", "root"] {
         assert!(folder.exists(name), "{name}");
     }
     assert_eq!(
@@ -107,7 +109,7 @@ fn lists_files_that_are_not_roles() {
     std::os::unix::fs::symlink(outside.path(), dir.join("linked.md")).unwrap();
 
     let mut book = RoleBook {
-        presets: ["master".into(), "researcher".into()].into(),
+        presets: ["master".into(), "researcher".into(), "reviewer".into()].into(),
         ..RoleBook::default()
     };
     load(&folder, &mut book).unwrap();
@@ -181,7 +183,7 @@ fn polls_the_folder_for_changes() {
     let scan = poll(&folder, &book, &scan, &mut reads).unwrap().unwrap();
     assert_eq!(
         names(&book.blocking_lock()),
-        ["master", "qa", "researcher", "root"]
+        ["master", "qa", "researcher", "reviewer", "root"]
     );
     assert_eq!(
         book.blocking_lock().role("qa").unwrap().prompt,

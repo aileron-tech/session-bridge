@@ -61,9 +61,9 @@ on their assignments and talk to the master, not to you.
    Claude or Codex session with the `master` role in your project. It becomes
    the project's master, or choose one under **Master**.
 2. **Start the team.** Start the sessions the work needs, each with a role:
-   `developer`, `qa`, `architect`, `ui-ux`, `researcher`. Each one gets its
-   role's instructions as its first prompt and sends its questions and
-   decisions to the master, not to you.
+   `developer`, `qa`, `architect`, `ui-ux`, `researcher`, `reviewer`. Each
+   one gets its role's instructions as its first prompt and sends its
+   questions and decisions to the master, not to you.
 3. **Tell the master what you want.** Write to the master in its chat, or post
    in the project's channel (a post without a mention goes to the channel's
    default recipient, usually the master). That is the only conversation you
@@ -277,13 +277,14 @@ approval). The session then shows a role badge, and `@reviewer` in a channel
 reaches every session with that role. A role can also be a channel's default
 recipient.
 
-Two roles come with the bridge: **master**, a multi-agent orchestrator that
-splits the work, keeps the team in sync, unblocks it and verifies the
-result (use it for the session that kicks off and coordinates the others),
-and **researcher**, which finds the risks and blockers on the critical path
-and reports to the coordinator. Edit or delete them like your own roles; a
-role of yours with the same name is kept, and a deleted one does not come
-back.
+Three roles come with the bridge: **master**, a multi-agent orchestrator
+that splits the work, keeps the team in sync, unblocks it and verifies the
+result (use it for the session that kicks off and coordinates the others);
+**researcher**, which finds the risks and blockers on the critical path and
+reports to the coordinator; and **reviewer**, which reviews each change
+before it is committed and sends ranked findings to the coordinator and the
+author without editing code. Edit or delete them like your own roles; a role
+of yours with the same name is kept, and a deleted one does not come back.
 
 Each role is a Markdown file in the bridge's roles folder,
 `~/.session-bridge/roles/<name>.md`; the file holds the

@@ -7,6 +7,9 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Changes
 
+- Roles: a third preset role, **reviewer**, reviews each change before it is
+  committed and reports ranked findings to the coordinator and the author.
+  It is offered once, also on upgrade; a role of yours named reviewer is kept.
 - Admin page: the Run tab's "Run on my Codex app server" choice (on by
   default) lets you start Codex sessions as plain `codex`, without
   `--remote unix://`; the bridge then cannot start your messages in them.

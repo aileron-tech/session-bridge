@@ -828,14 +828,14 @@ async fn roles_reach_their_sessions() {
     let prompt = "Review every diff for correctness. Reply with **blockers** first.";
 
     let saved = page
-        .ok(json!({"method": "save_role", "name": "reviewer", "prompt": prompt}))
+        .ok(json!({"method": "save_role", "name": "auditor", "prompt": prompt}))
         .await;
     assert!(
         saved["roles"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|r| r["name"] == "reviewer"),
+            .any(|r| r["name"] == "auditor"),
         "{saved}"
     );
     let (_, bad) = page
@@ -844,12 +844,12 @@ async fn roles_reach_their_sessions() {
     assert_eq!(bad["result"], "error");
 
     let assigned = page
-        .ok(json!({"method": "assign_role", "session_id": second_id, "role": "reviewer"}))
+        .ok(json!({"method": "assign_role", "session_id": second_id, "role": "auditor"}))
         .await;
-    assert_eq!(assigned["assignments"]["second"], "reviewer");
+    assert_eq!(assigned["assignments"]["second"], "auditor");
     let content = receive(&second).await.message.unwrap().content;
     assert!(
-        content.contains("Your role in this workspace: reviewer."),
+        content.contains("Your role in this workspace: auditor."),
         "{content}"
     );
     assert!(
@@ -858,7 +858,7 @@ async fn roles_reach_their_sessions() {
     );
     nothing_arrives(&first).await;
 
-    page.ok(json!({"method": "channel_send", "project": PROJECT, "message": "@reviewer please check the release"}))
+    page.ok(json!({"method": "channel_send", "project": PROJECT, "message": "@auditor please check the release"}))
         .await;
     assert!(
         receive(&second)
@@ -870,9 +870,9 @@ async fn roles_reach_their_sessions() {
     );
     nothing_arrives(&first).await;
 
-    let version = saved["files"]["reviewer"]["version"].clone();
+    let version = saved["files"]["auditor"]["version"].clone();
     let renamed = page
-        .ok(json!({"method": "save_role", "name": "qa", "prompt": prompt, "previous": "reviewer", "version": version}))
+        .ok(json!({"method": "save_role", "name": "qa", "prompt": prompt, "previous": "auditor", "version": version}))
         .await;
     assert_eq!(renamed["assignments"]["second"], "qa");
     page.ok(json!({"method": "channel_send", "project": PROJECT, "message": "@qa again"}))
@@ -901,7 +901,7 @@ async fn roles_reach_their_sessions() {
         .iter()
         .map(|r| r["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["master", "researcher", "root"]);
+    assert_eq!(names, ["master", "researcher", "reviewer", "root"]);
     assert_eq!(deleted["assignments"], json!({}));
     let (_, gone) = page
         .call(json!({"method": "channel_send", "project": PROJECT, "message": "@qa hello"}))
@@ -934,7 +934,7 @@ async fn roles_follow_their_files() {
     fs::write(
         state.join("roles.json"),
         r#"{"roles": [{"name": "qa", "prompt": "Test it."}, {"name": "root", "prompt": "Coordinate."}],
-            "assignments": {"a-session": "qa"}, "presets": ["master", "researcher"]}"#,
+            "assignments": {"a-session": "qa"}, "presets": ["master", "researcher", "reviewer"]}"#,
     )
     .unwrap();
     a.start().await;

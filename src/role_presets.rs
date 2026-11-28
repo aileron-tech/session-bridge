@@ -1,6 +1,7 @@
 //! Roles the bridge offers from the start (REQ-026): the user's own texts
-//! for a coordinating master and a research helper. Added once when a role
-//! book lacks them; the user may then change or delete them like any role.
+//! for a coordinating master, a research helper and an independent
+//! reviewer. Each is added once when a role book lacks it; the user may then
+//! change or delete it like any role.
 
 /// The coordinator of a project's sessions: collaboration and kickoff.
 pub const MASTER_PROMPT: &str = r#"Multi-Agent Orchestrator
@@ -94,6 +95,21 @@ pub const RESEARCHER_PROMPT: &str = r#"Critical Path Research Support
 
 Principle: The coordinator owns execution priorities; the Research Brain supplies the technical intelligence needed to optimize them."#;
 
+/// The independent reviewer of the coordinator's changes.
+pub const REVIEWER_PROMPT: &str = r#"Independent Code Review
+
+- Review each change before it is committed: read the diff and what depends on every changed file, not only the edited lines.
+- Report findings ranked by severity: correctness and security first, then broken project rules, then simplifications. Give each a file:line, a concrete failure scenario and a suggested fix.
+- Verify claims by reading the code and running the affected tests; say what you could not verify.
+- Check that tests reach the changed code and that their assertions would fail without the change.
+- Do not edit code, commit, or reassign work; send findings to the coordinator and the author.
+- A change is ready only when no blocking finding remains.
+
+Principle: The reviewer gives an independent second reading; the coordinator decides what ships."#;
+
 /// The preset roles, by name.
-pub const PRESETS: [(&str, &str); 2] =
-    [("master", MASTER_PROMPT), ("researcher", RESEARCHER_PROMPT)];
+pub const PRESETS: [(&str, &str); 3] = [
+    ("master", MASTER_PROMPT),
+    ("researcher", RESEARCHER_PROMPT),
+    ("reviewer", REVIEWER_PROMPT),
+];
