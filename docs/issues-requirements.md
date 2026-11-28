@@ -5,8 +5,9 @@ and BM25 search decided by the user: per project SQLite with FTS5, see
 Storage and Search). Tracked as #5. Register entry:
 [requirements.md](requirements.md) REQ-043. Implemented in baadfe0: store,
 rules, MCP tools, search and the admin page's issue calls (board, card,
-move). Not built yet: the Issues tab page itself (AC-18, AC-20..AC-23 and
-AC-25 as seen on the page, and the page side of AC-9c and AC-19).
+move). The Issues tab page (AC-18..AC-25 on the page, and the page side of
+AC-9c and AC-19) is implemented by ui-ux-1's tab patch, with qa-1's QA run
+33/33 passing.
 
 ## Problem
 
@@ -224,8 +225,9 @@ MCP tools (e2e through the MCP server):
 
 Admin page (qa/ e2e, headless):
 
-18. AC-18: An Issues tab sits after the existing tabs with `role="tab"`,
-    `aria-controls`, roving `tabindex` and arrow-key navigation like the others.
+18. AC-18: An Issues tab sits between Projects and Requirements (tab order
+    Projects, Issues, Requirements) with `role="tab"`, `aria-controls`,
+    roving `tabindex` and arrow-key navigation like the others.
 19. AC-19: A project selector lists the Projects tab's projects (REQ-030,
     REQ-038) and projects with issues; the board shows seven lanes in SDLC
     order with counts; closed is collapsed with its count and expands on
@@ -341,10 +343,10 @@ were read.
 | AC-15 | `tests/issues.rs` `sessions_track_issues_in_their_own_project` asserts `show_issue` history entries; not annotated with AC-15 |
 | AC-16 | `tests/issues.rs` `sessions_track_issues_in_their_own_project` (no message), `issue_tools_through_mcp` (descriptions say "never user approval"; annotated AC-10, AC-11 only) |
 | AC-17 | `tests/issues.rs` `sessions_track_issues_in_their_own_project`, `the_user_moves_cards_on_the_admin_page` |
-| AC-18 | none: the tab is not built |
-| AC-19..AC-23 | `tests/issues.rs` `the_user_moves_cards_on_the_admin_page`; `src/admin.rs` `allows_the_issues_tab_only` (admin page calls only; the page is not built, so lanes, cards, the Move menu and the 5-second refresh are untested) |
-| AC-24 | `src/issues/store_tests.rs` `a_stale_version_is_a_conflict`; `tests/issues.rs` `the_user_moves_cards_on_the_admin_page` (HTTP 409) |
-| AC-25 | none: the page is not built |
+| AC-18 | `qa/domains/issues.ts` `board` (the tab follows Projects, `aria-controls`, roving `tabindex`; arrow keys come from the shared tab code) |
+| AC-19..AC-23 | `tests/issues.rs` `the_user_moves_cards_on_the_admin_page`; `src/admin.rs` `allows_the_issues_tab_only`; `qa/domains/issues.ts` `board` (AC-19, AC-20: lanes in SDLC order with counts, cards, closed collapsed), `move` (AC-21, AC-23: the card's criteria and history, the Move menu's allowed targets, a move recorded as you), `refusals` (AC-23: the bridge's check text), `live` (AC-22: a session's move on the open board and card within 5 s) |
+| AC-24 | `src/issues/store_tests.rs` `a_stale_version_is_a_conflict`; `tests/issues.rs` `the_user_moves_cards_on_the_admin_page` (HTTP 409); `qa/domains/issues.ts` `refusals` (the page keeps the typed note) |
+| AC-25 | `qa/domains/issues.ts` `board` (an `<img onerror>` and Markdown title shown as text) |
 | AC-26 | `src/phone/allow_tests.rs` `phone_has_no_issue_calls`; `tests/issues.rs` `the_user_moves_cards_on_the_admin_page` |
 | AC-27 | `src/issues/store_tests.rs` `ranks_a_fixed_corpus` (`export` is in 3 of 6 issues, so its idf is clamped), `searches_by_rank_and_finds_changes_at_once` |
 | AC-28, AC-29, AC-32 | `src/issues/store_tests.rs` `searches_by_rank_and_finds_changes_at_once`; one query through the daemon in `tests/issues.rs` `sessions_track_issues_in_their_own_project` |
