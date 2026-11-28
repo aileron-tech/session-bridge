@@ -5,6 +5,14 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ## Unreleased
 
+### Changes
+
+- Sessions waiting for you (a permission prompt, a question, a plan
+  approval, a Codex approval or input request) show what they wait for in
+  `list_sessions`, on the admin page, on the phone and on a paired laptop. A
+  session sending to one is told that its message is queued and is read
+  after you answer, so it does not resend.
+
 ### Fixes
 
 - Phone access: the iPhone install steps, on the install page and on the

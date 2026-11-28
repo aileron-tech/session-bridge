@@ -99,9 +99,15 @@ sessions is not available yet (see [Windows](#windows)).
 Every new Codex or Claude session loads the same two tools automatically:
 
 - `list_sessions(project?)` shows live parent sessions, agent, project, working directory,
-  task name, native status, and the caller's recent delivery receipts.
+  task name, native status, and the caller's recent delivery receipts. A
+  session waiting for its user (a permission prompt, a question, a plan
+  approval, a Codex approval or input request) carries `waiting_for`, a short
+  label of what it waits for.
 - `send_message(session_id, message, project?)` sends a finding, question, or reply.
-  The sender comes from the calling session; it is not a tool parameter.
+  The sender comes from the calling session; it is not a tool parameter. A
+  send to a waiting session answers with `recipient_waiting` and says that
+  the message is queued and is read after the user answers: do not resend.
+  The bridge never answers or dismisses a prompt.
 
 Subagents stay under their parents' control: they are hidden and cannot send or
 receive through this bridge. Listing and sending default to the caller's exact

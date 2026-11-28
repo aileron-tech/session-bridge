@@ -211,6 +211,24 @@ export class Bridge {
     }
   }
 
+  /** Rewrites the stand-in Claude session `name`'s record as waiting for its
+   * user with `label` (status "waiting" plus waitingFor, REQ-042), or idle
+   * again for null. Discovery rereads records every few seconds. */
+  setWaitingFor(name: string, label: string | null) {
+    const dir = join(this.home, ".claude/sessions");
+    for (const file of readdirSync(dir).filter((f) => f.endsWith(".json"))) {
+      const path = join(dir, file);
+      const record = JSON.parse(readFileSync(path, "utf8"));
+      if (record.name !== name) continue;
+      delete record.waitingFor;
+      record.status = label === null ? "idle" : "waiting";
+      if (label !== null) record.waitingFor = label;
+      writeFileSync(path, JSON.stringify(record));
+      return;
+    }
+    throw new Error(`No session record for ${name}`);
+  }
+
   /** Ends the stand-in session `name` (its process), as if it exited. */
   endSession(name: string) {
     // Started ones carry flags before -n: match anything in between.

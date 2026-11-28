@@ -620,3 +620,166 @@ async fn claude_identity_can_be_registered_after_mcp_startup() {
         .unwrap();
     stop(&mut daemon).await;
 }
+
+/* REQ-042: A Claude session whose record says it is waiting shows what it
+waits for in the session list, and a send to it answers with that label
+while the message is delivered as before; once the record is no longer
+waiting, the label is gone and a send carries none. */
+#[tokio::test]
+async fn a_waiting_claude_session_tells_the_sender() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let h = Harness::new();
+    let mut child = h.start().await;
+    // The target runs in a process of its own, so an MCP server started by
+    // this test speaks for the sender alone.
+    let mut target_process = Command::new("/bin/sleep")
+        .arg("300")
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let target_pid = target_process.id().unwrap();
+    let record = |status: &str, extra: serde_json::Value| {
+        let mut value = json!({"pid":target_pid,"sessionId":h.target_id.strip_prefix("claude:").unwrap(),"cwd":"/work/mono","messagingSocketPath":h.target_path,"name":"target","status":status,"kind":"interactive"});
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let records = h.home.path().join(".claude/sessions");
+        fs::write(
+            records.join("target.tmp"),
+            serde_json::to_vec(&value).unwrap(),
+        )
+        .unwrap();
+        fs::rename(records.join("target.tmp"), records.join("target.json")).unwrap();
+    };
+    let waiting_for = || async {
+        match h
+            .rpc(Request::List {
+                sender: Some(h.sender_id.clone()),
+                project: None,
+            })
+            .await
+        {
+            Reply::Sessions { sessions, .. } => {
+                sessions
+                    .into_iter()
+                    .find(|s| s.session_id == h.target_id)
+                    .expect("target is listed")
+                    .waiting_for
+            }
+            other => panic!("Unexpected reply {other:?}"),
+        }
+    };
+    let until = async |want: Option<&str>| {
+        for _ in 0..200 {
+            if waiting_for().await.as_deref() == want {
+                return;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+        panic!("waiting_for never became {want:?}");
+    };
+
+    record(
+        "waiting",
+        json!({"waitingFor": " permission\n", "updatedAt": 1}),
+    );
+    until(Some("permission")).await;
+    let receipt = h.send("Check the release notes").await;
+    assert_eq!(receipt.recipient_waiting.as_deref(), Some("permission"));
+    assert_eq!(receipt.delivery, Delivery::Queued);
+    let sent = receive(h.target.as_ref().unwrap()).await;
+    assert!(
+        format!("{:?}", sent.message).contains("Check the release notes"),
+        "{sent:?}"
+    );
+    // Not saved with the message: the listing's receipts carry no label.
+    let listed = h
+        .rpc(Request::List {
+            sender: Some(h.sender_id.clone()),
+            project: None,
+        })
+        .await;
+    let Reply::Sessions {
+        recent_messages, ..
+    } = listed
+    else {
+        panic!("Unexpected reply {listed:?}");
+    };
+    assert!(!recent_messages.is_empty());
+    assert!(
+        recent_messages
+            .iter()
+            .all(|r| r.recipient_waiting.is_none())
+    );
+
+    // Through MCP, the sender reads the line by the recipient's name.
+    let mut mcp = Command::new(env!("CARGO_BIN_EXE_session-bridge"))
+        .arg("mcp")
+        .env("HOME", h.home.path())
+        .env("CODEX_HOME", h.home.path().join(".codex"))
+        .env("CLAUDE_CONFIG_DIR", h.home.path().join(".claude"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut input = mcp.stdin.take().unwrap();
+    let mut output = BufReader::new(mcp.stdout.take().unwrap()).lines();
+    let requests = [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"waiting-test","version":"1"}}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"send_message","arguments":{"session_id":h.target_id,"message":"Through MCP"}}}),
+    ];
+    for request in requests {
+        input
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+    }
+    let content = loop {
+        let line = timeout(Duration::from_secs(10), output.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let response: serde_json::Value = serde_json::from_str(&line).unwrap();
+        if response["id"] == 2 {
+            assert!(response.get("error").is_none(), "{response}");
+            break response["result"]["content"].clone();
+        }
+    };
+    let result: serde_json::Value =
+        serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        result["receipt"]["recipient_waiting"], "permission",
+        "{content}"
+    );
+    assert_eq!(
+        result["receipt"]["sender"]["id"]
+            .as_str()
+            .map(|id| format!("claude:{id}")),
+        Some(h.sender_id.clone()),
+        "{content}"
+    );
+    assert_eq!(
+        content[1]["text"],
+        "target is waiting for its user (permission); your message is queued and is read after the user answers. Do not resend.",
+        "{content}"
+    );
+    drop(input);
+    timeout(Duration::from_secs(5), mcp.wait())
+        .await
+        .unwrap()
+        .unwrap();
+
+    // A stray waitingFor on a session that is not waiting means nothing.
+    record("busy", json!({"waitingFor": "permission"}));
+    until(None).await;
+    let receipt = h.send("Second note").await;
+    assert_eq!(receipt.recipient_waiting, None);
+    assert_eq!(receipt.delivery, Delivery::Queued);
+    stop(&mut child).await;
+    target_process.kill().await.unwrap();
+}

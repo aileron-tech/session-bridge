@@ -80,7 +80,11 @@ function renderSessionUsage() {
   $("usage-sessions-body").replaceChildren(...rows.map((row) => {
     const session = live.get(row.session_id);
     const tr = document.createElement("tr");
-    tr.append(cell(session?.name ?? row.session_id), cell(session?.project ?? "-"), cell(session?.agent ?? "-"));
+    tr.dataset.qa = `usage-session:${row.session_id}`;
+    const name = cell(session?.name ?? row.session_id);
+    const asking = askingBadge(session);
+    if (asking) name.append(" ", asking);
+    tr.append(name, cell(session?.project ?? "-"), cell(session?.agent ?? "-"));
     // A shared process (Codex app server) is marked; its numbers are the whole process's.
     tr.append(row.usage.kind === "shared" ? stateCell(row.summary, "warn") : cell(row.summary, "usage-cell"));
     return tr;
@@ -415,16 +419,55 @@ function peerOf(address, known) {
   return match ? match[1] : selfName;
 }
 
-function sessionBadges(address, known, { localPeer = true } = {}) {
+// A session waiting for its user in its own terminal (REQ-042). The label is
+// the bridge's short text, shown as text only; this page never answers it.
+function askingBadge(session, long = false) {
+  const label = session?.waiting_for;
+  if (!label) return null;
+  const mark = badge(long ? `Waiting for your answer: ${label}` : `Needs you: ${label}`, "asking");
+  mark.dataset.qa = "asking";
+  return mark;
+}
+
+function sessionBadges(address, known, { localPeer = true, long = false } = {}) {
   const party = known.get(address);
   const peer = peerOf(address, known);
   const out = localPeer || peer !== selfName ? [badge(peer, "peer")] : [];
+  const asking = askingBadge(party?.session, long);
+  if (asking) out.unshift(asking);
   const name = party?.session?.name;
   const role = name && roleBook.assignments[name];
   if (role) out.push(badge(role, "role"));
   const waiting = waitingBy[address]?.count;
   if (waiting) out.push(badge(`${waiting} waiting`, "waiting"));
   return out;
+}
+
+// Sessions in the open conversation that wait for their user (REQ-042): the
+// header badge says what for, this line says where to answer.
+function renderAsking(known) {
+  const box = $("thread-asking");
+  const waiting = selected?.kind === "dm" ? [known.get(selected.address)?.session].filter((s) => s?.waiting_for)
+    : selected?.kind === "channel" ? channelMembers(selected.project).filter((s) => s.waiting_for)
+    : [];
+  const key = JSON.stringify([selected?.kind, waiting.map((s) => [s.session_id, s.waiting_for, s.host])]);
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  // A live region (role="status"): emptied, never hidden, so a session that
+  // starts waiting is announced, with its name and label.
+  const where = (s) => (s.host ? ` on ${s.host}` : "");
+  const marks = selected?.kind === "channel"
+    ? waiting.map((s) => {
+      const mark = badge(`${s.name} is waiting for your answer: ${s.waiting_for}`, "asking");
+      mark.dataset.qa = `asking:${s.name}`;
+      return mark;
+    })
+    : [];
+  const hint = !waiting.length ? ""
+    : selected?.kind === "channel"
+    ? `Answer each in its own terminal${waiting.some((s) => s.host) ? ` (${waiting.filter((s) => s.host).map((s) => `${s.name}${where(s)}`).join(", ")})` : ""}. This page cannot answer them; posts are read after you answer.`
+    : `${waiting[0].name} is waiting for your answer: ${waiting[0].waiting_for}. Answer it in the session's own terminal${where(waiting[0])}. This page cannot answer it; messages you send are read after you answer.`;
+  box.replaceChildren(...marks, ...(hint ? [element("p", "asking__hint", hint)] : []));
 }
 
 // What waits for each session (REQ-032): unsent in the bridge, or unread in Codex's queue.
@@ -530,7 +573,7 @@ function renderSidebar() {
   const groupBy = $("group-by").value;
   const peerFilter = $("peer-filter").value;
   const sortBy = $("sort-by").value;
-  const key = JSON.stringify([[...dms].map(([a, e]) => [a, e.last]), agents.map((a) => [a.key, a.last]), channels.map((c) => [c.project, c.last]), sessions.map((s) => [s.session_id, s.status]), unavailable, selected, groupBy, peerFilter, sortBy, roleBook.assignments, selfName]);
+  const key = JSON.stringify([[...dms].map(([a, e]) => [a, e.last]), agents.map((a) => [a.key, a.last]), channels.map((c) => [c.project, c.last]), sessions.map((s) => [s.session_id, s.status, s.waiting_for]), unavailable, selected, groupBy, peerFilter, sortBy, roleBook.assignments, selfName]);
   if (key === shownSidebar) return;
   shownSidebar = key;
   $("sessions-note").hidden = unavailable.length === 0;
@@ -658,7 +701,8 @@ function renderThread() {
     subtitle = "Between agents; read only";
   }
   const messages = groupPosts((entry?.messages ?? []).slice().sort(chronological));
-  const key = JSON.stringify([selected, title, subtitle, messages.map((m) => [m.message_id, m.deliveries.map((d) => d.delivery)])]);
+  const asking = selected?.kind === "dm" ? known.get(selected.address)?.session?.waiting_for : null;
+  const key = JSON.stringify([selected, title, subtitle, asking, messages.map((m) => [m.message_id, m.deliveries.map((d) => d.delivery)])]);
   $("composer").hidden = !selected || selected.kind === "pair";
   const def = selected?.kind === "channel" ? channelSettings[selected.project]?.default_recipient : null;
   $("composer-text").placeholder = selected?.kind === "channel"
@@ -668,6 +712,7 @@ function renderThread() {
   renderMentions();
   renderSessionActions(known);
   renderWaiting(known);
+  renderAsking(known);
   if (key === shownThread) return;
   shownThread = key;
   const switched = JSON.stringify(selected) !== shownSelection;
@@ -675,7 +720,7 @@ function renderThread() {
 
   $("thread-title").textContent = title;
   $("thread-subtitle").textContent = subtitle;
-  $("thread-badges").replaceChildren(...(selected?.kind === "dm" ? sessionBadges(selected.address, known, { localPeer: false }) : []));
+  $("thread-badges").replaceChildren(...(selected?.kind === "dm" ? sessionBadges(selected.address, known, { localPeer: false, long: true }) : []));
   const thread = $("thread");
   const atBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 40;
   thread.replaceChildren();
@@ -731,7 +776,8 @@ function mine(message) {
 // Oldest first; within one second (timestamps are whole seconds) the user's
 // messages come before the answers they caused.
 function chronological(a, b) {
-  return a.created_at - b.created_at || Number(mine(b)) - Number(mine(a));
+  const user = (m) => Number(m.sender.provider === "user");
+  return a.created_at - b.created_at || user(b) - user(a) || (a.seq ?? 0) - (b.seq ?? 0);
 }
 
 // One channel post reaches several sessions as several messages; show it once.
@@ -1302,7 +1348,7 @@ async function refreshProjects() {
 
 function renderProjects() {
   const byId = new Map(sessions.map((s) => [s.session_id, s]));
-  const key = JSON.stringify([projectViews, roleBook, [...byId.keys()]]);
+  const key = JSON.stringify([projectViews, roleBook, sessions.map((s) => [s.session_id, s.waiting_for])]);
   if (key === shownProjects) return;
   // Not in the middle of an input-method composition: it ends first, then
   // the tab is rebuilt (compositionend calls back here).
@@ -1359,6 +1405,8 @@ function renderProjects() {
       const name = cell("");
       name.append(element("span", "project__name", s.name));
       const role = roleBook.assignments[s.name];
+      const asking = askingBadge(s);
+      if (asking) name.append(asking);
       if (role) name.append(badge(role, "role"));
       if (s.name === project.master) name.append(badge("master", "master"));
       row.append(name, cell(s.agent), cell(s.status));

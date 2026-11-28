@@ -8,7 +8,8 @@
 //! queued behind a newer copy of the same post are removed from Codex's
 //! queue first, so waiting kickoffs never flood a session. Off the event
 //! loop; never for a paired laptop's session; Codex refuses unloaded threads
-//! and review turns.
+//! and review turns. The same sweep reads what each live Codex thread waits
+//! for from its user (REQ-042).
 use super::{Control, Event, now};
 use crate::{
     codex_queue::QueuedItem,
@@ -124,12 +125,62 @@ impl Control {
         } else {
             Steered::new()
         };
+        // The last failure to read what Codex threads wait for, logged once.
+        let mut unreadable = None;
         interval.tick().await;
         loop {
             interval.tick().await;
+            self.sweep_codex_waiting(&mut unreadable).await;
             if let Err(e) = self.sweep_codex_queues(&mut steered, &mut seen).await {
                 eprintln!("Codex queue check failed: {e:#}");
             }
+        }
+    }
+
+    /// What the live local Codex threads wait for (REQ-042), read from the
+    /// user's app server and handed to the event loop. Read only: no thread
+    /// is loaded, resumed or started. When the bridge cannot tell (no app
+    /// server, an error, a timeout), the labels are cleared, so a stale
+    /// "waiting" never sticks.
+    /// A failure is logged when its text changes, not every sweep.
+    async fn sweep_codex_waiting(&self, unreadable: &mut Option<String>) {
+        let threads: Vec<Uuid> = self
+            .live
+            .borrow()
+            .iter()
+            .filter(|s| s.host.is_none() && s.agent == Provider::Codex)
+            .filter_map(|s| crate::domain::SessionId::parse(&s.session_id).ok())
+            .map(|id| id.id)
+            .collect();
+        let socket = codex_wake::control_socket(&self.codex_home);
+        let waiting = if threads.is_empty() || !socket.exists() {
+            BTreeMap::new()
+        } else {
+            match codex_wake::statuses(&socket, &threads).await {
+                Ok(found) => {
+                    *unreadable = None;
+                    found
+                        .into_iter()
+                        .filter_map(|(thread, label)| Some((thread, label?.to_owned())))
+                        .collect()
+                }
+                Err(e) => {
+                    let why = format!("{e:#}");
+                    if unreadable.as_deref() != Some(why.as_str()) {
+                        eprintln!("Cannot tell which Codex threads wait for the user: {why}");
+                        *unreadable = Some(why);
+                    }
+                    BTreeMap::new()
+                }
+            }
+        };
+        if self
+            .events
+            .send(Event::CodexWaiting(waiting))
+            .await
+            .is_err()
+        {
+            eprintln!("Codex waiting check stopped before its answer");
         }
     }
 

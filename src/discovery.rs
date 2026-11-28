@@ -19,6 +19,11 @@ pub struct Session {
     /// The paired bridge that owns a remote session; `None` for local sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    /// What the session waits for from its user, as a short label
+    /// ([`waiting_label`]); `None` when it does not wait or the bridge cannot
+    /// tell (REQ-042).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for: Option<String>,
     #[serde(skip)]
     pub pid: u32,
     #[serde(skip)]
@@ -39,6 +44,7 @@ impl Session {
             status: "user".into(),
             kind: "user".into(),
             host: None,
+            waiting_for: None,
             pid: 0,
             socket: None,
         }
@@ -134,9 +140,63 @@ pub fn parse_codex_record(raw: &str, pid: u32) -> Result<Session> {
         status: "open".into(),
         kind: kind.into(),
         host: None,
+        waiting_for: None,
         pid,
         socket: None,
     })
+}
+
+/// The longest waiting label, in characters (REQ-042).
+pub const WAITING_LABEL_MAX: usize = 40;
+
+/// A waiting label as the bridge shows it (REQ-042), in this order: each
+/// whitespace character becomes a space, other control and format
+/// characters are dropped, runs of spaces collapse to one, the rest is
+/// trimmed, cut to [`WAITING_LABEL_MAX`] characters and trimmed again;
+/// `None` when nothing is left. Never read for its meaning. Pure.
+pub fn waiting_label(raw: &str) -> Option<String> {
+    let kept: String = raw
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !(c.is_control() || is_format(*c)))
+        .collect();
+    let collapsed = kept
+        .split(' ')
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let cut: String = collapsed.chars().take(WAITING_LABEL_MAX).collect();
+    let label = cut.trim();
+    (!label.is_empty()).then(|| label.to_owned())
+}
+
+/// Unicode format characters (general category Cf): invisible marks such
+/// as zero-width spaces and bidirectional overrides.
+fn is_format(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x00AD
+            | 0x0600..=0x0605
+            | 0x061C
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0001
+            | 0xE0020..=0xE007F
+    )
 }
 pub fn project_name(path: &Path) -> String {
     path.file_name()
@@ -239,6 +299,61 @@ impl Watcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /* REQ-042: A waiting label keeps printable text only: control and
+    format characters removed, whitespace collapsed, cut to 40 characters
+    (by character), and nothing when nothing is left. */
+    #[test]
+    fn labels_what_a_session_waits_for() {
+        assert_eq!(waiting_label("permission").as_deref(), Some("permission"));
+        assert_eq!(
+            waiting_label("  plan\n\tapproval\r\n ").as_deref(),
+            Some("plan approval")
+        );
+        assert_eq!(
+            waiting_label("a\u{7}b\u{1b}[31mc\u{0}").as_deref(),
+            Some("ab[31mc")
+        );
+        assert_eq!(
+            waiting_label("dia\u{200b}log\u{202e} open\u{feff}").as_deref(),
+            Some("dialog open")
+        );
+        let long = "x".repeat(41);
+        assert_eq!(
+            waiting_label(&long).unwrap().chars().count(),
+            WAITING_LABEL_MAX
+        );
+        let wide = format!("{}\u{e9}\u{e9}", "y".repeat(39));
+        assert_eq!(
+            waiting_label(&wide).as_deref(),
+            Some(format!("{}\u{e9}", "y".repeat(39)).as_str())
+        );
+        assert_eq!(
+            waiting_label(&format!("{} tail", "z".repeat(39))).as_deref(),
+            Some("z".repeat(39).as_str()),
+            "no trailing space after the cut"
+        );
+        assert_eq!(waiting_label("a \u{200b} b").as_deref(), Some("a b"));
+        assert_eq!(
+            waiting_label("line\none\ttab").as_deref(),
+            Some("line one tab")
+        );
+        assert_eq!(
+            waiting_label(&format!("{} b", "a".repeat(39))).as_deref(),
+            Some("a".repeat(39).as_str())
+        );
+        for empty in ["", "   ", "\n\t", "\u{200b}\u{0}"] {
+            assert_eq!(waiting_label(empty), None, "{empty:?}");
+        }
+        assert!(
+            Session::user(&SessionId {
+                provider: Provider::User,
+                id: Uuid::nil()
+            })
+            .waiting_for
+            .is_none()
+        );
+    }
 
     /* REQ-015: The costly Codex scan runs when Codex's processes or lock
     files change, when nothing was scanned yet, or after the safety

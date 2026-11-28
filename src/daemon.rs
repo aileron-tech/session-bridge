@@ -108,6 +108,10 @@ enum Event {
     /// session (`delivered`), or dropped by the bridge (`refused`). Applied
     /// only to messages still `queued`.
     CodexOutcomes(Vec<(Uuid, Delivery)>),
+    /// What the live local Codex threads wait for from their user, by
+    /// thread, from the last queue sweep (REQ-042); threads not listed do
+    /// not wait or cannot be told.
+    CodexWaiting(BTreeMap<Uuid, String>),
 }
 
 /// Entry point for control requests from the CLI, MCP adapters and the admin
@@ -954,6 +958,8 @@ struct Bridge {
     user: SessionId,
     /// Names of started sessions (REQ-028), shared with `Control`.
     names: Arc<std::sync::Mutex<SessionNames>>,
+    /// What live local Codex threads wait for, from the last sweep (REQ-042).
+    codex_waiting: BTreeMap<Uuid, String>,
 }
 pub async fn run(config: Config) -> Result<()> {
     store::ensure_private_dir(&config.state)?;
@@ -1200,6 +1206,7 @@ pub async fn run(config: Config) -> Result<()> {
         tasks: JoinSet::new(),
         user,
         names,
+        codex_waiting: BTreeMap::new(),
     };
     bridge.refresh().await?;
     // Discovery runs on its own from here, every 3 s after the previous one
@@ -1288,6 +1295,10 @@ pub async fn run(config: Config) -> Result<()> {
                         eprintln!("Message {id}: {e:#}");
                     }
                 },
+                Event::CodexWaiting(waiting)=>{
+                    bridge.codex_waiting=waiting;
+                    if overlay_codex_waiting(&mut bridge.live,&bridge.codex_waiting) {bridge.live_sessions.send_replace(bridge.live.clone());}
+                },
                 Event::RemoteSeen(sessions)=>if let Err(e)=bridge.remember_remote(sessions){eprintln!("Could not record remote sessions: {e:#}");},
                 Event::Discovered(Ok(live))=>if let Err(e)=bridge.apply(live).await {eprintln!("Applying discovered sessions failed: {e:#}");},
                 Event::Discovered(Err(e))=>eprintln!("Session discovery failed; retained pending work: {e}"),
@@ -1332,6 +1343,32 @@ pub async fn run(config: Config) -> Result<()> {
     drop(lock);
     Ok(())
 }
+/// A session as `sessions.json` remembers it: without what it waits for,
+/// which holds only while it is live (REQ-042).
+fn remembered(session: &Session) -> Session {
+    Session {
+        waiting_for: None,
+        ..session.clone()
+    }
+}
+/// Sets what each live local Codex session waits for from the last sweep
+/// (REQ-042); whether anything changed. Pure.
+fn overlay_codex_waiting(live: &mut [Session], waiting: &BTreeMap<Uuid, String>) -> bool {
+    let mut changed = false;
+    for session in live
+        .iter_mut()
+        .filter(|s| s.host.is_none() && s.agent == Provider::Codex)
+    {
+        let label = SessionId::parse(&session.session_id)
+            .ok()
+            .and_then(|id| waiting.get(&id.id).cloned());
+        if session.waiting_for != label {
+            session.waiting_for = label;
+            changed = true;
+        }
+    }
+    changed
+}
 fn now() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
@@ -1354,10 +1391,11 @@ impl Bridge {
         self.name_sessions(&mut live).await?;
         for session in &live {
             self.known
-                .insert(session.session_id.clone(), session.clone());
+                .insert(session.session_id.clone(), remembered(session));
         }
         store::write_json(&self.config.data.join("sessions.json"), &self.known)?;
         self.live = live.into_iter().filter(|s| !s.is_subagent()).collect();
+        overlay_codex_waiting(&mut self.live, &self.codex_waiting);
         self.live_sessions.send_replace(self.live.clone());
         let remembered = crate::projects::remembered(self.known.values());
         self.remembered.send_if_modified(|dirs| {
@@ -1464,7 +1502,8 @@ impl Bridge {
             {
                 continue;
             }
-            self.known.insert(session.session_id.clone(), session);
+            self.known
+                .insert(session.session_id.clone(), remembered(&session));
             changed = true;
         }
         if changed {
@@ -1582,6 +1621,7 @@ impl Bridge {
                 status: "remote".into(),
                 kind: "session".into(),
                 host: Some(from.label.to_string()),
+                waiting_for: None,
                 pid: 0,
                 socket: None,
             },
@@ -1939,9 +1979,15 @@ impl Bridge {
         self.store.save(&envelope)?;
         self.messages.insert(id, envelope);
         self.dispatch(id).await?;
-        Ok(Reply::Receipt {
-            receipt: self.messages.get(&id).context("Missing receipt")?.into(),
-        })
+        let mut receipt: crate::protocol::Receipt =
+            self.messages.get(&id).context("Missing receipt")?.into();
+        // What a local recipient waits for now (REQ-042); not saved.
+        receipt.recipient_waiting = self
+            .live
+            .iter()
+            .find(|s| s.host.is_none() && s.session_id == receipt.recipient.to_string())
+            .and_then(|s| s.waiting_for.clone());
+        Ok(Reply::Receipt { receipt })
     }
     async fn dispatch(&mut self, id: Uuid) -> Result<()> {
         let message = self.messages.get(&id).context("Unknown message")?.clone();

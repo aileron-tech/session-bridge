@@ -8,6 +8,10 @@ pub struct Receipt {
     pub recipient: crate::domain::SessionId,
     pub delivery: crate::domain::Delivery,
     pub created_at: u64,
+    /// What the recipient waited for from its user when this was sent, only
+    /// in the send's own answer; never saved with the message (REQ-042).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient_waiting: Option<String>,
 }
 impl From<&Envelope> for Receipt {
     fn from(e: &Envelope) -> Self {
@@ -17,6 +21,7 @@ impl From<&Envelope> for Receipt {
             recipient: e.recipient.clone(),
             delivery: e.delivery.clone(),
             created_at: e.created_at,
+            recipient_waiting: None,
         }
     }
 }

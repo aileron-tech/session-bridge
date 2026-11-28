@@ -224,6 +224,7 @@ fn session(id: &str, pid: u32, kind: &str) -> crate::discovery::Session {
         status: "open".into(),
         kind: kind.into(),
         host: None,
+        waiting_for: None,
         pid,
         socket: None,
     }

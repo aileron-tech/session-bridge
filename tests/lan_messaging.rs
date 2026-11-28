@@ -88,6 +88,8 @@ async fn paired(port_b: u16) -> Pair {
 
 /* REQ-017: A session lists and messages a session on the paired laptop; the
 reply comes back; delivery states travel back to the sender. */
+/* REQ-042: A session waiting on the paired laptop is listed with what it
+waits for. */
 #[tokio::test]
 async fn sessions_message_across_paired_bridges() {
     let mut p = paired(0).await;
@@ -134,6 +136,24 @@ async fn sessions_message_across_paired_bridges() {
         (delivery(&p.b, reply_id).await == Delivery::Queued).then_some(())
     })
     .await;
+
+    // REQ-042: a session waiting on the other laptop shows what it waits for.
+    let records = p.b.home.path().join(".claude/sessions");
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&fs::read(records.join("me.json")).unwrap()).unwrap();
+    record["status"] = "waiting".into();
+    record["waitingFor"] = " plan\napproval ".into();
+    fs::write(records.join("me.tmp"), serde_json::to_vec(&record).unwrap()).unwrap();
+    fs::rename(records.join("me.tmp"), records.join("me.json")).unwrap();
+    let label = eventually("the remote waiting label", async || {
+        let (sessions, _) = p.a.sessions().await;
+        sessions
+            .into_iter()
+            .find(|s| s.session_id == p.b.session)?
+            .waiting_for
+    })
+    .await;
+    assert_eq!(label, "plan approval");
     p.a.stop().await;
     p.b.stop().await;
 }

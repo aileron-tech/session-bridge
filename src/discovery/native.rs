@@ -26,9 +26,20 @@ struct ClaudeRecord {
     messaging_socket_path: Option<PathBuf>,
     name: Option<String>,
     status: Option<String>,
+    /// What a `waiting` session waits for (REQ-042).
+    waiting_for: Option<String>,
     kind: Option<String>,
     #[serde(default)]
     session_bridge: bool,
+}
+impl ClaudeRecord {
+    /// The waiting label: only while Claude says the session is `waiting`
+    /// (REQ-042). Pure.
+    fn waiting(&self) -> Option<String> {
+        (self.status.as_deref() == Some("waiting"))
+            .then(|| self.waiting_for.as_deref().and_then(super::waiting_label))
+            .flatten()
+    }
 }
 #[derive(Deserialize)]
 struct IndexEntry {
@@ -320,6 +331,7 @@ pub(super) async fn discover_claude(sources: &Sources) -> Result<Vec<Session>> {
         if record.session_bridge || !is_alive(record.pid) {
             continue;
         }
+        let waiting_for = record.waiting();
         if let Some(socket) = record.messaging_socket_path {
             if !socket.exists() {
                 continue;
@@ -337,6 +349,7 @@ pub(super) async fn discover_claude(sources: &Sources) -> Result<Vec<Session>> {
                 status: record.status.unwrap_or_else(|| "open".into()),
                 kind: record.kind.unwrap_or_else(|| "session".into()),
                 host: None,
+                waiting_for,
                 pid: record.pid,
                 socket: Some(socket),
             });
@@ -348,6 +361,41 @@ pub(super) async fn discover_claude(sources: &Sources) -> Result<Vec<Session>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /* REQ-042: A Claude session waits for its record's waitingFor only
+    while its status is waiting; the label is cleaned. */
+    #[test]
+    fn reads_what_a_claude_session_waits_for() {
+        let record = |extra: &str| -> ClaudeRecord {
+            serde_json::from_str(&format!(
+                r#"{{"pid": 1, "sessionId": "{}", "cwd": "/w/mono"{extra}}}"#,
+                Uuid::nil()
+            ))
+            .unwrap()
+        };
+        assert_eq!(
+            record(r#", "status": "waiting", "waitingFor": "permission""#)
+                .waiting()
+                .as_deref(),
+            Some("permission")
+        );
+        assert_eq!(
+            record(r#", "status": "waiting", "waitingFor": " plan\napproval ""#)
+                .waiting()
+                .as_deref(),
+            Some("plan approval")
+        );
+        assert_eq!(record(r#", "status": "waiting""#).waiting(), None);
+        assert_eq!(
+            record(r#", "status": "waiting", "waitingFor": "  ""#).waiting(),
+            None
+        );
+        assert_eq!(
+            record(r#", "status": "busy", "waitingFor": "permission""#).waiting(),
+            None
+        );
+        assert_eq!(record("").waiting(), None);
+    }
 
     /* REQ-015: Codex metadata is read while Codex has checkpointed its WAL
     away (no -wal or -shm file), when a read-only open cannot start. */

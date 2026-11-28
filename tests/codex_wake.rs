@@ -735,3 +735,122 @@ async fn a_failed_removal_is_retried_across_restarts() {
     assert_eq!(count(&seen, "thread/queue/delete"), 1, "{seen:?}");
     s.node.stop().await;
 }
+
+/// Whether the stand-in reports the loaded thread as waiting on approval.
+static APPROVAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// The one thread the stand-in reports as loaded.
+static LOADED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/* REQ-042: The 30 s sweep asks the user's Codex app server which threads are
+loaded and reads only the live local threads among them: a thread active on
+an approval shows "approval" in the session list, and the label goes away
+when the thread no longer waits. A live thread that is not loaded is never
+read, and no thread is resumed, loaded or started for it. */
+#[tokio::test]
+async fn the_sweep_shows_a_codex_thread_waiting_on_approval() {
+    let s = setup(None);
+    // A second live thread that the app server does not have loaded.
+    let unloaded = Uuid::new_v4();
+    let rollout = s
+        .codex_home
+        .join("sessions")
+        .join(format!("rollout-{unloaded}.jsonl"));
+    fs::write(
+        &rollout,
+        format!("{}\n", json!({"type": "session_meta", "payload": {"id": unloaded, "cwd": "/work/mono", "source": "cli"}})),
+    )
+    .unwrap();
+    let _second = tokio::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "exec 3<\"$0\"; sleep 300",
+            &rollout.display().to_string(),
+        ])
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    *LOADED.lock().unwrap() = s.thread.to_string();
+    let mut requests = app_server(
+        &s.codex_home
+            .join("app-server-control/app-server-control.sock"),
+        |r| match r["method"].as_str() {
+            Some("thread/loaded/list") => {
+                Ok(json!({"data": [LOADED.lock().unwrap().clone()], "nextCursor": null}))
+            }
+            Some("thread/read") => {
+                let flags = if APPROVAL.load(std::sync::atomic::Ordering::SeqCst) {
+                    json!(["waitingOnApproval"])
+                } else {
+                    json!([])
+                };
+                Ok(
+                    json!({"thread": {"id": r["params"]["threadId"], "status": {"type": "active", "activeFlags": flags}}}),
+                )
+            }
+            _ => Ok(json!({})),
+        },
+    );
+    let mut node = s.node;
+    node.start().await;
+    let page = AdminPage::open(&node).await;
+    let (waiting, other) = (format!("codex:{}", s.thread), format!("codex:{unloaded}"));
+    wait_for_session(&page, &waiting).await;
+    wait_for_session(&page, &other).await;
+    let label = async |session: &str| -> Option<String> {
+        let listed = page
+            .ok(json!({"method": "list", "sender": null, "project": null}))
+            .await;
+        listed["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["session_id"] == session)
+            .and_then(|s| s["waiting_for"].as_str().map(str::to_owned))
+    };
+    let until = async |want: Option<&str>| {
+        // The sweep runs every 30 s.
+        for _ in 0..90 {
+            if label(&waiting).await.as_deref() == want {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        panic!("waiting_for never became {want:?}");
+    };
+    until(Some("approval")).await;
+    assert_eq!(label(&other).await, None);
+    let seen = methods(&mut requests);
+    let reads: Vec<&Value> = seen
+        .iter()
+        .filter(|r| r["method"] == "thread/read")
+        .collect();
+    assert!(!reads.is_empty(), "{seen:?}");
+    for read in &reads {
+        assert_eq!(read["params"]["threadId"], s.thread.to_string(), "{seen:?}");
+        assert_eq!(read["params"]["includeTurns"], false, "{seen:?}");
+    }
+    for request in &seen {
+        let method = request["method"].as_str().unwrap_or_default();
+        assert!(
+            [
+                "initialize",
+                "initialized",
+                "thread/loaded/list",
+                "thread/read"
+            ]
+            .contains(&method),
+            "only reads: {seen:?}"
+        );
+    }
+    APPROVAL.store(false, std::sync::atomic::Ordering::SeqCst);
+    until(None).await;
+    assert_eq!(label(&other).await, None);
+    let seen = methods(&mut requests);
+    assert!(
+        !seen.iter().any(
+            |r| r["method"] == "thread/read" && r["params"]["threadId"] == unloaded.to_string()
+        ),
+        "{seen:?}"
+    );
+    node.stop().await;
+}

@@ -71,6 +71,55 @@ pub fn active_turn(result: &Value) -> Option<String> {
         .flatten()
 }
 
+/// One page of the threads the app server has loaded (REQ-042).
+pub fn loaded_list(id: u64, cursor: Option<&str>) -> Value {
+    json!({"id": id, "method": "thread/loaded/list", "params": {"cursor": cursor}})
+}
+/// Reads a loaded thread's status, without its turns (REQ-042).
+pub fn thread_read(id: u64, thread: &Uuid) -> Value {
+    json!({"id": id, "method": "thread/read", "params": {
+        "threadId": thread.to_string(), "includeTurns": false
+    }})
+}
+/// The thread ids of a `thread/loaded/list` result and the cursor of the
+/// next page, if any. Pure.
+pub fn loaded_threads(result: &Value) -> (Vec<String>, Option<String>) {
+    let ids = result
+        .get("data")
+        .and_then(Value::as_array)
+        .map(|data| {
+            data.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let next = result
+        .get("nextCursor")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    (ids, next)
+}
+/// What a thread waits for from its user, from a `thread/read` result: an
+/// active thread waiting on an approval ("approval", which wins), else on
+/// the user's input ("your input"); otherwise, or for a shape the bridge
+/// does not know, nothing (REQ-042). Pure.
+pub fn waiting_on(result: &Value) -> Option<&'static str> {
+    let status = result.get("thread")?.get("status")?;
+    if status.get("type")?.as_str()? != "active" {
+        return None;
+    }
+    let flags = status.get("activeFlags")?.as_array()?;
+    let has = |flag: &str| flags.iter().any(|f| f.as_str() == Some(flag));
+    if has("waitingOnApproval") {
+        Some("approval")
+    } else if has("waitingOnUserInput") {
+        Some("your input")
+    } else {
+        None
+    }
+}
+
 /// What Codex answered to a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
@@ -247,6 +296,63 @@ pub async fn delete(
         .context("Codex app server did not answer in time")?
 }
 
+/// Most pages of loaded threads read in one sweep.
+#[cfg(unix)]
+const PAGES: u64 = 20;
+
+/// What each of `threads` waits for (REQ-042), over one connection: the
+/// loaded threads first, then `thread/read` only for those of `threads`
+/// that are loaded; a thread that is not loaded is left out. Read only:
+/// never loads, resumes or starts a thread. An error means the bridge
+/// cannot tell.
+#[cfg(unix)]
+pub async fn statuses(
+    socket: &Path,
+    threads: &[Uuid],
+) -> Result<std::collections::BTreeMap<Uuid, Option<&'static str>>> {
+    use anyhow::Context;
+    let run = async {
+        let mut session = session::Session::open(socket).await?;
+        let (mut id, mut cursor, mut loaded) = (2, None, Vec::new());
+        loop {
+            let page = session
+                .call(id, loaded_list(id, cursor.as_deref()))
+                .await?
+                .map_err(|why| anyhow::anyhow!("Codex refused to list loaded threads: {why}"))?;
+            id += 1;
+            let (ids, next) = loaded_threads(&page);
+            loaded.extend(ids.iter().filter_map(|i| Uuid::parse_str(i).ok()));
+            match next {
+                Some(next) if id < 2 + PAGES => cursor = Some(next),
+                Some(_) => anyhow::bail!("Codex listed more than {PAGES} pages of loaded threads"),
+                None => break,
+            }
+        }
+        let mut found = std::collections::BTreeMap::new();
+        for thread in threads {
+            if !loaded.contains(thread) {
+                continue;
+            }
+            let read = session.call(id, thread_read(id, thread)).await?;
+            id += 1;
+            if let Ok(result) = read {
+                found.insert(*thread, waiting_on(&result));
+            }
+        }
+        Ok(found)
+    };
+    tokio::time::timeout(LIMIT, run)
+        .await
+        .context("Codex app server did not answer in time")?
+}
+
+#[cfg(not(unix))]
+pub async fn statuses(
+    _socket: &Path,
+    _threads: &[Uuid],
+) -> Result<std::collections::BTreeMap<Uuid, Option<&'static str>>> {
+    anyhow::bail!("Reading Codex threads is not available on this system")
+}
 #[cfg(not(unix))]
 pub async fn delete(
     _socket: &Path,
@@ -267,6 +373,59 @@ pub async fn steer(_socket: &Path, _thread: &Uuid, _item: &str, _text: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /* REQ-042: An active Codex thread waits for "approval" (which wins) or
+    "your input" by its active flags; idle, not loaded, system error, no
+    flag or an unknown shape waits for nothing. Loaded threads are read with
+    their next page; thread/read never asks for turns. */
+    #[test]
+    fn reads_what_a_thread_waits_for() {
+        let read = |status: Value| json!({"thread": {"id": "t", "status": status}});
+        let active = |flags: Value| read(json!({"type": "active", "activeFlags": flags}));
+        assert_eq!(
+            waiting_on(&active(json!(["waitingOnApproval"]))),
+            Some("approval")
+        );
+        assert_eq!(
+            waiting_on(&active(json!(["waitingOnUserInput"]))),
+            Some("your input")
+        );
+        assert_eq!(
+            waiting_on(&active(json!(["waitingOnUserInput", "waitingOnApproval"]))),
+            Some("approval")
+        );
+        assert_eq!(waiting_on(&active(json!([]))), None);
+        assert_eq!(waiting_on(&active(json!(["somethingNew"]))), None);
+        for other in ["idle", "notLoaded", "systemError"] {
+            assert_eq!(waiting_on(&read(json!({"type": other}))), None, "{other}");
+        }
+        assert_eq!(waiting_on(&read(json!({"type": "active"}))), None);
+        assert_eq!(waiting_on(&json!({"thread": {}})), None);
+        assert_eq!(waiting_on(&json!("garbage")), None);
+        assert_eq!(waiting_on(&Value::Null), None);
+
+        let page = json!({"data": ["a", "b", 7], "nextCursor": "c2"});
+        assert_eq!(
+            loaded_threads(&page),
+            (vec!["a".to_owned(), "b".to_owned()], Some("c2".to_owned()))
+        );
+        assert_eq!(
+            loaded_threads(&json!({"data": [], "nextCursor": null})),
+            (Vec::new(), None)
+        );
+        assert_eq!(loaded_threads(&json!({})), (Vec::new(), None));
+
+        let thread = Uuid::nil();
+        let request = thread_read(5, &thread);
+        assert_eq!(request["method"], "thread/read");
+        assert_eq!(request["id"], 5);
+        assert_eq!(request["params"]["threadId"], thread.to_string());
+        assert_eq!(request["params"]["includeTurns"], false);
+        let list = loaded_list(2, None);
+        assert_eq!(list["method"], "thread/loaded/list");
+        assert!(list["params"]["cursor"].is_null());
+        assert_eq!(loaded_list(3, Some("c2"))["params"]["cursor"], "c2");
+    }
 
     /* REQ-015: The running turn is found from `thread/turns/list`; steering
     names it and carries the post's text; deleting names the queued id; the

@@ -561,10 +561,9 @@ impl Lan {
         while let Some(joined) = queries.join_next().await {
             let (peer, result) = joined.context("Session query panicked")?;
             match result {
-                Ok(found) => sessions.extend(found.into_iter().map(|mut s| {
-                    s.host = Some(peer.label.to_string());
-                    s
-                })),
+                Ok(found) => {
+                    sessions.extend(found.into_iter().map(|s| from_peer(s, peer.label.as_str())))
+                }
                 Err(_) => unavailable.push(peer.label.to_string()),
             }
         }
@@ -968,9 +967,39 @@ impl Lan {
     }
 }
 
+/// A paired laptop's session as this bridge lists it: on its host, and with
+/// its waiting label applied again (REQ-042). Pure.
+fn from_peer(mut session: Session, host: &str) -> Session {
+    session.host = Some(host.to_owned());
+    session.waiting_for = session
+        .waiting_for
+        .as_deref()
+        .and_then(crate::discovery::waiting_label);
+    session
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /* REQ-042: A paired laptop's session is listed on its host with its
+    waiting label applied again; a label that cleans to nothing is dropped. */
+    #[test]
+    fn labels_a_peers_sessions_again() {
+        let id = crate::domain::SessionId {
+            provider: crate::domain::Provider::User,
+            id: uuid::Uuid::nil(),
+        };
+        let mut session = Session::user(&id);
+        session.waiting_for = Some(format!("perm\u{202e}ission\n{}", "x".repeat(60)));
+        let listed = from_peer(session.clone(), "laptop-b");
+        assert_eq!(listed.host.as_deref(), Some("laptop-b"));
+        let label = listed.waiting_for.unwrap();
+        assert!(label.starts_with("permission x"), "{label}");
+        assert_eq!(label.chars().count(), crate::discovery::WAITING_LABEL_MAX);
+        session.waiting_for = Some("\u{200b}\t".into());
+        assert_eq!(from_peer(session, "laptop-b").waiting_for, None);
+    }
 
     async fn node(root: &Path, name: &str) -> Lan {
         let (inbound, _) = mpsc::channel(1);

@@ -361,6 +361,12 @@ td:last-child { text-align: right; white-space: nowrap; }
 .badge--master { color: var(--accent); border: 1px solid var(--accent); }
 .badge--waiting { color: var(--warn); border: 1px solid var(--warn-line); background: var(--warn-bg); }
 .chat__item--active .badge--waiting { color: #fff; background: rgba(255, 255, 255, 0.15); border-color: rgba(255, 255, 255, 0.7); }
+/* A session waiting for its user in its terminal (REQ-042): warn fill and a thick left border (kept in forced colors), apart from the outlined "N waiting". */
+.badge--asking { color: var(--ink); background: var(--warn-bg); border: 1px solid var(--warn-line); border-left-width: 4px; border-radius: 6px; white-space: normal; }
+.asking { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 4px; }
+/* Always in the accessibility tree (a live region), so it is empty rather than hidden when no one waits. */
+.asking:empty { margin: 0; }
+.asking__hint { flex-basis: 100%; margin: 0; font-size: 12px; color: var(--muted); }
 .waiting { margin-top: 6px; font-size: 12px; color: var(--warn); }
 .waiting summary { cursor: pointer; }
 .waiting__items { list-style: none; margin: 6px 0 0; padding: 0; max-height: 160px; overflow-y: auto; }
