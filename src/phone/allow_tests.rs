@@ -222,6 +222,8 @@ fn phone_cannot_edit_messages() {
     let edit = json!({"method": "edit_messages", "op": "delete",
         "items": [{"message_id": "00000000-0000-0000-0000-000000000000", "version": "0"}]});
     assert!(!phone_allowed(&request(edit.clone())));
+    // Plain mode is not built on Windows.
+    #[cfg(not(windows))]
     assert!(!crate::phone::plain::allow::plain_allowed(
         &request(edit),
         true
