@@ -1,6 +1,7 @@
 //! What issue calls answer (REQ-043): the shapes the MCP tools and the
 //! admin page's Issues tab read. Pure.
-use super::{Issue, State};
+use super::{Issue, StateId};
+use crate::workflow::Workflow;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -13,13 +14,21 @@ pub struct IssueView {
     pub blocked: bool,
     pub version: usize,
     /// Where a move may go from here.
-    pub allowed_targets: Vec<State>,
+    pub allowed_targets: Vec<StateId>,
+}
+/// The states a move from `issue`'s state may go to.
+fn targets(workflow: &Workflow, issue: &Issue) -> Vec<StateId> {
+    workflow
+        .targets(&issue.state)
+        .into_iter()
+        .map(|(to, _)| to.clone())
+        .collect()
 }
 impl IssueView {
-    pub fn new(issue: Issue, blocked: bool) -> Self {
+    pub fn new(workflow: &Workflow, issue: Issue, blocked: bool) -> Self {
         Self {
             version: issue.version(),
-            allowed_targets: issue.state.targets(),
+            allowed_targets: targets(workflow, &issue),
             issue,
             blocked,
         }
@@ -31,7 +40,7 @@ impl IssueView {
 pub struct IssueRow {
     pub number: u32,
     pub title: String,
-    pub state: State,
+    pub state: StateId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
     pub next_step: String,
@@ -50,7 +59,7 @@ impl IssueRow {
         Self {
             number: issue.number,
             title: issue.title.clone(),
-            state: issue.state,
+            state: issue.state.clone(),
             owner: issue.owner.clone(),
             next_step: issue.next_step.clone(),
             blocker: issue.blocker.clone(),
@@ -78,7 +87,7 @@ pub struct BoardProject {
 pub struct Card {
     pub number: u32,
     pub title: String,
-    pub state: State,
+    pub state: StateId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
     pub requirements: Vec<String>,
@@ -90,14 +99,14 @@ pub struct Card {
     pub priority: i64,
     pub version: usize,
     /// Empty on a read-only board.
-    pub allowed_targets: Vec<State>,
+    pub allowed_targets: Vec<StateId>,
 }
 impl Card {
-    pub fn new(issue: &Issue, blocked: bool, read_only: bool) -> Self {
+    pub fn new(workflow: &Workflow, issue: &Issue, blocked: bool, read_only: bool) -> Self {
         Self {
             number: issue.number,
             title: issue.title.clone(),
-            state: issue.state,
+            state: issue.state.clone(),
             owner: issue.owner.clone(),
             requirements: issue.requirements.clone(),
             blocked,
@@ -108,7 +117,7 @@ impl Card {
             allowed_targets: if read_only {
                 Vec::new()
             } else {
-                issue.state.targets()
+                targets(workflow, issue)
             },
         }
     }

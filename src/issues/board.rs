@@ -1,22 +1,23 @@
 //! Listing issues (REQ-043): the default open list in board order, the
 //! filters, the blocker mark, the Markdown table agents read, and the
 //! search query built from words only. Pure.
-use super::{Issue, IssueError, State};
+use super::{Issue, IssueError, StateId};
+use crate::workflow::Workflow;
 
 /// What `list_issues` narrows by.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filter {
-    pub state: Option<State>,
+    pub state: Option<StateId>,
     pub owner: Option<String>,
     pub blocked: Option<bool>,
-    /// Adds released and closed issues.
+    /// Adds issues in states that are not open (released and closed).
     pub include_closed: bool,
 }
 impl Filter {
     /// Whether `issue`, with its blocker mark, passes.
-    pub fn admits(&self, issue: &Issue, blocked: bool) -> bool {
-        (self.include_closed || issue.state.is_open())
-            && self.state.is_none_or(|s| s == issue.state)
+    pub fn admits(&self, workflow: &Workflow, issue: &Issue, blocked: bool) -> bool {
+        (self.include_closed || workflow.is_open(&issue.state))
+            && self.state.as_ref().is_none_or(|s| s == &issue.state)
             && self
                 .owner
                 .as_ref()
@@ -25,22 +26,39 @@ impl Filter {
     }
 }
 
-/// The blocker mark (AC-6): blocker text, or waiting for an issue that is
-/// neither released nor closed. `state_of` gives another issue's state.
-pub fn is_blocked(issue: &Issue, state_of: &dyn Fn(u32) -> Option<State>) -> bool {
+/// The blocker mark (AC-6): blocker text, or waiting for an issue in an
+/// open state (neither released nor closed by default). `state_of` gives
+/// another issue's state.
+pub fn is_blocked(
+    workflow: &Workflow,
+    issue: &Issue,
+    state_of: &dyn Fn(u32) -> Option<StateId>,
+) -> bool {
     !issue.blocker.trim().is_empty()
         || issue
             .waits_for
-            .is_some_and(|n| state_of(n).is_some_and(State::is_open))
+            .is_some_and(|n| state_of(n).is_some_and(|s| workflow.is_open(&s)))
+}
+
+/// The state of issue `number` among `issues`.
+pub fn state_of(issues: &[Issue], number: u32) -> Option<StateId> {
+    issues
+        .iter()
+        .find(|i| i.number == number)
+        .map(|i| i.state.clone())
 }
 
 /// The issues `filter` admits, in board order: priority, then number.
-pub fn list<'a>(issues: &'a [Issue], filter: &Filter) -> Vec<(&'a Issue, bool)> {
-    let state_of = |n: u32| issues.iter().find(|i| i.number == n).map(|i| i.state);
+pub fn list<'a>(
+    workflow: &Workflow,
+    issues: &'a [Issue],
+    filter: &Filter,
+) -> Vec<(&'a Issue, bool)> {
+    let state_of = |n: u32| state_of(issues, n);
     let mut rows: Vec<(&Issue, bool)> = issues
         .iter()
-        .map(|i| (i, is_blocked(i, &state_of)))
-        .filter(|(i, blocked)| filter.admits(i, *blocked))
+        .map(|i| (i, is_blocked(workflow, i, &state_of)))
+        .filter(|(i, blocked)| filter.admits(workflow, i, *blocked))
         .collect();
     rows.sort_by_key(|(i, _)| (i.priority, i.number));
     rows

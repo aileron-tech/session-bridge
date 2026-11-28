@@ -9,7 +9,7 @@ use crate::{
     discovery::Session,
     domain::{Provider, SessionId},
     issues::{
-        Move, State, Verdict, Who,
+        Move, Mover, StateId, Verdict, Who,
         board::{self, Filter},
         fields::{Edit, NewIssue},
         store::{FILE, IssueStore, Refusal},
@@ -17,6 +17,7 @@ use crate::{
     },
     project_store::{self, StoreError},
     protocol::{Reply, Request},
+    workflow::{Workflow, default_workflow},
 };
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
@@ -64,13 +65,14 @@ fn live_names(live: &[Session], folder: &Path) -> Vec<String> {
         .map(|s| s.name.clone())
         .collect()
 }
-fn state(text: &str) -> Result<State> {
-    State::parse(text).with_context(|| {
-        format!(
-            "Unknown state {text}; one of {}",
-            State::ALL.map(State::as_str).join(", ")
-        )
-    })
+/// A state of `workflow` by its id.
+fn state(workflow: &Workflow, text: &str) -> Result<StateId> {
+    StateId::parse(text)
+        .filter(|id| workflow.state(id).is_some())
+        .with_context(|| {
+            let ids: Vec<&str> = workflow.states.iter().map(|s| s.id.as_str()).collect();
+            format!("Unknown state {text}; one of {}", ids.join(", "))
+        })
 }
 fn verdict(text: Option<String>) -> Result<Option<Verdict>> {
     text.map(|t| {
@@ -86,10 +88,11 @@ fn refusal(e: Refusal) -> anyhow::Error {
     anyhow::anyhow!("{e}")
 }
 fn view(store: &IssueStore, issue: crate::issues::Issue) -> Result<IssueView> {
+    let workflow = store.workflow().map_err(refusal)?;
     let all = store.all().map_err(refusal)?;
-    let state_of = |n: u32| all.iter().find(|i| i.number == n).map(|i| i.state);
-    let blocked = board::is_blocked(&issue, &state_of);
-    Ok(IssueView::new(issue, blocked))
+    let state_of = |n: u32| board::state_of(&all, n);
+    let blocked = board::is_blocked(&workflow, &issue, &state_of);
+    Ok(IssueView::new(&workflow, issue, blocked))
 }
 
 impl Control {
@@ -233,19 +236,20 @@ impl Control {
             } => {
                 let session = caller(&live, &sender)?;
                 let folder = project_store::spell(&session.cwd)?;
+                let workflow = self.workflow_of(&folder).await?;
                 let change = Move {
-                    to: state(&to)?,
+                    to: state(&workflow, &to)?,
                     note,
                     result: verdict(result)?,
                     evidence,
                     commit,
                 };
-                let who = Who::Session(session.name.clone());
+                let mover = Mover::new(Who::Session(session.name.clone()), Vec::new());
                 let at = now()?;
                 let shown = self
                     .with_store(&folder, false, |store| {
                         let issue = store
-                            .move_issue(number, change, who, at, None)
+                            .move_issue(number, change, mover, at, None)
                             .map_err(refusal)?;
                         view(store, issue)
                     })
@@ -264,8 +268,12 @@ impl Control {
             } => {
                 let session = caller(&live, &sender)?;
                 let folder = project_store::spell(&session.cwd)?;
+                let workflow = self.workflow_of(&folder).await?;
                 let filter = Filter {
-                    state: wanted.as_deref().map(state).transpose()?,
+                    state: wanted
+                        .as_deref()
+                        .map(|text| state(&workflow, text))
+                        .transpose()?,
                     owner,
                     blocked,
                     include_closed,
@@ -286,7 +294,7 @@ impl Control {
                                 .collect::<Vec<_>>(),
                             None => {
                                 let all = store.all().map_err(refusal)?;
-                                board::list(&all, &filter)
+                                board::list(&workflow, &all, &filter)
                                     .into_iter()
                                     .take(limit)
                                     .map(|(i, blocked)| IssueRow::new(i, blocked, None))
@@ -330,8 +338,9 @@ impl Control {
                     "{} no longer exists; its issues are read-only",
                     folder.display()
                 );
+                let workflow = self.workflow_of(&folder).await?;
                 let change = Move {
-                    to: state(&to)?,
+                    to: state(&workflow, &to)?,
                     note,
                     result: verdict(result)?,
                     evidence,
@@ -340,7 +349,7 @@ impl Control {
                 let at = now()?;
                 let moved = self
                     .with_store(&folder, false, |store| {
-                        match store.move_issue(number, change, Who::User, at, Some(version)) {
+                        match store.move_issue(number, change, Mover::User, at, Some(version)) {
                             Ok(issue) => Ok(Ok(view(store, issue)?)),
                             Err(conflict @ Refusal::Conflict { .. }) => {
                                 Ok(Err(conflict.to_string()))
@@ -357,6 +366,14 @@ impl Control {
             }
             other => anyhow::bail!("Not an issue call: {other:?}"),
         }
+    }
+
+    /// The workflow of `folder`'s issues: the default while it has no store.
+    async fn workflow_of(&self, folder: &Path) -> Result<Workflow> {
+        Ok(self
+            .with_store(folder, false, |store| store.workflow().map_err(refusal))
+            .await?
+            .unwrap_or_else(default_workflow))
     }
 
     async fn show(&self, folder: &Path, number: u32) -> Result<Reply> {
@@ -408,20 +425,25 @@ impl Control {
             })
             .collect();
         let read_only = !folder.is_dir();
-        let all = self
-            .with_store(&folder, false, |store| store.all().map_err(refusal))
+        let (workflow, all) = self
+            .with_store(&folder, false, |store| {
+                Ok((
+                    store.workflow().map_err(refusal)?,
+                    store.all().map_err(refusal)?,
+                ))
+            })
             .await?
-            .unwrap_or_default();
-        let state_of = |n: u32| all.iter().find(|i| i.number == n).map(|i| i.state);
+            .unwrap_or_else(|| (default_workflow(), Vec::new()));
+        let state_of = |n: u32| board::state_of(&all, n);
         let filter = Filter {
             include_closed,
             ..Filter::default()
         };
         let mut cards: Vec<Card> = all
             .iter()
-            .map(|i| (i, board::is_blocked(i, &state_of)))
-            .filter(|(i, _)| filter.include_closed || i.state != State::Closed)
-            .map(|(i, blocked)| Card::new(i, blocked, read_only))
+            .map(|i| (i, board::is_blocked(&workflow, i, &state_of)))
+            .filter(|(i, _)| filter.include_closed || !workflow.is_final(&i.state))
+            .map(|(i, blocked)| Card::new(&workflow, i, blocked, read_only))
             .collect();
         cards.sort_by_key(|c| (c.priority, c.number));
         Ok(Reply::IssueBoard {
@@ -429,7 +451,7 @@ impl Control {
                 projects,
                 project: folder,
                 revision: all.iter().map(|i| i.version()).sum(),
-                closed_count: all.iter().filter(|i| i.state == State::Closed).count(),
+                closed_count: all.iter().filter(|i| workflow.is_final(&i.state)).count(),
                 cards,
             },
         })

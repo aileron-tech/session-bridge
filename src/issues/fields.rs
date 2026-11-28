@@ -1,7 +1,7 @@
 //! The issue fields and their limits (REQ-043, Data table): a value out of
 //! range is refused naming the field and the limit; text is never silently
 //! changed. Pure.
-use super::{Change, ChangeKind, Issue, IssueError, State, Who};
+use super::{Change, ChangeKind, Issue, IssueError, StateId, Who};
 use crate::text::is_format;
 
 pub const TITLE_MAX: usize = 200;
@@ -186,10 +186,12 @@ fn check_waits_for(
     }
 }
 
-/// Issue `number` created from `new` (AC-1, AC-5), with its create entry.
+/// Issue `number` created from `new` in the workflow's `start` state (AC-1,
+/// AC-5), with its create entry.
 pub fn create(
     number: u32,
     new: NewIssue,
+    start: &StateId,
     who: Who,
     at: u64,
     context: &Context,
@@ -212,7 +214,7 @@ pub fn create(
         number,
         title,
         criteria: new.criteria,
-        state: State::Defined,
+        state: start.clone(),
         owner: new.owner,
         reviewer: new.reviewer,
         qa_owner: new.qa_owner,
@@ -228,7 +230,7 @@ pub fn create(
             who,
             kind: ChangeKind::Create,
             from: None,
-            to: Some(State::Defined),
+            to: Some(start.clone()),
             result: None,
             note: new.note,
             evidence: String::new(),

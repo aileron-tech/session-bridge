@@ -1,7 +1,22 @@
 use super::board::{self, Filter};
 use super::fields::{self, Context, Edit, NewIssue};
 use super::*;
+use crate::workflow::{Workflow, default_workflow, states::*};
 use proptest::prelude::*;
+
+// REQ-048 refactor: the default workflow in place of the fixed State enum.
+fn wf() -> Workflow {
+    default_workflow()
+}
+fn st(id: &str) -> StateId {
+    StateId::parse(id).unwrap()
+}
+fn all_states() -> Vec<StateId> {
+    wf().states.into_iter().map(|s| s.id).collect()
+}
+fn by(who: Who) -> Mover {
+    Mover::new(who, Vec::new())
+}
 
 const LIVE: [&str; 3] = ["mono-developer-1", "mono-reviewer-1", "mono-qa-1"];
 fn context() -> Context<'static> {
@@ -24,12 +39,20 @@ fn new_issue(title: &str) -> NewIssue {
         ..NewIssue::default()
     }
 }
-fn issue_in(state: State) -> Issue {
-    let mut issue = fields::create(1, new_issue("Fix login"), dev(), 10, &context()).unwrap();
+fn issue_in(state: StateId) -> Issue {
+    let mut issue = fields::create(
+        1,
+        new_issue("Fix login"),
+        &st(DEFINED),
+        dev(),
+        10,
+        &context(),
+    )
+    .unwrap();
     issue.state = state;
     issue
 }
-fn go(to: State, result: Option<Verdict>, evidence: &str, commit: &str) -> Move {
+fn go(to: StateId, result: Option<Verdict>, evidence: &str, commit: &str) -> Move {
     Move {
         to,
         note: "done".into(),
@@ -39,10 +62,10 @@ fn go(to: State, result: Option<Verdict>, evidence: &str, commit: &str) -> Move 
     }
 }
 /// A move that meets every check its target can have.
-fn complete(to: State, from: State) -> Move {
-    let result = match (from, to) {
-        (_, State::Fix) => Some(Verdict::NotPass),
-        (State::Review, State::Qa) | (State::Qa, State::Released) => Some(Verdict::Pass),
+fn complete(to: StateId, from: StateId) -> Move {
+    let result = match (from.as_str(), to.as_str()) {
+        (_, FIX) => Some(Verdict::NotPass),
+        (REVIEW, QA) | (QA, RELEASED) => Some(Verdict::Pass),
         _ => None,
     };
     go(to, result, "42 passed", "abc123")
@@ -54,21 +77,27 @@ unchanged. */
 #[test]
 fn allows_only_the_moves_in_the_table() {
     let allowed = [
-        (State::Defined, State::InProgress),
-        (State::InProgress, State::Review),
-        (State::Review, State::Qa),
-        (State::Review, State::Fix),
-        (State::Fix, State::Review),
-        (State::Qa, State::Released),
-        (State::Qa, State::Fix),
-        (State::Released, State::Fix),
+        (st(DEFINED), st(IN_PROGRESS)),
+        (st(IN_PROGRESS), st(REVIEW)),
+        (st(REVIEW), st(QA)),
+        (st(REVIEW), st(FIX)),
+        (st(FIX), st(REVIEW)),
+        (st(QA), st(RELEASED)),
+        (st(QA), st(FIX)),
+        (st(RELEASED), st(FIX)),
     ];
-    for from in State::ALL {
-        for to in State::ALL {
-            let issue = issue_in(from);
-            let ok =
-                allowed.contains(&(from, to)) || (from != State::Closed && to == State::Closed);
-            let got = apply_move(&issue, reviewer(), complete(to, from), 20);
+    for from in all_states() {
+        for to in all_states() {
+            let issue = issue_in(from.clone());
+            let ok = allowed.contains(&(from.clone(), to.clone()))
+                || (from != st(CLOSED) && to == st(CLOSED));
+            let got = apply_move(
+                &wf(),
+                &issue,
+                &by(reviewer()),
+                complete(to.clone(), from.clone()),
+                20,
+            );
             if ok {
                 let moved = got.unwrap_or_else(|e| panic!("{from} -> {to}: {e}"));
                 assert_eq!(moved.state, to);
@@ -80,7 +109,7 @@ fn allows_only_the_moves_in_the_table() {
             }
         }
     }
-    assert!(State::Closed.targets().is_empty());
+    assert!(wf().targets(&st(CLOSED)).is_empty());
 }
 
 /* REQ-043: AC-3: an unmet exit check refuses the move naming the missing
@@ -88,28 +117,26 @@ item. */
 #[test]
 fn names_the_missing_item_of_each_exit_check() {
     let refused = |issue: &Issue, who: Who, change: Move| {
-        apply_move(issue, who, change, 20).unwrap_err().to_string()
+        apply_move(&wf(), issue, &by(who), change, 20)
+            .unwrap_err()
+            .to_string()
     };
-    let mut bare = issue_in(State::Defined);
+    let mut bare = issue_in(st(DEFINED));
     bare.criteria.clear();
     assert!(
-        refused(&bare, dev(), go(State::InProgress, None, "", ""))
+        refused(&bare, dev(), go(st(IN_PROGRESS), None, "", ""))
             .ends_with("needs acceptance criteria")
     );
-    let mut ownerless = issue_in(State::Defined);
+    let mut ownerless = issue_in(st(DEFINED));
     ownerless.owner = None;
-    assert!(
-        refused(&ownerless, dev(), go(State::InProgress, None, "", "")).ends_with("needs owner")
-    );
-    let review = issue_in(State::Review);
-    assert!(
-        refused(&review, reviewer(), go(State::Qa, None, "x", "")).ends_with("needs result PASS")
-    );
+    assert!(refused(&ownerless, dev(), go(st(IN_PROGRESS), None, "", "")).ends_with("needs owner"));
+    let review = issue_in(st(REVIEW));
+    assert!(refused(&review, reviewer(), go(st(QA), None, "x", "")).ends_with("needs result PASS"));
     assert!(
         refused(
             &review,
             reviewer(),
-            go(State::Qa, Some(Verdict::NotPass), "x", "")
+            go(st(QA), Some(Verdict::NotPass), "x", "")
         )
         .ends_with("needs result PASS")
     );
@@ -117,20 +144,21 @@ fn names_the_missing_item_of_each_exit_check() {
         refused(
             &review,
             reviewer(),
-            go(State::Qa, Some(Verdict::Pass), " ", "")
+            go(st(QA), Some(Verdict::Pass), " ", "")
         )
         .ends_with("needs evidence")
     );
     assert!(
-        refused(&review, dev(), go(State::Qa, Some(Verdict::Pass), "x", ""))
+        refused(&review, dev(), go(st(QA), Some(Verdict::Pass), "x", ""))
             .ends_with("reviewer must not be the owner")
     );
     // The user is never the owner.
     assert!(
         apply_move(
+            &wf(),
             &review,
-            Who::User,
-            go(State::Qa, Some(Verdict::Pass), "x", ""),
+            &by(Who::User),
+            go(st(QA), Some(Verdict::Pass), "x", ""),
             20
         )
         .is_ok()
@@ -139,16 +167,16 @@ fn names_the_missing_item_of_each_exit_check() {
         refused(
             &review,
             reviewer(),
-            go(State::Fix, Some(Verdict::Pass), "", "")
+            go(st(FIX), Some(Verdict::Pass), "", "")
         )
         .ends_with("needs result NOT PASS")
     );
-    let qa = issue_in(State::Qa);
+    let qa = issue_in(st(QA));
     assert!(
         refused(
             &qa,
             reviewer(),
-            go(State::Released, Some(Verdict::Pass), "", "abc")
+            go(st(RELEASED), Some(Verdict::Pass), "", "abc")
         )
         .ends_with("needs evidence")
     );
@@ -156,14 +184,14 @@ fn names_the_missing_item_of_each_exit_check() {
         refused(
             &qa,
             reviewer(),
-            go(State::Released, Some(Verdict::Pass), "ok", "")
+            go(st(RELEASED), Some(Verdict::Pass), "ok", "")
         )
         .ends_with("needs commit")
     );
-    let mut silent = go(State::Closed, None, "", "");
+    let mut silent = go(st(CLOSED), None, "", "");
     silent.note = "  ".into();
     assert!(refused(&qa, reviewer(), silent.clone()).ends_with("needs reason"));
-    silent.to = State::Fix;
+    silent.to = st(FIX);
     silent.result = Some(Verdict::NotPass);
     assert!(refused(&qa, reviewer(), silent).ends_with("needs note"));
 }
@@ -173,12 +201,13 @@ one history entry with who, when, from, to, result, note, evidence and
 commit; a refused one appends none. */
 #[test]
 fn appends_one_history_entry_per_change() {
-    let created = fields::create(3, new_issue("Search"), dev(), 10, &context()).unwrap();
+    let created =
+        fields::create(3, new_issue("Search"), &st(DEFINED), dev(), 10, &context()).unwrap();
     assert_eq!(created.history.len(), 1);
     assert_eq!(created.history[0].kind, ChangeKind::Create);
     assert_eq!(
-        (created.number, created.priority, created.state),
-        (3, 3, State::Defined)
+        (created.number, created.priority, created.state.clone()),
+        (3, 3, st(DEFINED))
     );
     let edited = fields::edit(
         &created,
@@ -198,27 +227,34 @@ fn appends_one_history_entry_per_change() {
         (edited.history[1].kind, edited.history[1].at),
         (ChangeKind::Edit, 11)
     );
-    let moved = apply_move(&edited, dev(), go(State::InProgress, None, "", ""), 12).unwrap();
+    let moved = apply_move(
+        &wf(),
+        &edited,
+        &by(dev()),
+        go(st(IN_PROGRESS), None, "", ""),
+        12,
+    )
+    .unwrap();
     let entry = moved.history.last().unwrap();
     assert_eq!(moved.history.len(), 3);
     assert_eq!(
         (
             entry.kind,
-            entry.from,
-            entry.to,
+            entry.from.clone(),
+            entry.to.clone(),
             entry.at,
             entry.note.as_str()
         ),
         (
             ChangeKind::Move,
-            Some(State::Defined),
-            Some(State::InProgress),
+            Some(st(DEFINED)),
+            Some(st(IN_PROGRESS)),
             12,
             "done"
         )
     );
     assert_eq!(moved.version(), 3);
-    assert!(apply_move(&moved, dev(), go(State::Qa, None, "", ""), 13).is_err());
+    assert!(apply_move(&wf(), &moved, &by(dev()), go(st(QA), None, "", ""), 13).is_err());
     assert!(fields::edit(&moved, Edit::default(), dev(), 13, &context()).is_err());
 }
 
@@ -228,11 +264,11 @@ cleaned. */
 #[test]
 fn refuses_the_first_value_outside_each_limit() {
     let ctx = context();
-    let field_of = |new: NewIssue| match fields::create(1, new, dev(), 1, &ctx) {
+    let field_of = |new: NewIssue| match fields::create(1, new, &st(DEFINED), dev(), 1, &ctx) {
         Err(IssueError::Field { field, .. }) => field,
         other => panic!("{other:?}"),
     };
-    let ok = |new: NewIssue| fields::create(1, new, dev(), 1, &ctx).is_ok();
+    let ok = |new: NewIssue| fields::create(1, new, &st(DEFINED), dev(), 1, &ctx).is_ok();
     let with = |f: &dyn Fn(&mut NewIssue)| {
         let mut new = new_issue("t");
         f(&mut new);
@@ -296,12 +332,13 @@ fn refuses_the_first_value_outside_each_limit() {
         field_of(with(&|n| n.reviewer = Some(String::new()))),
         "reviewer"
     );
-    let mut issue = issue_in(State::Review);
+    let mut issue = issue_in(st(REVIEW));
     assert_eq!(
         apply_move(
+            &wf(),
             &issue,
-            reviewer(),
-            go(State::Qa, Some(Verdict::Pass), &"e".repeat(4001), ""),
+            &by(reviewer()),
+            go(st(QA), Some(Verdict::Pass), &"e".repeat(4001), ""),
             2
         )
         .unwrap_err(),
@@ -310,12 +347,13 @@ fn refuses_the_first_value_outside_each_limit() {
             limit: "at most 4000 characters".into()
         }
     );
-    issue.state = State::Qa;
+    issue.state = st(QA);
     assert!(matches!(
         apply_move(
+            &wf(),
             &issue,
-            reviewer(),
-            go(State::Released, Some(Verdict::Pass), "e", &"c".repeat(201)),
+            &by(reviewer()),
+            go(st(RELEASED), Some(Verdict::Pass), "e", &"c".repeat(201)),
             2
         ),
         Err(IssueError::Field {
@@ -332,7 +370,7 @@ after. */
 #[test]
 fn marks_blockers_and_checks_waits_for_and_owners() {
     let ctx = context();
-    let one = fields::create(1, new_issue("First"), dev(), 1, &ctx).unwrap();
+    let one = fields::create(1, new_issue("First"), &st(DEFINED), dev(), 1, &ctx).unwrap();
     let waits = |n| {
         fields::edit(
             &one,
@@ -348,19 +386,19 @@ fn marks_blockers_and_checks_waits_for_and_owners() {
     assert_eq!(waits(1).unwrap_err(), IssueError::WaitsForItself(1));
     assert_eq!(waits(10).unwrap_err(), IssueError::NotFound(10));
     let mut first = waits(2).unwrap();
-    let mut second = fields::create(2, new_issue("Second"), dev(), 1, &ctx).unwrap();
-    for (state, blocked) in [
-        (State::Qa, true),
-        (State::Released, false),
-        (State::Closed, false),
-    ] {
-        second.state = state;
+    let mut second = fields::create(2, new_issue("Second"), &st(DEFINED), dev(), 1, &ctx).unwrap();
+    for (state, blocked) in [(st(QA), true), (st(RELEASED), false), (st(CLOSED), false)] {
+        second.state = state.clone();
         let issues = [first.clone(), second.clone()];
-        let state_of = |n: u32| issues.iter().find(|i| i.number == n).map(|i| i.state);
-        assert_eq!(board::is_blocked(&first, &state_of), blocked, "{state}");
+        let state_of = |n: u32| board::state_of(&issues, n);
+        assert_eq!(
+            board::is_blocked(&wf(), &first, &state_of),
+            blocked,
+            "{state}"
+        );
     }
     first.blocker = "waits for the user".into();
-    assert!(board::is_blocked(&first, &|_| None));
+    assert!(board::is_blocked(&wf(), &first, &|_| None));
     let cleared = fields::edit(
         &first,
         Edit {
@@ -399,15 +437,25 @@ closed; the table escapes | and line breaks. */
 fn lists_open_issues_in_board_order_with_a_table() {
     let ctx = context();
     let mut issues: Vec<Issue> = (1..=5)
-        .map(|n| fields::create(n, new_issue(&format!("Issue {n}")), dev(), 1, &ctx).unwrap())
+        .map(|n| {
+            fields::create(
+                n,
+                new_issue(&format!("Issue {n}")),
+                &st(DEFINED),
+                dev(),
+                1,
+                &ctx,
+            )
+            .unwrap()
+        })
         .collect();
     issues[0].priority = 9;
-    issues[1].state = State::Released;
-    issues[2].state = State::Closed;
+    issues[1].state = st(RELEASED);
+    issues[2].state = st(CLOSED);
     issues[3].owner = Some("mono-qa-1".into());
     issues[4].blocker = "a | b\nc".into();
     let numbers = |filter: Filter| -> Vec<u32> {
-        board::list(&issues, &filter)
+        board::list(&wf(), &issues, &filter)
             .iter()
             .map(|(i, _)| i.number)
             .collect()
@@ -436,20 +484,20 @@ fn lists_open_issues_in_board_order_with_a_table() {
     );
     assert_eq!(
         numbers(Filter {
-            state: Some(State::Released),
+            state: Some(st(RELEASED)),
             ..Filter::default()
         }),
         Vec::<u32>::new()
     );
     assert_eq!(
         numbers(Filter {
-            state: Some(State::Released),
+            state: Some(st(RELEASED)),
             include_closed: true,
             ..Filter::default()
         }),
         [2]
     );
-    let rows: Vec<_> = board::list(&issues, &Filter::default())
+    let rows: Vec<_> = board::list(&wf(), &issues, &Filter::default())
         .into_iter()
         .map(|(i, blocked)| super::view::IssueRow::new(i, blocked, None))
         .collect();
@@ -518,20 +566,20 @@ proptest! {
     the seven, a refused move changes nothing, and closed never changes. */
     #[test]
     fn random_moves_keep_the_state_valid(steps in proptest::collection::vec((0..7usize, any::<bool>()), 0..40)) {
-        let mut issue = issue_in(State::Defined);
+        let mut issue = issue_in(st(DEFINED));
         for (target, meet) in steps {
-            let to = State::ALL[target];
-            let change = if meet { complete(to, issue.state) } else { go(to, None, "", "") };
+            let to = all_states()[target].clone();
+            let change = if meet { complete(to, issue.state.clone()) } else { go(to, None, "", "") };
             let before = issue.clone();
-            match apply_move(&issue, reviewer(), change, 5) {
+            match apply_move(&wf(), &issue, &by(reviewer()), change, 5) {
                 Ok(next) => {
-                    prop_assert_ne!(before.state, State::Closed);
+                    prop_assert_ne!(before.state, st(CLOSED));
                     prop_assert_eq!(next.history.len(), before.history.len() + 1);
                     issue = next;
                 }
                 Err(_) => prop_assert_eq!(&issue, &before),
             }
-            prop_assert!(State::ALL.contains(&issue.state));
+            prop_assert!(all_states().contains(&issue.state));
         }
     }
 

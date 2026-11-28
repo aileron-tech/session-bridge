@@ -1,5 +1,14 @@
 use super::*;
 use crate::issues::Verdict;
+use crate::workflow::states::*;
+
+// REQ-048 refactor: state ids in place of the fixed State enum.
+fn st(id: &str) -> StateId {
+    StateId::parse(id).unwrap()
+}
+fn by(who: Who) -> Mover {
+    Mover::new(who, Vec::new())
+}
 
 const LIVE: [&str; 2] = ["mono-developer-1", "mono-reviewer-1"];
 fn live(name: &str) -> bool {
@@ -33,7 +42,7 @@ fn counts(store: &IssueStore) -> (i64, i64, i64) {
         )
         .unwrap()
 }
-fn note(to: State, text: &str) -> Move {
+fn note(to: StateId, text: &str) -> Move {
     Move {
         to,
         note: text.into(),
@@ -73,7 +82,7 @@ fn numbers_per_project_and_survives_reopening() {
         1
     );
     store_a
-        .move_issue(2, note(State::Closed, "dropped"), dev(), 4, None)
+        .move_issue(2, note(st(CLOSED), "dropped"), by(dev()), 4, None)
         .unwrap();
     assert_eq!(
         store_a
@@ -110,7 +119,7 @@ fn history_is_append_only() {
     let before = counts(&store);
     assert!(
         store
-            .move_issue(1, note(State::Qa, "skip"), dev(), 2, None)
+            .move_issue(1, note(st(QA), "skip"), by(dev()), 2, None)
             .is_err()
     );
     assert!(
@@ -129,7 +138,7 @@ fn history_is_append_only() {
     );
     assert_eq!(counts(&store), before);
     store
-        .move_issue(1, note(State::InProgress, "start"), dev(), 3, None)
+        .move_issue(1, note(st(IN_PROGRESS), "start"), by(dev()), 3, None)
         .unwrap();
     assert_eq!(counts(&store), (before.0, before.1 + 1, before.2));
 }
@@ -150,7 +159,7 @@ fn a_fault_before_commit_leaves_nothing() {
     );
     assert!(
         store
-            .move_issue(1, note(State::InProgress, "lost wombat"), dev(), 2, None)
+            .move_issue(1, note(st(IN_PROGRESS), "lost wombat"), by(dev()), 2, None)
             .is_err()
     );
     store.fail_before_commit = false;
@@ -161,7 +170,7 @@ fn a_fault_before_commit_leaves_nothing() {
             .unwrap()
             .is_empty()
     );
-    assert_eq!(store.get(1).unwrap().state, State::Defined);
+    assert_eq!(store.get(1).unwrap().state, st(DEFINED));
 }
 
 /* REQ-043: AC-9: while another connection holds the write lock for over
@@ -183,7 +192,7 @@ fn a_held_lock_refuses_the_change() {
     locked.1.recv().unwrap();
     let started = std::time::Instant::now();
     let refused = store
-        .move_issue(1, note(State::InProgress, "start"), dev(), 2, None)
+        .move_issue(1, note(st(IN_PROGRESS), "start"), by(dev()), 2, None)
         .unwrap_err();
     assert!(started.elapsed() >= std::time::Duration::from_millis(project_store::BUSY_MS - 100));
     assert_eq!(
@@ -193,7 +202,7 @@ fn a_held_lock_refuses_the_change() {
     release.0.send(()).unwrap();
     holder.join().unwrap();
     let issue = store.get(1).unwrap();
-    assert_eq!((issue.state, issue.history.len()), (State::Defined, 1));
+    assert_eq!((issue.state, issue.history.len()), (st(DEFINED), 1));
 }
 
 /* REQ-043: AC-24: a page move with a stale version is refused and changes
@@ -204,7 +213,7 @@ fn a_stale_version_is_a_conflict() {
     let mut store = IssueStore::open(dir.path()).unwrap();
     store.create(new_issue("One"), dev(), 1, &live).unwrap();
     assert_eq!(
-        store.move_issue(1, note(State::InProgress, "go"), Who::User, 2, Some(0)),
+        store.move_issue(1, note(st(IN_PROGRESS), "go"), by(Who::User), 2, Some(0)),
         Err(Refusal::Conflict {
             number: 1,
             current: 1
@@ -212,7 +221,7 @@ fn a_stale_version_is_a_conflict() {
     );
     assert_eq!(store.get(1).unwrap().version(), 1);
     let moved = store
-        .move_issue(1, note(State::InProgress, "go"), Who::User, 2, Some(1))
+        .move_issue(1, note(st(IN_PROGRESS), "go"), by(Who::User), 2, Some(1))
         .unwrap();
     assert_eq!(moved.history.last().unwrap().who, Who::User);
 }
@@ -279,7 +288,13 @@ fn searches_by_rank_and_finds_changes_at_once() {
         .unwrap();
     assert!(numbers(&store, "platypus", &all).is_empty());
     store
-        .move_issue(2, note(State::InProgress, "pangolin found"), dev(), 6, None)
+        .move_issue(
+            2,
+            note(st(IN_PROGRESS), "pangolin found"),
+            by(dev()),
+            6,
+            None,
+        )
         .unwrap();
     assert_eq!(numbers(&store, "pangolin", &all), [2]);
 
@@ -301,14 +316,14 @@ fn searches_by_rank_and_finds_changes_at_once() {
             &store,
             "login",
             &Filter {
-                state: Some(State::InProgress),
+                state: Some(st(IN_PROGRESS)),
                 ..all.clone()
             }
         ),
         [2]
     );
     store
-        .move_issue(1, note(State::Closed, "done"), dev(), 7, None)
+        .move_issue(1, note(st(CLOSED), "done"), by(dev()), 7, None)
         .unwrap();
     assert_eq!(numbers(&store, "login", &all), [2]);
     assert_eq!(
@@ -346,10 +361,10 @@ fn moves_through_the_store_follow_the_checks() {
     let mut store = IssueStore::open(dir.path()).unwrap();
     store.create(new_issue("One"), dev(), 1, &live).unwrap();
     store
-        .move_issue(1, note(State::InProgress, "start"), dev(), 2, None)
+        .move_issue(1, note(st(IN_PROGRESS), "start"), by(dev()), 2, None)
         .unwrap();
     store
-        .move_issue(1, note(State::Review, "diff ready"), dev(), 3, None)
+        .move_issue(1, note(st(REVIEW), "diff ready"), by(dev()), 3, None)
         .unwrap();
     let reviewer = Who::Session("mono-reviewer-1".into());
     let pass = |to, evidence: &str, commit: &str| Move {
@@ -360,13 +375,19 @@ fn moves_through_the_store_follow_the_checks() {
         commit: commit.into(),
     };
     store
-        .move_issue(1, pass(State::Qa, "read it", ""), reviewer.clone(), 4, None)
+        .move_issue(
+            1,
+            pass(st(QA), "read it", ""),
+            by(reviewer.clone()),
+            4,
+            None,
+        )
         .unwrap();
     let refused = store
         .move_issue(
             1,
-            pass(State::Released, "12 passed", ""),
-            reviewer.clone(),
+            pass(st(RELEASED), "12 passed", ""),
+            by(reviewer.clone()),
             5,
             None,
         )
@@ -375,8 +396,8 @@ fn moves_through_the_store_follow_the_checks() {
     let released = store
         .move_issue(
             1,
-            pass(State::Released, "12 passed", "abc123"),
-            reviewer,
+            pass(st(RELEASED), "12 passed", "abc123"),
+            by(reviewer),
             6,
             None,
         )

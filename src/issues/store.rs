@@ -6,8 +6,9 @@
 //! pure domain's.
 use super::board::{self, Filter};
 use super::fields::{self, Context, Edit, NewIssue};
-use super::{Change, ChangeKind, Issue, IssueError, Move, State, Verdict, Who};
+use super::{Change, ChangeKind, Issue, IssueError, Move, Mover, StateId, Verdict, Who};
 use crate::project_store::{self, StoreError};
+use crate::workflow::{Workflow, default_workflow};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 use thiserror::Error;
@@ -112,6 +113,12 @@ pub struct IssueStore {
 fn sql(e: rusqlite::Error) -> Refusal {
     Refusal::Store(project_store::sql_error(FILE, &e))
 }
+fn unreadable(reason: &str) -> Refusal {
+    Refusal::Store(StoreError::Unreadable {
+        file: FILE.into(),
+        reason: reason.into(),
+    })
+}
 fn who_parts(who: &Who) -> (&'static str, &str) {
     match who {
         Who::User => ("user", "user"),
@@ -157,7 +164,7 @@ impl IssueStore {
                         number: r.get(0)?,
                         title: r.get(1)?,
                         criteria: serde_json::from_str(&criteria).map_err(|_| bad_row("criteria"))?,
-                        state: State::parse(&state).ok_or_else(|| bad_row("state"))?,
+                        state: StateId::parse(&state).ok_or_else(|| bad_row("state"))?,
                         owner: r.get(4)?,
                         reviewer: r.get(5)?,
                         qa_owner: r.get(6)?,
@@ -189,9 +196,9 @@ impl IssueStore {
             .query_map([number], |r| {
                 let who_kind: String = r.get(1)?;
                 let kind: String = r.get(3)?;
-                let state = |i: usize| -> Result<Option<State>, rusqlite::Error> {
+                let state = |i: usize| -> Result<Option<StateId>, rusqlite::Error> {
                     let text: Option<String> = r.get(i)?;
-                    text.map(|t| State::parse(&t).ok_or_else(|| bad_row("state")))
+                    text.map(|t| StateId::parse(&t).ok_or_else(|| bad_row("state")))
                         .transpose()
                 };
                 let result: Option<String> = r.get(6)?;
@@ -275,8 +282,8 @@ impl IssueStore {
                 who_kind,
                 who,
                 entry.kind.as_str(),
-                entry.from.map(State::as_str),
-                entry.to.map(State::as_str),
+                entry.from.as_ref().map(StateId::as_str),
+                entry.to.as_ref().map(StateId::as_str),
                 entry.result.map(Verdict::as_str),
                 entry.note,
                 entry.evidence,
@@ -318,6 +325,11 @@ impl IssueStore {
         Ok(next)
     }
 
+    /// The project's workflow (REQ-048).
+    pub fn workflow(&self) -> Result<Workflow, Refusal> {
+        Ok(default_workflow())
+    }
+
     fn exists(db: &Connection, number: u32) -> bool {
         db.query_row("SELECT 1 FROM issues WHERE number = ?1", [number], |_| {
             Ok(())
@@ -334,7 +346,11 @@ impl IssueStore {
         at: u64,
         live: &dyn Fn(&str) -> bool,
     ) -> Result<Issue, Refusal> {
+        let workflow = self.workflow()?;
         self.change(None, |db, _| {
+            let start = workflow
+                .start()
+                .ok_or_else(|| unreadable("the workflow has no start state"))?;
             let number: u32 = db
                 .query_row("SELECT coalesce(max(number), 0) + 1 FROM issues", [], |r| {
                     r.get(0)
@@ -345,7 +361,7 @@ impl IssueStore {
                 exists: &exists,
                 live,
             };
-            Ok(fields::create(number, new, who, at, &context)?)
+            Ok(fields::create(number, new, start, who, at, &context)?)
         })
     }
 
@@ -368,15 +384,17 @@ impl IssueStore {
         })
     }
 
-    /// Moves an issue; `version` (a page move) must be the current one.
+    /// Moves an issue along the workflow; `version` (a page move) must be
+    /// the current one.
     pub fn move_issue(
         &mut self,
         number: u32,
         change: Move,
-        who: Who,
+        mover: Mover,
         at: u64,
         version: Option<usize>,
     ) -> Result<Issue, Refusal> {
+        let workflow = self.workflow()?;
         self.change(Some(number), |_, before| {
             let before = before.ok_or(IssueError::NotFound(number))?;
             if let Some(version) = version
@@ -387,7 +405,7 @@ impl IssueStore {
                     current: before.version(),
                 });
             }
-            Ok(super::apply_move(before, who, change, at)?)
+            Ok(super::apply_move(&workflow, before, &mover, change, at)?)
         })
     }
 
@@ -431,15 +449,16 @@ impl IssueStore {
                 .collect::<Result<_, _>>()
                 .map_err(sql)?
         };
+        let workflow = self.workflow()?;
         let issues = self.all()?;
-        let state_of = |n: u32| issues.iter().find(|i| i.number == n).map(|i| i.state);
+        let state_of = |n: u32| board::state_of(&issues, n);
         let mut found = Vec::new();
         for (number, snippet) in ranked {
             let Some(issue) = issues.iter().find(|i| i.number == number) else {
                 continue;
             };
-            let blocked = board::is_blocked(issue, &state_of);
-            if filter.admits(issue, blocked) {
+            let blocked = board::is_blocked(&workflow, issue, &state_of);
+            if filter.admits(&workflow, issue, blocked) {
                 found.push(Found {
                     issue: issue.clone(),
                     snippet,
