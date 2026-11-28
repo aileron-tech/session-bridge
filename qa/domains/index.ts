@@ -1,5 +1,6 @@
 import { asking } from "./asking";
 import { chats } from "./chats";
+import { issues } from "./issues";
 import { cron } from "./cron";
 import { peers } from "./peers";
 import { phones } from "./phones";
@@ -10,4 +11,4 @@ import { sessions } from "./sessions";
 import { usage } from "./usage";
 import { waiting } from "./waiting";
 
-export const domains = [chats, sessions, waiting, asking, cron, roles, projects, run, peers, usage, phones];
+export const domains = [chats, sessions, waiting, asking, cron, roles, projects, issues, run, peers, usage, phones];

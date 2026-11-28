@@ -26,7 +26,9 @@ async function call(body) {
   if (response.status === 409) {
     // A role file changed on disk (REQ-037) says so; a repeated send does not.
     const reply = await response.json().catch(() => null);
-    throw new Error(reply?.message ?? "Still sending the same message; wait a moment");
+    const conflict = new Error(reply?.message ?? "Still sending the same message; wait a moment");
+    conflict.status = 409; // a stale edit (REQ-044) reloads and keeps the form
+    throw conflict;
   }
   if (!response.ok) {
     throw new Error(`Request refused (${response.status})`);
@@ -1398,6 +1400,7 @@ function showTab(name) {
     refreshPhones();
   }
   if (name === "projects") refreshProjects();
+  if (name === "issues") refreshIssues(true);
   if (name === "run") refreshRun();
 }
 
@@ -2216,7 +2219,7 @@ function openNavItem(tab, key, open) {
 }
 
 function renderNavFor(tab) {
-  ({ cron: renderCronNav, peers: renderPeersNav, projects: renderProjectsNav, run: renderRunNav, roles: renderRolesNav })[tab]?.();
+  ({ cron: renderCronNav, peers: renderPeersNav, projects: renderProjectsNav, run: renderRunNav, roles: renderRolesNav, issues: renderIssuesNav })[tab]?.();
 }
 
 function renderCronNav() {
@@ -2354,6 +2357,443 @@ function renderRolesNav() {
     ] },
   ]);
 }
+
+// Issues tab (REQ-043): one project's board, a lane per SDLC state, cards
+// that open a dialog with the criteria and history, and the user's own moves.
+// Everything an issue says is shown as text, never as markup (AC-25).
+const LANES = [["defined", "Defined"], ["in-progress", "In progress"], ["review", "Review"], ["fix", "Fix"], ["qa", "QA"], ["released", "Released"], ["closed", "Closed"]];
+const LANE_NAMES = Object.fromEntries(LANES);
+const BOARD_KEY = "session-bridge-board-project";
+let board = null;
+let boardBusy = false;
+let shownBoard = "";
+let closedOpen = false;
+// The card whose dialog is open: { folder, number, view }.
+let openCard = null;
+let moveTarget = null;
+
+// The project Issues and Requirements show (AC-19, REQ-044): the one last
+// chosen on either, else the first of the Projects tab's order. Kept in this
+// browser only, as a convenience.
+let chosenBoard = (() => {
+  try {
+    return localStorage.getItem(BOARD_KEY);
+  } catch {
+    return null; // storage blocked: the page still works, it only forgets
+  }
+})();
+function boardFolder() {
+  return chosenBoard ?? projectViews[0]?.dir ?? null;
+}
+function chooseBoardFolder(folder) {
+  chosenBoard = folder;
+  try {
+    localStorage.setItem(BOARD_KEY, folder);
+  } catch {
+    // Storage blocked: the choice lasts for this page only.
+  }
+}
+
+// "#name", with the shortest folder tail that tells twins apart, and a
+// marker for a folder that is gone.
+function boardLabel(project, projects) {
+  const twins = projects.filter((p) => p.name === project.name && p.folder !== project.folder);
+  let label = `#${project.name}`;
+  if (twins.length) {
+    const parts = project.folder.split("/").filter(Boolean);
+    let tail = project.folder;
+    for (let n = 1; n <= parts.length; n++) {
+      const end = parts.slice(-n).join("/");
+      if (twins.every((t) => t.folder !== `/${end}` && !t.folder.endsWith(`/${end}`))) {
+        tail = end;
+        break;
+      }
+    }
+    label += ` (${tail})`;
+  }
+  return project.missing ? `${label} (folder missing)` : label;
+}
+
+// The shared project select: `projects` are {folder, name, missing}; a
+// choice is remembered for both tabs, then `onChange(folder)`.
+function renderProjectPicker(select, projects, onChange) {
+  const current = boardFolder();
+  const key = JSON.stringify([projects, current]);
+  if (select.dataset.key !== key) {
+    select.dataset.key = key;
+    select.replaceChildren(...projects.map((p) => {
+      const option = new Option(boardLabel(p, projects), p.folder);
+      option.selected = p.folder === current;
+      return option;
+    }));
+  }
+  select.onchange = () => {
+    chooseBoardFolder(select.value);
+    onChange(select.value);
+  };
+}
+
+async function refreshIssues(force = false) {
+  if (boardBusy || $("tab-issues").hidden) return;
+  boardBusy = true;
+  try {
+    if (!boardFolder()) projectViews = (await call({ method: "projects" })).projects;
+    const folder = boardFolder();
+    if (!folder) {
+      board = null;
+      renderBoard();
+      return;
+    }
+    board = await call({ method: "issues", project: folder, include_closed: closedOpen });
+    renderBoard(force);
+    // An open card follows the board (AC-22): read again when it changed.
+    const card = openCard && board.cards.find((c) => c.number === openCard.number);
+    if (openCard && openCard.folder === board.project && card && card.version !== openCard.view.version) {
+      await loadIssue(openCard.folder, openCard.number);
+    }
+  } catch (error) {
+    showError(error);
+  } finally {
+    boardBusy = false;
+  }
+}
+
+function blockerText(card) {
+  const parts = [];
+  if (card.blocker) parts.push(`Blocked: ${card.blocker}`);
+  if (card.waits_for) parts.push(`Waits for #${card.waits_for}`);
+  return parts.join("; ") || "Blocked";
+}
+
+// A requirement id: a link to it on the Requirements tab when that tab is
+// there (REQ-044), else text.
+function reqChip(folder, id) {
+  if (typeof openRequirement !== "function") return badge(id, "req-id");
+  const button = element("button", "badge badge--req-id badge--link", id);
+  button.type = "button";
+  button.dataset.qa = `issue-req:${id}`;
+  button.title = `Open ${id} on the Requirements tab`;
+  button.addEventListener("click", () => {
+    $("issue-detail").close();
+    openRequirement(folder, id);
+  });
+  return button;
+}
+
+function issueCard(card) {
+  const item = element("li");
+  const article = element("article", `issue${card.blocked ? " issue--blocked" : ""}`);
+  article.dataset.qa = `issue:${card.number}`;
+  article.id = `issue-${card.number}`;
+  const head = element("h4", "issue__head");
+  const open = element("button", "issue__open", card.title);
+  open.type = "button";
+  open.id = `issue-open-${card.number}`;
+  open.addEventListener("click", () => openIssueDialog(board.project, card.number));
+  head.append(element("span", "issue__id", `#${card.number}`), " ", open);
+  article.setAttribute("aria-labelledby", open.id);
+  const meta = element("ul", "issue__meta");
+  meta.setAttribute("aria-label", "Details");
+  const add = (node) => {
+    const li = element("li");
+    li.append(node);
+    meta.append(li);
+  };
+  if (card.blocked) add(badge(blockerText(card), "blocked"));
+  add(element("span", "issue__owner", card.owner ?? "no owner"));
+  for (const id of card.requirements) add(reqChip(board.project, id));
+  article.append(head, meta);
+  item.append(article);
+  return item;
+}
+
+function laneSection(state, name, cards) {
+  const lane = element("section", "lane");
+  lane.dataset.qa = `lane:${state}`;
+  lane.id = `lane-${state}`;
+  const title = element("h3", "lane__title");
+  title.id = `lane-title-${state}`;
+  title.tabIndex = -1;
+  title.append(name, " ", element("span", "lane__count", String(cards.length)));
+  lane.setAttribute("aria-labelledby", title.id);
+  lane.append(title);
+  if (cards.length) {
+    const list = element("ol", "lane__cards");
+    list.append(...cards.map(issueCard));
+    lane.append(list);
+  } else {
+    lane.append(element("p", "lane__empty", "No issues"));
+  }
+  return lane;
+}
+
+function renderBoard(force = false) {
+  const key = JSON.stringify([board, closedOpen]);
+  if (!force && key === shownBoard) return;
+  shownBoard = key;
+  const projects = board?.projects ?? [];
+  renderProjectPicker($("issues-project"), projects, () => {
+    closedOpen = false;
+    refreshIssues(true);
+  });
+  const project = projects.find((p) => p.folder === board?.project);
+  const name = project ? boardLabel(project, projects) : "";
+  const open = board ? board.cards.filter((c) => c.state !== "closed") : [];
+  $("issues-title").textContent = board ? `Issues in ${name}` : "Issues";
+  $("issues-missing").hidden = !project?.missing;
+  const none = !board || (board.cards.length === 0 && board.closed_count === 0);
+  $("issues-empty").hidden = !none;
+  $("issues-empty").textContent = board
+    ? `No issues in ${name} yet. Sessions create them with their create_issue tool.`
+    : "No project on this laptop yet: a project appears once a session runs in it.";
+  $("issues-board").hidden = none;
+  // Lanes in SDLC order, cards by priority, then number (AC-19, AC-20).
+  const order = (a, b) => a.priority - b.priority || a.number - b.number;
+  const lanes = LANES.filter(([state]) => state !== "closed").map(([state, label]) => laneSection(state, label, open.filter((c) => c.state === state).sort(order)));
+  const closed = element("details", "lane lane--closed");
+  closed.dataset.qa = "lane:closed";
+  closed.id = "lane-closed";
+  closed.open = closedOpen;
+  const summary = element("summary", "lane__title");
+  summary.append("Closed ", element("span", "lane__count", String(board?.closed_count ?? 0)));
+  closed.append(summary);
+  if (closedOpen) {
+    const cards = (board?.cards ?? []).filter((c) => c.state === "closed").sort(order);
+    if (cards.length) {
+      const list = element("ol", "lane__cards");
+      list.append(...cards.map(issueCard));
+      closed.append(list);
+    } else {
+      closed.append(element("p", "lane__empty", "No issues"));
+    }
+  }
+  closed.addEventListener("toggle", () => {
+    if (closed.open === closedOpen) return;
+    closedOpen = closed.open;
+    refreshIssues(true);
+  });
+  $("issues-board").replaceChildren(...lanes, closed);
+  // The folder this board shows (a stable hook for the qa/ tests).
+  $("issues-board").dataset.project = board?.project ?? "";
+  renderIssuesNav();
+}
+
+function renderIssuesNav() {
+  if (!board) {
+    renderNav("issues", []);
+    return;
+  }
+  const count = (state) => (state === "closed" ? board.closed_count : board.cards.filter((c) => c.state === state).length);
+  renderNav("issues", [
+    { heading: "Lanes", items: LANES.map(([state, label]) => ({
+      key: `lane:${state}`,
+      label,
+      sub: String(count(state)),
+      open: () => {
+        const target = state === "closed" ? $("lane-closed").querySelector("summary") : $(`lane-title-${state}`);
+        target?.scrollIntoView({ block: "nearest", inline: "start" });
+        target?.focus();
+      },
+    })) },
+  ]);
+}
+
+async function loadIssue(folder, number) {
+  const view = (await call({ method: "issue", project: folder, number })).issue;
+  openCard = { folder, number, view };
+  renderIssueDialog();
+}
+
+async function openIssueDialog(folder, number) {
+  try {
+    moveTarget = null;
+    await loadIssue(folder, number);
+    const dialog = $("issue-detail");
+    if (!dialog.open) dialog.showModal();
+  } catch (error) {
+    showError(error);
+  }
+}
+
+// For the Requirements tab's issue links (REQ-044).
+function openIssue(folder, number) {
+  if (folder !== boardFolder()) chooseBoardFolder(folder);
+  showTab("issues");
+  openIssueDialog(folder, number);
+}
+
+function whoText(who) {
+  return who?.kind === "user" ? "you" : who?.name ?? "a session";
+}
+
+function historyItem(change) {
+  const item = element("li");
+  const when = new Date(change.at * 1000);
+  const time = element("time", "issue-history__time", when.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }));
+  time.dateTime = when.toISOString();
+  const what = change.kind === "move"
+    ? `moved it from ${LANE_NAMES[change.from] ?? change.from} to ${LANE_NAMES[change.to] ?? change.to}`
+    : change.kind === "create" ? "created it" : "edited it";
+  item.append(time, " ", element("strong", null, whoText(change.who)), ` ${what}`);
+  if (change.result) item.append(`, result ${change.result === "pass" ? "PASS" : "NOT PASS"}`);
+  for (const [label, text] of [["Note", change.note], ["Evidence", change.evidence], ["Commit", change.commit]]) {
+    if (text) item.append(element("span", "issue-history__detail", `${label}: ${text}`));
+  }
+  return item;
+}
+
+// The open card's project folder is gone: its board is read-only (AC-9c).
+function cardReadOnly() {
+  return board?.projects.find((p) => p.folder === openCard?.folder)?.missing === true;
+}
+
+function renderIssueDialog() {
+  const view = openCard.view;
+  const missing = cardReadOnly();
+  $("issue-detail-state").textContent = `#${view.number} - ${LANE_NAMES[view.state] ?? view.state}${missing ? " - read-only" : ""}`;
+  $("issue-detail-title").textContent = view.title;
+  const body = [];
+  if (view.blocked) {
+    const blocked = element("p", "issue-dialog__blocked");
+    blocked.append(badge(blockerText(view), "blocked"));
+    body.push(blocked);
+  }
+  const facts = element("dl", "issue-facts");
+  const fact = (term, value) => {
+    facts.append(element("dt", null, term));
+    const dd = element("dd");
+    dd.append(value);
+    facts.append(dd);
+  };
+  fact("Owner", view.owner ?? "none");
+  fact("Reviewer", view.reviewer ?? "none");
+  fact("QA owner", view.qa_owner ?? "none");
+  fact("Next step", view.next_step || "none");
+  const reqs = element("span", "issue-facts__reqs");
+  if (view.requirements.length) reqs.append(...view.requirements.map((id) => reqChip(openCard.folder, id)));
+  else reqs.append("none");
+  fact("Requirements", reqs);
+  fact("Priority", String(view.priority));
+  body.push(facts);
+  const criteria = element("section", "issue-dialog__section");
+  criteria.append(element("h3", null, "Acceptance criteria"));
+  if (view.criteria.length) {
+    const list = element("ol", "issue-criteria");
+    list.append(...view.criteria.map((c) => element("li", null, c)));
+    criteria.append(list);
+  } else {
+    criteria.append(element("p", "lane__empty", "None yet: work cannot start without them."));
+  }
+  body.push(criteria);
+  const history = element("section", "issue-dialog__section");
+  history.append(element("h3", null, "History"));
+  const list = element("ol", "issue-history");
+  list.append(...view.history.map(historyItem));
+  history.append(list);
+  body.push(history);
+  $("issue-detail-body").replaceChildren(...body);
+  renderMoveForm();
+}
+
+// The Move menu (AC-23): only the allowed targets; a target's fields as its
+// check needs them, the result fixed by the target.
+const MOVE_RESULT = { qa: "pass", released: "pass", fix: "not_pass" };
+function renderMoveForm() {
+  const view = openCard.view;
+  const targets = cardReadOnly() ? [] : view.allowed_targets;
+  $("issue-move").hidden = targets.length === 0;
+  $("issue-move-targets").replaceChildren(...targets.map((target) => {
+    const button = element("button", `button button--small${target === moveTarget ? "" : " button--quiet"}`, target === "closed" ? "Close..." : `Move to ${LANE_NAMES[target] ?? target}`);
+    button.type = "button";
+    button.dataset.qa = `issue-move:${target}`;
+    button.setAttribute("aria-pressed", String(target === moveTarget));
+    button.addEventListener("click", () => chooseMove(target));
+    return button;
+  }));
+  if (moveTarget && !targets.includes(moveTarget)) {
+    $("issue-move-problem").textContent = `#${view.number} is now ${LANE_NAMES[view.state] ?? view.state}: it cannot move to ${LANE_NAMES[moveTarget] ?? moveTarget} from there.`;
+    moveTarget = null;
+  }
+  $("issue-move-fields").hidden = !moveTarget;
+}
+
+function chooseMove(target) {
+  moveTarget = target;
+  const result = MOVE_RESULT[target];
+  $("issue-move-result").textContent = result ? `Result: ${result === "pass" ? "PASS" : "NOT PASS"}` : "";
+  $("issue-move-result").hidden = !result;
+  $("issue-move-note-name").textContent = target === "closed" ? "Reason" : target === "fix" ? "Findings" : "Note";
+  $("issue-move-evidence-label").hidden = !(target === "qa" || target === "released");
+  $("issue-move-commit-label").hidden = target !== "released";
+  $("issue-move-submit").textContent = target === "closed" ? "Close issue" : `Move to ${LANE_NAMES[target]}`;
+  $("issue-move-problem").textContent = "";
+  renderMoveForm();
+  $("issue-move-note").focus();
+}
+
+function resetMoveForm() {
+  moveTarget = null;
+  for (const id of ["issue-move-note", "issue-move-evidence", "issue-move-commit"]) $(id).value = "";
+  $("issue-move-problem").textContent = "";
+}
+
+async function submitMove(event) {
+  event.preventDefault();
+  if (!openCard || !moveTarget) return;
+  const target = moveTarget;
+  const body = {
+    method: "user_move_issue",
+    project: openCard.folder,
+    number: openCard.number,
+    version: openCard.view.version,
+    to: target,
+    note: $("issue-move-note").value.trim(),
+    evidence: $("issue-move-evidence-label").hidden ? "" : $("issue-move-evidence").value.trim(),
+    commit: $("issue-move-commit-label").hidden ? "" : $("issue-move-commit").value.trim(),
+  };
+  if (MOVE_RESULT[target]) body.result = MOVE_RESULT[target];
+  try {
+    const moved = (await call(body)).issue;
+    openCard.view = moved;
+    resetMoveForm();
+    renderIssueDialog();
+    $("issues-note").textContent = `#${moved.number} moved to ${LANE_NAMES[moved.state] ?? moved.state}.`;
+    refreshIssues(true);
+  } catch (error) {
+    if (error.status === 409) {
+      // Changed meanwhile (AC-24): keep what was typed, show the current state.
+      $("issue-move-problem").textContent = "Changed since you opened it. It now shows its current state; check it and move again.";
+      try {
+        const keep = moveTarget;
+        await loadIssue(openCard.folder, openCard.number);
+        moveTarget = keep;
+        renderMoveForm();
+      } catch (reload) {
+        $("issue-move-problem").textContent = reload.message;
+      }
+    } else {
+      // A refused check: its text as the bridge gave it.
+      $("issue-move-problem").textContent = error.message;
+    }
+  }
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  $("issue-detail-close").addEventListener("click", () => $("issue-detail").close());
+  $("issue-detail").addEventListener("close", () => {
+    const number = openCard?.number;
+    openCard = null;
+    resetMoveForm();
+    // Back to the card, which a refresh may have drawn anew.
+    if (number !== undefined) $(`issue-open-${number}`)?.focus();
+  });
+  $("issue-move").addEventListener("submit", submitMove);
+  $("issue-move-cancel").addEventListener("click", () => {
+    resetMoveForm();
+    renderMoveForm();
+  });
+  setInterval(() => refreshIssues(), 2000);
+});
 
 // Phone access (Peers tab): the HTTPS listener for the phone app, its
 // trust profile, pairing with a one-time offer, and the paired phones.

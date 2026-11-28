@@ -23,6 +23,7 @@
         <button class="tabs__tab" type="button" role="tab" id="tabbtn-cron" data-tab="cron" aria-controls="tab-cron" aria-selected="false" tabindex="-1">Cron</button>
         <button class="tabs__tab" type="button" role="tab" id="tabbtn-peers" data-tab="peers" aria-controls="tab-peers" aria-selected="false" tabindex="-1">Peers</button>
         <button class="tabs__tab" type="button" role="tab" id="tabbtn-projects" data-tab="projects" aria-controls="tab-projects" aria-selected="false" tabindex="-1">Projects</button>
+        <button class="tabs__tab" type="button" role="tab" id="tabbtn-issues" data-tab="issues" aria-controls="tab-issues" aria-selected="false" tabindex="-1">Issues</button>
         <button class="tabs__tab" type="button" role="tab" id="tabbtn-run" data-tab="run" aria-controls="tab-run" aria-selected="false" tabindex="-1">Run</button>
         <button class="tabs__tab" type="button" role="tab" id="tabbtn-roles" data-tab="roles" aria-controls="tab-roles" aria-selected="false" tabindex="-1">Roles</button>
       </div>
@@ -285,6 +286,57 @@
     </section>
     </div>
     </div>
+    </div>
+
+    <div class="tab" id="tab-issues" role="tabpanel" aria-labelledby="tabbtn-issues" hidden>
+    <div class="split">
+    <div class="split__nav split__nav--search">
+      <div class="search">
+        <label class="visually-hidden" for="issues-project">Project</label>
+        <select class="board-picker" id="issues-project" data-qa="issues-project"></select>
+      </div>
+      <nav id="issues-nav" aria-label="Lanes"></nav>
+    </div>
+    <div class="split__main">
+    <section class="panel">
+      <div class="panel__head">
+        <h2 class="panel__title" id="issues-title">Issues</h2>
+        <span class="panel__note" id="issues-note" role="status"></span>
+      </div>
+      <p class="panel__empty" id="issues-empty" hidden></p>
+      <p class="issues__readonly" id="issues-missing" hidden>This project's folder no longer exists, so its issues are read-only.</p>
+      <div class="board" id="issues-board" role="region" aria-label="Issues by state" tabindex="0" hidden></div>
+      <p class="schedule-form__hint">Sessions create and move issues with their issue tools. Here you see a project's board and can move a card yourself, recorded as you. A move is checked as for a session; it commits, pushes and publishes nothing.</p>
+    </section>
+    </div>
+    </div>
+    <dialog class="issue-dialog" id="issue-detail" data-qa="issue-detail" aria-labelledby="issue-detail-title">
+      <header class="issue-dialog__head">
+        <div>
+          <p class="issue-dialog__state" id="issue-detail-state"></p>
+          <h2 class="issue-dialog__title" id="issue-detail-title"></h2>
+        </div>
+        <button class="button button--quiet button--small" type="button" id="issue-detail-close" data-qa="issue-detail-close">Close</button>
+      </header>
+      <div class="issue-dialog__body" id="issue-detail-body"></div>
+      <form class="issue-move" id="issue-move" data-qa="issue-move" hidden>
+        <fieldset class="issue-move__set">
+          <legend id="issue-move-legend">Move</legend>
+          <div class="issue-move__targets" id="issue-move-targets" role="group" aria-labelledby="issue-move-legend"></div>
+          <div class="issue-move__fields" id="issue-move-fields" hidden>
+            <p class="issue-move__result" id="issue-move-result"></p>
+            <label class="schedule-form__field" id="issue-move-note-label"><span id="issue-move-note-name">Note</span> <textarea id="issue-move-note" rows="2" data-qa="issue-move-note"></textarea></label>
+            <label class="schedule-form__field" id="issue-move-evidence-label" hidden>Evidence <textarea id="issue-move-evidence" rows="2" data-qa="issue-move-evidence" placeholder="What shows the check passed: tests run, a report"></textarea></label>
+            <label class="schedule-form__field" id="issue-move-commit-label" hidden>Commit <input id="issue-move-commit" data-qa="issue-move-commit" autocomplete="off" spellcheck="false"></label>
+            <p class="field__problem" id="issue-move-problem" role="status" data-qa="issue-move-problem"></p>
+            <div class="schedule-form__actions">
+              <button class="button" type="submit" id="issue-move-submit" data-qa="issue-move-submit">Move</button>
+              <button class="button button--quiet" type="button" id="issue-move-cancel">Cancel</button>
+            </div>
+          </div>
+        </fieldset>
+      </form>
+    </dialog>
     </div>
 
     <div class="tab" id="tab-run" role="tabpanel" aria-labelledby="tabbtn-run" hidden>
