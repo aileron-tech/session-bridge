@@ -128,12 +128,28 @@ pub struct ClaudeRun {
     #[serde(default)]
     pub flags: String,
 }
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodexRun {
     #[serde(default)]
     pub approvals: CodexApprovals,
     #[serde(default)]
     pub flags: String,
+    /// Run on the user's Codex app server (`--remote unix://`) when it is
+    /// there (REQ-041); on unless the user turned it off.
+    #[serde(default = "on")]
+    pub remote: bool,
+}
+impl Default for CodexRun {
+    fn default() -> Self {
+        Self {
+            approvals: CodexApprovals::default(),
+            flags: String::new(),
+            remote: true,
+        }
+    }
+}
+fn on() -> bool {
+    true
 }
 
 /// Who asks to start or close a session.
@@ -670,8 +686,9 @@ pub fn run_args(
         }
         Agent::Codex => {
             // On the user's Codex app server, where the bridge can queue to,
-            // wake and steer the session; plain codex when there is none.
-            if app_server {
+            // wake and steer the session; plain codex when there is none or
+            // the user turned it off for sessions they start (REQ-041).
+            if app_server && (!by_user || settings.codex.remote) {
                 args.extend(words(&["--remote", "unix://"]));
             }
             if by_user {
@@ -720,7 +737,9 @@ pub fn preview(agent: Agent, settings: &SpawnSettings, app_server: bool) -> Stri
 
 /// Fills the run settings from the user's shell aliases (the output of
 /// `alias claude; alias codex`): approval flags become the dropdown, other
-/// allowed flags the extra flags; the bridge's own flags are dropped.
+/// allowed flags the extra flags; the bridge's own flags are dropped. A
+/// `codex` alias with `--remote` turns `codex.remote` on; one without it
+/// leaves it as it is (the first open of the Run tab imports).
 pub fn import_aliases(output: &str, settings: &mut SpawnSettings) {
     for line in output.lines() {
         let Some((name, value)) = line.split_once('=') else {
@@ -753,8 +772,10 @@ pub fn import_aliases(output: &str, settings: &mut SpawnSettings) {
                     settings.codex.approvals = CodexApprovals::Bypass;
                 }
                 (Agent::Codex, "--remote") => {
+                    settings.codex.remote = true;
                     iter.next();
                 }
+                (Agent::Codex, w) if w.starts_with("--remote=") => settings.codex.remote = true,
                 _ => {
                     let mut pair = vec![word.clone()];
                     if let Some(next) = iter.peek()

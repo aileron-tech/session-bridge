@@ -324,7 +324,11 @@ you start from the admin page; sessions a root agent or the command line
 starts always ask for approval and get no extra flags. Some flags are fixed so the
 session stays connected to the bridge: Claude's name (`-n`) and
 `--disallowedTools AskUserQuestion`, Codex's `--remote unix://` when your
-Codex app server runs. Extra flags are limited to known ones (for example
+Codex app server runs. For Codex sessions you start, **Run on my Codex app
+server** (on by default) decides whether they get `--remote unix://`; turned
+off, they run plain `codex`, and the bridge can no longer start your messages
+in them. Importing turns it on when your `codex` alias has `--remote` and
+otherwise leaves it as it is. Extra flags are limited to known ones (for example
 `--model`, `--add-dir`, `--search`, `-c key=value`); others are refused with
 the reason. Extra flags can still change approvals indirectly: Claude's
 `--settings <file>` with permission rules, Codex's `-c approval_policy=...`

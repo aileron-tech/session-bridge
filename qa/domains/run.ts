@@ -1,5 +1,7 @@
 // Run tab: how sessions the user starts run (REQ-034). Saved settings show
 // as the previewed command; a flag that would cut the bridge is refused.
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Ctx, Domain } from "../framework/context";
 
 async function openRun(ctx: Ctx, { imported = true } = {}) {
@@ -66,6 +68,55 @@ export const run: Domain = {
         const settings = await ctx.pageOk({ method: "spawn_settings" });
         ctx.expect(settings.imported === true, "not marked imported");
       });
+    },
+
+    /* REQ-041: Codex runs on the user's app server (--remote) as the Run tab's checkbox says; without an app server the checkbox is kept as saved, disabled, with the reason. */
+    codexRemote: async (ctx) => {
+      // The bridge sees the app server by its control socket's path (codex_wake::control_socket).
+      const socketDir = join(ctx.bridge.home, ".codex", "app-server-control");
+      const socket = join(socketDir, "app-server-control.sock");
+      const remoteBox = () => ctx.page.evaluate(() => {
+        const box = document.getElementById("run-codex-remote") as HTMLInputElement;
+        return { checked: box.checked, disabled: box.disabled };
+      });
+      try {
+        rmSync(socket, { force: true });
+        await ctx.step("no app server: the option is disabled with the reason", async () => {
+          await ctx.pageOk({ method: "save_spawn_settings", codex: { approvals: "ask", flags: "", remote: true } });
+          await openRun(ctx);
+          await ctx.page.visible("#run-codex-remote-reason");
+          const box = await remoteBox();
+          const saved = await ctx.pageOk({ method: "spawn_settings" });
+          ctx.expect(box.checked && box.disabled, `checkbox ${JSON.stringify(box)}, saved codex ${JSON.stringify(saved.codex)}`);
+          ctx.expect(!(await ctx.page.text("#run-codex-preview")).includes("--remote"), "preview has --remote without an app server");
+        });
+        await ctx.step("a save without an app server keeps the choice", async () => {
+          await ctx.page.click("#run-save");
+          await ctx.page.textContains("#run-note", "Saved.");
+          const settings = await ctx.pageOk({ method: "spawn_settings" });
+          ctx.expect(settings.codex.remote === true && settings.app_server === false, `remote ${settings.codex.remote}, app_server ${settings.app_server}`);
+        });
+        await ctx.step("app server running: unchecked and saved, no --remote", async () => {
+          mkdirSync(socketDir, { recursive: true });
+          writeFileSync(socket, "");
+          await openRun(ctx);
+          await ctx.page.hidden("#run-codex-remote-reason");
+          await ctx.page.click("#run-codex-remote");
+          await ctx.page.click("#run-save");
+          await ctx.page.textContains("#run-note", "Saved.");
+          const settings = await ctx.pageOk({ method: "spawn_settings" });
+          ctx.expect(settings.codex.remote === false && settings.app_server === true, `remote ${settings.codex.remote}, app_server ${settings.app_server}`);
+          ctx.expect(!(await ctx.page.text("#run-codex-preview")).includes("--remote"), "preview kept --remote");
+        });
+        await ctx.step("checked again: the preview runs with --remote unix://", async () => {
+          await ctx.page.click("#run-codex-remote");
+          await ctx.page.click("#run-save");
+          await ctx.page.textContains("#run-note", "Saved.");
+          await ctx.page.textContains("#run-codex-preview", "--remote unix://");
+        });
+      } finally {
+        rmSync(socket, { force: true });
+      }
     },
   },
 };

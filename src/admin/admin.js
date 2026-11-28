@@ -756,7 +756,7 @@ function groupPosts(messages) {
 // Starting and closing sessions (REQ-028), and the kickoff template.
 const KICKOFF = "Kick off: report the status of your issues, then a table of your queued work in priority order.";
 const REBALANCE = "Rebalance: using the team table below, rebalance the work across the team (owner, scope and dependencies of each task), send each session its updated assignment, and report the new assignment table (session, role, task, status).";
-let spawnSettings = { short_names: {}, terminal: "terminal", claude: { approvals: "ask", flags: "" }, codex: { approvals: "ask", flags: "" }, preview: {} };
+let spawnSettings = { short_names: {}, terminal: "terminal", claude: { approvals: "ask", flags: "" }, codex: { approvals: "ask", flags: "", remote: true }, preview: {} };
 
 function renderSessionActions(known) {
   const project = selected?.kind === "channel" ? selected.project : null;
@@ -1804,6 +1804,15 @@ let runLoaded = false;
 
 function setRunEnabled(enabled) {
   for (const control of $("run-form").elements) control.disabled = !enabled;
+  if (enabled) renderRunRemote();
+}
+
+// The Codex app server option: kept as saved, but not changeable while the
+// app server is not running (sessions then start without --remote).
+function renderRunRemote() {
+  const down = spawnSettings.app_server === false;
+  if (runLoaded) $("run-codex-remote").disabled = down;
+  $("run-codex-remote-reason").hidden = !down;
 }
 
 function renderRunWarnings() {
@@ -1822,7 +1831,9 @@ function renderRun() {
       $(`run-${agent}-approvals`).value = spawnSettings[agent]?.approvals ?? "ask";
       $(`run-${agent}-flags`).value = spawnSettings[agent]?.flags ?? "";
     }
+    $("run-codex-remote").checked = spawnSettings.codex?.remote ?? true;
   }
+  renderRunRemote();
   for (const agent of ["claude", "codex"]) {
     $(`run-${agent}-preview`).textContent = spawnSettings.preview?.[agent] ?? "";
   }
@@ -1871,7 +1882,7 @@ async function saveRun(event) {
       method: "save_spawn_settings",
       terminal: $("run-terminal").value,
       claude: { approvals: $("run-claude-approvals").value, flags: $("run-claude-flags").value.trim() },
-      codex: { approvals: $("run-codex-approvals").value, flags: $("run-codex-flags").value.trim() },
+      codex: { approvals: $("run-codex-approvals").value, flags: $("run-codex-flags").value.trim(), remote: $("run-codex-remote").checked },
     });
     runEditing = false;
     renderRun();

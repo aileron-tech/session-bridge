@@ -438,6 +438,7 @@ fn builds_run_arguments_by_who_starts() {
         codex: CodexRun {
             approvals: CodexApprovals::WorkspaceNever,
             flags: "--search".into(),
+            remote: true,
         },
         ..SpawnSettings::default()
     };
@@ -508,6 +509,80 @@ fn imports_the_users_aliases() {
     import_aliases("", &mut none);
     assert_eq!(none.claude.approvals, ClaudeApprovals::Ask);
     assert!(none.imported);
+}
+
+/* REQ-041: Sessions the user starts run on the user's Codex app server
+(`--remote unix://`) by default, also for spawn settings saved before the
+choice existed; when the user turns it off they run plain codex, while
+sessions an agent starts keep running on it. */
+#[test]
+fn runs_user_codex_sessions_on_the_app_server_unless_turned_off() {
+    assert!(SpawnSettings::default().codex.remote);
+    let old: SpawnSettings =
+        serde_json::from_str(r#"{"codex":{"approvals":"ask","flags":"--search"}}"#).unwrap();
+    assert!(old.codex.remote, "a file without the field reads as on");
+    let empty: SpawnSettings = serde_json::from_str("{}").unwrap();
+    assert!(empty.codex.remote);
+    let mut settings = SpawnSettings::default();
+    settings.codex.flags = "--search".into();
+    assert_eq!(
+        run_args(Agent::Codex, &settings, true, true).unwrap(),
+        strings(&["--remote", "unix://", "--search"])
+    );
+    settings.codex.remote = false;
+    let saved: SpawnSettings =
+        serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+    assert!(!saved.codex.remote, "off survives a save");
+    assert_eq!(
+        run_args(Agent::Codex, &settings, true, true).unwrap(),
+        strings(&["--search"])
+    );
+    assert_eq!(
+        run_args(Agent::Codex, &settings, false, true).unwrap(),
+        strings(&["--remote", "unix://"]),
+        "agent-started sessions are unchanged"
+    );
+    assert_eq!(
+        preview(Agent::Codex, &settings, true),
+        "codex --search <first prompt>"
+    );
+    // Without the app server, on or off makes no difference.
+    settings.codex.remote = true;
+    assert_eq!(
+        run_args(Agent::Codex, &settings, true, false).unwrap(),
+        strings(&["--search"])
+    );
+    // --remote stays the bridge's own flag.
+    settings.codex.flags = "--remote unix://".into();
+    assert!(run_args(Agent::Codex, &settings, true, true).is_err());
+}
+
+/* REQ-041: An imported codex alias turns the app server on when it has
+--remote and otherwise leaves the choice as it is; --remote never becomes an
+extra flag. */
+#[test]
+fn imports_the_app_server_choice_only_from_remote() {
+    let mut plain = SpawnSettings::default();
+    import_aliases("codex='codex --search'\n", &mut plain);
+    assert!(plain.codex.remote, "an alias without --remote keeps it on");
+    assert_eq!(plain.codex.flags, "--search");
+    let mut off = SpawnSettings::default();
+    off.codex.remote = false;
+    import_aliases("codex='codex --search'\n", &mut off);
+    assert!(
+        !off.codex.remote,
+        "an alias without --remote never changes it"
+    );
+    for alias in [
+        "codex='codex --remote unix:// --search'\n",
+        "codex='codex --remote=unix:// --search'\n",
+    ] {
+        let mut off = SpawnSettings::default();
+        off.codex.remote = false;
+        import_aliases(alias, &mut off);
+        assert!(off.codex.remote, "{alias}");
+        assert_eq!(off.codex.flags, "--search", "{alias}");
+    }
 }
 
 /* REQ-034: The first prompt carries the role, the user's own instructions,

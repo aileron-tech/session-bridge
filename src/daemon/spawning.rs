@@ -508,5 +508,9 @@ fn settings_reply(settings: SpawnSettings, app_server: bool) -> Reply {
             )
         })
         .collect();
-    Reply::SpawnSettings { settings, preview }
+    Reply::SpawnSettings {
+        settings,
+        preview,
+        app_server,
+    }
 }

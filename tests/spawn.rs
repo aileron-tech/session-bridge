@@ -630,6 +630,43 @@ async fn root_sessions_start_and_close_sessions() {
             .contains("--strict-mcp-config"),
         "{refused}"
     );
+    // The Codex app server choice (REQ-041): on by default, also when a page
+    // saves without it; it shows in the preview only while the app server is
+    // there.
+    let saved = page
+        .ok(serde_json::json!({"method": "save_spawn_settings",
+            "codex": {"approvals": "ask", "flags": "--search"}}))
+        .await;
+    assert_eq!(saved["codex"]["remote"], true, "{saved}");
+    assert_eq!(saved["app_server"], false, "{saved}");
+    assert_eq!(
+        saved["preview"]["codex"], "codex --search <first prompt>",
+        "{saved}"
+    );
+    let socket = home.join(".codex/app-server-control/app-server-control.sock");
+    fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    fs::write(&socket, "").unwrap();
+    let shown = page
+        .ok(serde_json::json!({"method": "spawn_settings"}))
+        .await;
+    assert_eq!(shown["app_server"], true, "{shown}");
+    assert_eq!(
+        shown["preview"]["codex"], "codex --remote unix:// --search <first prompt>",
+        "{shown}"
+    );
+    let off = page
+        .ok(serde_json::json!({"method": "save_spawn_settings",
+            "codex": {"approvals": "ask", "flags": "--search", "remote": false}}))
+        .await;
+    assert_eq!(off["codex"]["remote"], false, "{off}");
+    assert_eq!(
+        off["preview"]["codex"], "codex --search <first prompt>",
+        "{off}"
+    );
+    let file: serde_json::Value =
+        serde_json::from_slice(&fs::read(node.data().join("spawn.json")).unwrap()).unwrap();
+    assert_eq!(file["codex"]["remote"], false, "{file}");
+    fs::remove_file(&socket).unwrap();
     page.ok(
         serde_json::json!({"method": "spawn", "project": work, "agent": "claude",
         "role": "qa", "note": "Check the login flow."}),

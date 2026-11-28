@@ -307,6 +307,10 @@
         <div class="schedule-form__actions">
           <button class="button" type="submit" id="run-save">Save</button>
           <button class="button button--quiet" type="button" id="run-import" title="Read the approvals and flags from your claude and codex aliases in ~/.zshrc">Import from my shell</button>
+          <div class="run-agent__option">
+            <label class="run-agent__check"><input type="checkbox" id="run-codex-remote" checked aria-describedby="run-codex-remote-reason"> <span>Run on my Codex app server (<code>--remote unix://</code>): lets the bridge start your messages in the session</span></label>
+            <p class="run-agent__reason" id="run-codex-remote-reason" hidden>Your Codex app server is not running; sessions start without --remote.</p>
+          </div>
         </div>
       </form>
       <p class="schedule-form__hint">These apply to sessions you start (New session, the Projects tab, <code>session-bridge spawn</code>). Sessions a root agent starts always ask for approval. Extra flags are written like a shell line (quotes allowed, nothing is expanded). The command line below each agent is what a session you start runs, as saved.</p>

@@ -421,6 +421,10 @@ pub enum Reply {
         settings: crate::spawn::SpawnSettings,
         /// The command a session the user starts would run, per agent.
         preview: std::collections::BTreeMap<String, String>,
+        /// The user's Codex app server is there, so `codex.remote` applies
+        /// (REQ-041).
+        #[serde(default)]
+        app_server: bool,
     },
     Projects {
         projects: Vec<crate::projects::ProjectView>,

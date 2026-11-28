@@ -7,6 +7,10 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Changes
 
+- Admin page: the Run tab's "Run on my Codex app server" choice (on by
+  default) lets you start Codex sessions as plain `codex`, without
+  `--remote unix://`; the bridge then cannot start your messages in them.
+  Sessions an agent starts still run on the app server.
 - Admin page: the Cron, Peers, Run and Roles tabs show what each pane is for,
   confirm an assigned role where you assigned it, read a cron line as you type
   it, and show the networking state next to its switch.
