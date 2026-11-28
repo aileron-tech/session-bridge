@@ -7,6 +7,12 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Changes
 
+- Roles: the preset **master** role adds "Staying responsive": it runs long
+  work in the background or delegates it, takes the recommended decision
+  instead of asking you, discusses open choices with the architect or
+  researcher, and asks you only where consent is needed. New installs get it;
+  an existing master role is kept, so copy the section into it on the Roles
+  tab if you want it.
 - Roles: a third preset role, **reviewer**, reviews each change before it is
   committed and reports ranked findings to the coordinator and the author.
   It is offered once, also on upgrade; a role of yours named reviewer is kept.

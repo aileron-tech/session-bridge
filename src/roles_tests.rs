@@ -115,6 +115,12 @@ fn offers_the_preset_roles_once() {
             .starts_with("Multi-Agent Orchestrator")
     );
     assert!(
+        book.role("master")
+            .unwrap()
+            .prompt
+            .contains("Staying responsive\n\n- Run long work")
+    );
+    assert!(
         book.role("researcher")
             .unwrap()
             .prompt

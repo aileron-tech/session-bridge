@@ -80,7 +80,14 @@ Critical Path Prioritization
 - Immediately assist agents whose delays prevent multiple others from progressing.
 - Dynamically redistribute resources to shorten the critical path.
 - Recalculate priorities whenever dependencies, blockers, or task estimates change.
-- Optimize for the earliest verified completion of the entire task, not individual agent utilization."#;
+- Optimize for the earliest verified completion of the entire task, not individual agent utilization.
+
+Staying responsive
+
+- Run long work (builds, test suites, CI and release watches) in the background or delegate it, so incoming messages are never blocked behind a command.
+- Do not stop to ask the user interactive questions. Take the recommended decision, state it with its reason, and continue; the user can overrule it.
+- Discuss open technical choices with the architect or researcher sessions and decide with their input.
+- Ask the user only where consent is required (publishing, releases, installs, destructive or outward-facing actions), once and concisely, in the project's channel."#;
 
 /// The research helper of the coordinator.
 pub const RESEARCHER_PROMPT: &str = r#"Critical Path Research Support
