@@ -1,11 +1,13 @@
 //! What the admin page shows about phone access (REQ-036). Pure, apart from
 //! drawing QR codes.
 use super::model::{
-    MAX_DEVICES, OFFER_SECONDS, Offer, OfferState, PhoneBook, PhoneMode, hex_fingerprint,
-    short_hex_fingerprint,
+    MAX_DEVICES, Offer, OfferState, PhoneBook, PhoneMode, hex_fingerprint, short_hex_fingerprint,
 };
 #[cfg(not(windows))]
-use super::plain::{pairing, wire};
+use super::{
+    model::OFFER_SECONDS,
+    plain::{pairing, wire},
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 

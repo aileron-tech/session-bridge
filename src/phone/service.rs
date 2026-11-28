@@ -149,7 +149,7 @@ impl Shared {
         let host = self.host();
         #[cfg(not(windows))]
         let plain_sessions = lock(&self.plain.sessions).clone();
-        let mut view = phones_view(ViewInput {
+        let view = phones_view(ViewInput {
             book: &book,
             offer: offer.as_ref(),
             runtime: &runtime,
@@ -170,6 +170,8 @@ impl Shared {
             now,
         });
         // No-certificate mode (REQ-047): its own offer, no certificate.
+        #[cfg(not(windows))]
+        let mut view = view;
         #[cfg(not(windows))]
         if book.mode() == super::model::PhoneMode::NoCertificate {
             view.fingerprint = String::new();
