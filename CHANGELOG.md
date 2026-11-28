@@ -5,6 +5,8 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ## Unreleased
 
+## 0.5.0 - 2026-11-28
+
 ### Changes
 
 - Roles: the preset **master** role adds "Staying responsive": it runs long
