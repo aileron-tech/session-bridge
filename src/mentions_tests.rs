@@ -151,6 +151,19 @@ fn refuses_unclear_posts() {
     );
 }
 
+/* REQ-026: An unknown name is refused as neither a session nor a role a live session holds, since @role reaches the role's holders. */
+#[test]
+fn unknown_names_say_session_or_role_holder() {
+    let unknown = MentionError::Unknown {
+        name: "qa".into(),
+        channel: "webshop".into(),
+    };
+    assert_eq!(
+        unknown.to_string(),
+        "No session or role holder named @qa in #webshop"
+    );
+}
+
 proptest! {
     /* REQ-020: Any text resolves to a subset of the channel's sessions, without duplicates, or to an error. */
     #[test]

@@ -17,7 +17,7 @@ pub enum MentionError {
     EmptyChannel(String),
     #[error("Mention @channel or a session (@name) to post in #{0}")]
     NoMention(String),
-    #[error("No session named @{name} in #{channel}")]
+    #[error("No session or role holder named @{name} in #{channel}")]
     Unknown { name: String, channel: String },
     #[error("Several sessions in #{channel} are named @{name}; message them directly")]
     Ambiguous { name: String, channel: String },

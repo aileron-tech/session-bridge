@@ -914,22 +914,56 @@ async function changeDefault() {
   }
 }
 
+// The channel composer's mention chips, in three labelled groups: everyone,
+// roles (REQ-026: @role reaches every live holder) and sessions. Only roles a
+// live member holds are offered, and not one a session's own name shadows
+// (a session's name wins over a role of the same name).
+function mentionGroups(project) {
+  const members = channelMembers(project);
+  const names = new Set(members.map((m) => m.name.toLowerCase()));
+  const holders = new Map();
+  for (const member of members) {
+    const role = roleBook.assignments[member.name];
+    if (!role || names.has(role.toLowerCase())) continue;
+    holders.set(role, [...(holders.get(role) ?? []), member.name]);
+  }
+  const roles = [...holders.keys()].sort();
+  return [
+    { label: "Everyone", chips: [{ name: "channel", kind: "channel", title: `Reaches every session in #${project} (${members.length})` }] },
+    { label: "Roles", chips: roles.map((role) => ({ name: role, kind: "role", title: `Reaches every session with the role ${role}: ${holders.get(role).join(", ")}` })) },
+    { label: "Sessions", chips: [...new Set(members.map((m) => m.name))].map((name) => {
+      const role = roleBook.assignments[name];
+      return { name, kind: "session", title: `Reaches ${name} only${role ? ` (role ${role})` : ""}` };
+    }) },
+  ].filter((group) => group.chips.length > 0);
+}
+
 function renderMentions() {
   const box = $("composer-mentions");
   const project = selected?.kind === "channel" ? selected.project : null;
-  const members = project ? channelMembers(project) : [];
-  const roles = [...new Set(members.map((m) => roleBook.assignments[m.name]).filter(Boolean))];
-  const names = project ? [...new Set(["channel", ...roles, ...members.map((m) => m.name)])] : [];
-  const key = names.join("|");
+  const groups = project ? mentionGroups(project) : [];
+  const key = JSON.stringify(groups);
   if (box.dataset.key === key) return;
   box.dataset.key = key;
   box.replaceChildren();
-  box.hidden = names.length === 0;
-  for (const name of names) {
-    const chip = element("button", "chip", `@${name}`);
-    chip.type = "button";
-    chip.addEventListener("click", () => insertMention(name));
-    box.append(chip);
+  box.hidden = groups.length === 0;
+  for (const group of groups) {
+    // The visible label names the group (aria-labelledby), so it is read once.
+    const wrap = element("span", "mentions__group");
+    const label = element("span", "mentions__label", group.label);
+    label.id = `mentions-${group.label.toLowerCase()}`;
+    wrap.setAttribute("role", "group");
+    wrap.setAttribute("aria-labelledby", label.id);
+    wrap.append(label);
+    for (const { name, kind, title } of group.chips) {
+      const chip = element("button", `chip chip--${kind}`, `@${name}`);
+      chip.type = "button";
+      chip.title = title;
+      chip.dataset.qa = `mention:${kind}:${name}`;
+      chip.addEventListener("click", () => insertMention(name));
+      wrap.append(chip);
+    }
+    box.append(wrap);
   }
 }
 

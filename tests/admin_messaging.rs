@@ -393,8 +393,14 @@ async fn channel_posts_reach_mentioned_sessions() {
             "hello all",
             "Mention @channel or a session (@name) to post in #mono",
         ),
-        ("@nobody hi", "No session named @nobody in #mono"),
-        ("@elsewhere hi", "No session named @elsewhere in #mono"),
+        (
+            "@nobody hi",
+            "No session or role holder named @nobody in #mono",
+        ),
+        (
+            "@elsewhere hi",
+            "No session or role holder named @elsewhere in #mono",
+        ),
     ] {
         let (status, reply) = page
             .call(json!({"method": "channel_send", "project": PROJECT, "message": message}))
@@ -488,7 +494,10 @@ async fn channel_default_recipient() {
     let (_, reply) = page
         .call(json!({"method": "channel_default", "project": PROJECT, "name": "nobody"}))
         .await;
-    assert_eq!(reply["message"], "No session named @nobody in #mono");
+    assert_eq!(
+        reply["message"],
+        "No session or role holder named @nobody in #mono"
+    );
     let set = page
         .ok(json!({"method": "channel_default", "project": PROJECT, "name": "SECOND"}))
         .await;
@@ -906,7 +915,10 @@ async fn roles_reach_their_sessions() {
     let (_, gone) = page
         .call(json!({"method": "channel_send", "project": PROJECT, "message": "@qa hello"}))
         .await;
-    assert_eq!(gone["message"], "No session named @qa in #mono");
+    assert_eq!(
+        gone["message"],
+        "No session or role holder named @qa in #mono"
+    );
     a.stop().await;
 }
 

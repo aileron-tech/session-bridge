@@ -115,6 +115,45 @@ export const chats: Domain = {
       });
     },
 
+    /* REQ-026: the channel composer offers roles apart from sessions, only roles a live session holds, and @role reaches every holder. */
+    "mention.role": async (ctx) => {
+      const project = ctx.uid("mrole");
+      const [holder, plain, ended] = [ctx.uid("rh"), ctx.uid("rp"), ctx.uid("re")];
+      const [role, goneRole] = [ctx.uid("arch"), ctx.uid("gone")];
+      await ctx.step("a role holder, a plain session, and a holder that ended", async () => {
+        const h = await ctx.bridge.addClaude(holder, project);
+        await ctx.bridge.addClaude(plain, project);
+        const e = await ctx.bridge.addClaude(ended, project);
+        for (const name of [role, goneRole]) await ctx.pageOk({ method: "save_role", name, prompt: `You are ${name}.`, previous: null, version: null });
+        await ctx.pageOk({ method: "assign_role", session_id: h.session_id, role });
+        await ctx.pageOk({ method: "assign_role", session_id: e.session_id, role: goneRole });
+        ctx.bridge.endSession(ended);
+        await ctx.bridge.waitGone(ended);
+      });
+      await ctx.step("open the channel", () => openConversation(ctx, `#${project}`));
+      await ctx.step("roles and sessions are separate groups; a role without a live holder is not offered", async () => {
+        await ctx.page.visible(`[data-qa="mention:role:${role}"]`);
+        const chips = await ctx.page.evaluate(() => Object.fromEntries(
+          [...document.querySelectorAll("#composer-mentions [role=group]")].map((g) => [document.getElementById(g.getAttribute("aria-labelledby") ?? "")?.textContent, [...g.querySelectorAll(".chip")].map((c) => c.textContent)]),
+        ));
+        ctx.expect(JSON.stringify(chips.Roles) === JSON.stringify([`@${role}`]), `role chips ${JSON.stringify(chips)}`);
+        ctx.expect(chips.Sessions?.includes(`@${holder}`) && chips.Sessions?.includes(`@${plain}`) && !chips.Sessions?.includes(`@${role}`), `session chips ${JSON.stringify(chips)}`);
+        ctx.expect(!JSON.stringify(chips).includes(goneRole) && !JSON.stringify(chips).includes(ended), `offered an ended holder or its role: ${JSON.stringify(chips)}`);
+        const title = await ctx.page.evaluate((sel: string) => document.querySelector(sel)?.getAttribute("title") ?? "", `[data-qa="mention:role:${role}"]`);
+        ctx.expect(title.includes(`every session with the role ${role}`) && title.includes(holder), `role chip title: ${title}`);
+      });
+      await ctx.step("the role chip posts to its holder only", async () => {
+        await ctx.page.click(`[data-qa="mention:role:${role}"]`);
+        const inserted = await ctx.page.value("#composer-text");
+        ctx.expect(inserted === `@${role} `, `the chip inserted "${inserted}"`);
+        await send(ctx, `${inserted}review the plan ${ctx.uid("m")}`);
+        await ctx.page.textContains("#composer-hint", "Posted to 1 session");
+        await ctx.bridge.waitReceived(holder, "review the plan");
+        await Bun.sleep(1500);
+        ctx.expect(!ctx.bridge.received(plain).some((r) => (r.message ?? "").includes("review the plan")), `${plain} received a post for @${role}`);
+      });
+    },
+
     /** Kickoff fills the composer and the post carries the team table. */
     kickoff: async (ctx) => {
       const project = ctx.uid("kick");

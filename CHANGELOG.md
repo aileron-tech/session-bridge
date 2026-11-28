@@ -35,14 +35,26 @@ User-facing changes to session-bridge. Newest first. Each version lists
   folder is kept as it was. The socket and logs stay where they were. A bridge
   run with `SESSION_BRIDGE_STATE` also starts its history empty. The history
   is compacted on start, and a history line that cannot be read stops the
-  start with its line number instead of resending a message.
-  Going back to an older release may resend messages this version delivered.
+  start with its line number instead of resending a message. Going back to
+  an older release may send the messages still waiting in the old folder.
 - The Projects tab remembers projects: a project stays listed after its last
   session ends, so you can start a new session there. Folders that no longer
   exist and temporary folders are left out.
 - Star projects on the Projects tab to keep them at the top. The tab lists
   starred projects first, then projects with live sessions, then the rest by
   name; phones show the stars but cannot change them.
+
+### Fixes
+
+- Phone access: an iPhone whose default browser is Chrome could not install
+  the bridge's certificate, since iOS installs profiles only from Safari.
+  The certificate QR code now opens a page that installs it in Safari, or
+  shows the link to copy into Safari, and the admin page can download the
+  profile for AirDrop. Once trusted, the phone app works in Chrome too.
+- Channel composer: roles are offered apart from sessions, labelled and
+  coloured as roles, so `@architect` no longer looks like a session that does
+  not exist. A mention nobody matches now says "No session or role holder
+  named @name in #project".
 
 ## 0.4.6 - 2026-11-27
 
@@ -56,11 +68,6 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Fixes
 
-- Phone access: an iPhone whose default browser is Chrome could not install
-  the bridge's certificate, since iOS installs profiles only from Safari.
-  The certificate QR code now opens a page that installs it in Safari, or
-  shows the link to copy into Safari, and the admin page can download the
-  profile for AirDrop. Once trusted, the phone app works in Chrome too.
 - A phone that had tried to sign in too often could stay locked out for
   minutes, its retries using up the allowance again. It now waits the time
   the bridge asks for and then signs in.
