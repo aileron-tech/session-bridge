@@ -70,6 +70,8 @@ pub fn phone_allowed(request: &Request) -> bool {
         | Request::PhoneOffer
         | Request::PhoneConfirm { .. }
         | Request::PhoneUnpair { .. }
+        | Request::PhoneMode { .. }
+        | Request::PhoneSendAsUser { .. }
         | Request::OpenRolesFolder => false,
     }
 }

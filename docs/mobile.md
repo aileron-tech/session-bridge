@@ -4,6 +4,13 @@ Status: implemented for macOS and Linux (`src/phone/`, `tests/phone.rs`).
 Not on Windows yet (see Decisions). Still to check on a real iPhone: see
 "Real-device checks".
 
+Since REQ-047 this document describes **certificate mode**, which is now
+opt-in: a new bridge starts in **no-certificate mode**, and a bridge that
+already had phone settings or a paired phone keeps certificate mode until
+the user switches on the Peers tab (a switch unpairs every phone). For
+no-certificate mode see "No-certificate mode (REQ-047)" at the end and
+[phone-otp-requirements.md](phone-otp-requirements.md).
+
 ## Problem
 
 The user wants to follow and steer their sessions from a phone while away
@@ -467,4 +474,35 @@ REQ-036 in `docs/requirements.md`.
 3. Naming the phone in the message header: decided for later (see above).
 
 REQ-036 is not verified on iOS until the real-device checks pass.
+
+## No-certificate mode (REQ-047)
+
+Implemented in `src/phone/plain/` (`tests/phone_plain.rs`). The bridge
+serves the app over plain HTTP on the phone port + 1 (47822) to LAN sources
+with a `Host` naming the laptop; the HTTPS port is not listening. The page,
+its scripts and the vendored `@noble` 2.3.0 library come from the
+executable; `build.rs` fails the build when a vendored file differs from
+`src/phone/web/vendor/SHA256SUMS`, is missing or is not listed. The CSP
+allows scripts from the listener and the one inline import map by its hash.
+
+- Pairing (protocol v1, `src/phone/plain/wire.rs`, vectors in
+  `tests/vectors/phone-plain-v1.json`): the QR link carries the 128-bit code
+  and the bridge key's fingerprint in its fragment. P1 sends the phone's
+  Ed25519 key, a nonce and its name; P2 a MAC keyed from the code over the
+  transcript of both keys, nonces, the origin and the name; one wrong MAC
+  burns the code. P1 may be repeated before P2 (a reloaded page starts
+  over); the last P1's transcript counts, so a racer without the code can
+  only make the phone's P2 fail and burn the code, never pair. The code is
+  valid 120 s from the QR; after P2 the user's Accept is due within 120 s,
+  and only the accept pins the key.
+- Sessions: an X25519 exchange signed by both pinned keys over a single-use
+  challenge; per-direction ChaCha20-Poly1305 keys; every request and reply
+  carries a counter that must grow and a signature; bound to the source
+  address; 15 minutes idle, 2 hours at most; a pairing lasts 30 days. A
+  sign-in from a new address shows a notification once.
+- Allowed: reads of sessions, messages, channels, projects, waiting counts,
+  roles and schedules; sending as the user only for a phone the user allowed
+  on the admin page; never role or schedule edits (`plain/allow.rs`).
+- Residual risk: an active attacker on the network who rewrites a page load
+  runs their script in the app; see phone-otp-requirements.md.
 

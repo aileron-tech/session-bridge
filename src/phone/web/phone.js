@@ -84,7 +84,7 @@ async function signIn() {
 }
 // A control request. A 401 happens before the bridge acts, so signing in
 // again and repeating is safe.
-async function call(body) {
+async function tlsCall(body) {
   if (!session) await signIn();
   try {
     return await post("/api/call", body, true);
@@ -93,6 +93,22 @@ async function call(body) {
     await signIn();
     return post("/api/call", body, true);
   }
+}
+
+// How requests reach the bridge. Certificate mode (https): the bearer
+// session above (REQ-036). No certificate mode (http): plain/plain.js's
+// signed, sealed session (REQ-047), loaded only then.
+let transport = {
+  mode: "certificate",
+  ready: () => Boolean(phone && phone.deviceId),
+  call: tlsCall,
+  async forget() {
+    if (!session) await signIn();
+    await post("/api/forget", {}, true);
+  },
+};
+function call(body) {
+  return transport.call(body);
 }
 
 function showError(error) {
@@ -433,7 +449,7 @@ function editRole(role) {
 let refreshing = false;
 let again = false;
 async function refresh() {
-  if (!phone || !phone.deviceId || document.hidden) return;
+  if (!transport.ready() || document.hidden) return;
   if (refreshing) { again = true; return; }
   refreshing = true;
   try {
@@ -556,20 +572,54 @@ async function waitForLaptop() {
   }
 }
 async function forgetLocally() {
-  await stored("delete");
   session = null;
-  phone = await phoneKey();
+  if (transport.mode === "certificate") {
+    await stored("delete");
+    phone = await phoneKey();
+  } else {
+    await transport.forget();
+  }
   show("pair");
+}
+// No certificate mode: a pairing link pasted here (copied from the browser
+// the QR code opened) pairs this app itself; a Home Screen app keeps its
+// own storage. The code stays in the fragment, which is never sent.
+function pairFromLink(event) {
+  event.preventDefault();
+  const text = $("pair-link").value.trim();
+  $("pair-link").value = "";
+  let link = null;
+  try {
+    link = new URL(text);
+  } catch (_) {
+    link = null;
+  }
+  const fragment = link ? new URLSearchParams(link.hash.slice(1)) : null;
+  // Another origin would bind another address into the pairing and burn
+  // the code; only the fragment is used, and the link is never fetched.
+  if (!link || link.origin !== location.origin || link.pathname !== "/pair" || !fragment.get("c") || !fragment.get("k")) {
+    showError(new Error("This link is for another laptop address; scan the QR code again."));
+    return;
+  }
+  location.assign(`/pair${link.hash}`);
 }
 
 // --- Start -----------------------------------------------------------------
 
 async function start() {
-  if (!window.isSecureContext || !crypto.subtle) {
+  if (location.protocol === "http:") {
+    const plain = await import("/plain/plain.js");
+    transport = await plain.browserClient({ Refused }).transport();
+    $("mode").hidden = false;
+    $("pair-form").hidden = true;
+    $("pair-plain").hidden = false;
+    $("pair-link-form").addEventListener("submit", pairFromLink);
+  } else if (!window.isSecureContext || !crypto.subtle) {
     showError(new Error("Open this app over https from the pairing code."));
     return;
+  } else {
+    phone = await phoneKey();
   }
-  phone = await phoneKey();
   $("back").addEventListener("click", () => { open = null; show("chats"); renderChats(); });
   for (const button of $("tabs").querySelectorAll("button")) {
     button.addEventListener("click", () => selectTab(button.dataset.tab));
@@ -619,8 +669,7 @@ async function start() {
   });
   $("forget").addEventListener("click", () => act(async () => {
     if (!confirm("Forget this phone? Pair it again from the laptop to use it.")) return;
-    if (!session) await signIn();
-    await post("/api/forget", {}, true);
+    await transport.forget();
     await forgetLocally();
   }));
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
@@ -628,9 +677,9 @@ async function start() {
 
   const fragment = new URLSearchParams(location.hash.slice(1));
   if (fragment.get("pair")) $("pair-code").value = fragment.get("pair").replace(/(.{4})(?=.)/g, "$1-");
-  $("install-hint").hidden = standalone();
-  $("settings-name").textContent = phone.name ? `Paired as ${phone.name}.` : "";
-  if (phone.deviceId) {
+  $("install-hint").hidden = standalone() || transport.mode !== "certificate";
+  $("settings-name").textContent = phone && phone.name ? `Paired as ${phone.name}.` : "";
+  if (transport.ready()) {
     selectTab("chats");
   } else {
     show("pair");

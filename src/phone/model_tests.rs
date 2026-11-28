@@ -33,6 +33,8 @@ fn book_with(count: u8) -> PhoneBook {
                 paired_at: 0,
                 last_seen: None,
                 last_address: None,
+                send_as_user: false,
+                addresses: Vec::new(),
             })
             .unwrap();
     }
@@ -215,4 +217,54 @@ proptest! {
         let (_, result) = offer(0).redeem(&typed, candidate(1, 1), &PhoneBook::default());
         prop_assert_eq!(result.is_ok(), typed == code());
     }
+}
+
+/* REQ-047: AC-1, M-2, M-3: a fresh bridge's book is in no-certificate
+mode; a book saved before REQ-047 (no mode) keeps certificate mode; a mode
+change unpairs every phone; sending as the user is set per phone; a saved
+Ed25519 key reads back. */
+#[test]
+fn modes_default_and_change_unpairs() {
+    assert_eq!(PhoneBook::fresh().mode(), PhoneMode::NoCertificate);
+    let old: PhoneBook = serde_json::from_str(r#"{"enabled": true, "devices": []}"#).unwrap();
+    assert_eq!(old.mode(), PhoneMode::Certificate);
+    let book = book_with(2);
+    let switched = book.with_mode(PhoneMode::NoCertificate);
+    assert!(switched.devices.is_empty());
+    assert_eq!(
+        (switched.mode(), switched.enabled),
+        (PhoneMode::NoCertificate, book.enabled)
+    );
+    let id = book.devices[0].id;
+    let on = book.send_as_user(id, true).unwrap();
+    assert!(on.device(id).unwrap().send_as_user);
+    assert!(!on.devices[1].send_as_user);
+    assert_eq!(
+        book.send_as_user(Uuid::new_v4(), true),
+        Err(PhoneError::NoSuchDevice)
+    );
+    let key = DeviceKey::ed25519([9; 32]);
+    let text = serde_json::to_string(&key).unwrap();
+    assert_eq!(serde_json::from_str::<DeviceKey>(&text).unwrap(), key);
+    assert!(key.is_ed25519() && !book.devices[0].key.is_ed25519());
+}
+
+/* REQ-047: AC-15: a sign-in from an address the phone has not used is
+reported once; its pairing address and earlier sign-in addresses are not. */
+#[test]
+fn reports_each_new_sign_in_address_once() {
+    let mut book = book_with(1);
+    let id = book.devices[0].id;
+    let mut device = book.devices[0].clone();
+    device.last_address = Some("192.168.1.50".into());
+    book.devices[0] = device;
+    let (book, new) = book.signed_in(id, 10, "192.168.1.50");
+    assert!(!new, "the pairing address");
+    let (book, new) = book.signed_in(id, 11, "192.168.1.60");
+    assert!(new);
+    let (book, new) = book.signed_in(id, 12, "192.168.1.50");
+    assert!(!new);
+    let (book, new) = book.signed_in(id, 13, "192.168.1.60");
+    assert!(!new);
+    assert_eq!(book.device(id).unwrap().last_seen, Some(13));
 }

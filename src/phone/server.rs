@@ -53,10 +53,42 @@ pub struct Running {
     mdns: Option<mdns_sd::ServiceDaemon>,
 }
 impl Running {
+    /// Listener tasks that stop when `closed` is set (REQ-047's plain listener).
+    pub(crate) fn new(
+        tasks: Vec<JoinHandle<()>>,
+        closed: Arc<AtomicBool>,
+        mdns: Option<mdns_sd::ServiceDaemon>,
+    ) -> Self {
+        Self {
+            tasks,
+            closed,
+            mdns,
+        }
+    }
     pub fn stop(self) {
         self.closed.store(true, Ordering::SeqCst);
         for task in self.tasks {
             task.abort();
+        }
+        if let Some(daemon) = self.mdns
+            && let Err(e) = daemon.shutdown()
+        {
+            eprintln!("Could not stop the phone announcement: {e}");
+        }
+    }
+    /// Stops and waits until the tasks ended, so their ports are free for
+    /// the next listener (a mode change restarts it, REQ-047).
+    pub async fn shut_down(self) {
+        self.closed.store(true, Ordering::SeqCst);
+        for task in &self.tasks {
+            task.abort();
+        }
+        for task in self.tasks {
+            if let Err(e) = task.await
+                && !e.is_cancelled()
+            {
+                eprintln!("Phone listener ended badly: {e}");
+            }
         }
         if let Some(daemon) = self.mdns
             && let Err(e) = daemon.shutdown()
@@ -361,7 +393,7 @@ async fn start_listeners(shared: Arc<Shared>, control: Control) -> Result<(Runni
 }
 
 /// Answers `sb-<label>.local` over mDNS (IPv4), independent of laptop networking.
-fn announce(host: &str, port: u16) -> Result<mdns_sd::ServiceDaemon> {
+pub(crate) fn announce(host: &str, port: u16) -> Result<mdns_sd::ServiceDaemon> {
     let daemon = mdns_sd::ServiceDaemon::new()?;
     daemon.disable_interface(mdns_sd::IfKind::IPv6)?;
     let instance = host.trim_end_matches(".local");

@@ -47,6 +47,8 @@ body {
 }
 .bar__title { font-size: 1.1rem; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bar__back { min-height: var(--tap); }
+/* REQ-047 X-1: always visible in no-certificate mode. */
+.bar__mode { margin-left: auto; flex: none; font-size: 0.75rem; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 0.1rem 0.5rem; white-space: nowrap; }
 .banner { margin: 0; padding: 0.5rem 1rem; background: var(--panel); border-bottom: 1px solid var(--line); }
 .banner--error { color: var(--error); }
 .main { padding: 0 1rem calc(4.5rem + env(safe-area-inset-bottom)); }

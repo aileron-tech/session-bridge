@@ -87,12 +87,22 @@ impl PairingCode {
     }
 }
 
-/// A phone's public key: an uncompressed P-256 point (65 bytes, WebCrypto
-/// `raw` export), kept as base64url.
+/// A phone's public key, kept as base64url: an uncompressed P-256 point (65
+/// bytes, WebCrypto `raw` export) in certificate mode, or a raw Ed25519 key
+/// (32 bytes) in no-certificate mode (REQ-047).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct DeviceKey(Vec<u8>);
 impl DeviceKey {
+    /// A no-certificate phone's Ed25519 key (REQ-047).
+    pub fn ed25519(raw: [u8; 32]) -> Self {
+        Self(raw.to_vec())
+    }
+    /// Whether this is a no-certificate phone's key.
+    pub fn is_ed25519(&self) -> bool {
+        self.0.len() == 32
+    }
+    /// A certificate-mode phone's key as the phone sends it (REQ-036).
     pub fn parse(encoded: &str) -> Result<Self, PhoneError> {
         let raw = BASE64URL_NOPAD
             .decode(encoded.trim_end_matches('=').as_bytes())
@@ -111,8 +121,12 @@ impl DeviceKey {
 }
 impl TryFrom<String> for DeviceKey {
     type Error = PhoneError;
+    /// A saved key of either mode.
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::parse(&value)
+        match BASE64URL_NOPAD.decode(value.as_bytes()) {
+            Ok(raw) if raw.len() == 32 => Ok(Self(raw)),
+            _ => Self::parse(&value),
+        }
     }
 }
 impl From<DeviceKey> for String {
@@ -173,6 +187,26 @@ pub struct Device {
     pub last_seen: Option<u64>,
     #[serde(default)]
     pub last_address: Option<String>,
+    /// No-certificate mode: the phone may send as the user (REQ-047 A-2);
+    /// off until the user turns it on for this phone.
+    #[serde(default)]
+    pub send_as_user: bool,
+    /// No-certificate mode: the source addresses this phone signed in from,
+    /// newest last, so a new one is reported once (REQ-047 R-6).
+    #[serde(default)]
+    pub addresses: Vec<String>,
+}
+
+/// How phones reach the bridge (REQ-047).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PhoneMode {
+    /// Plain HTTP with the bridge's own protocol (REQ-047).
+    NoCertificate,
+    /// HTTPS under the bridge's root certificate (REQ-036); what a book
+    /// from before REQ-047 keeps.
+    #[default]
+    Certificate,
 }
 
 /// What `phones.json` keeps: the switch and the paired phones.
@@ -184,8 +218,42 @@ pub struct PhoneBook {
     pub port: Option<u16>,
     #[serde(default)]
     pub devices: Vec<Device>,
+    /// Absent in a book saved before REQ-047: such a bridge keeps
+    /// certificate mode (M-2).
+    #[serde(default)]
+    pub mode: Option<PhoneMode>,
 }
 impl PhoneBook {
+    /// The mode in force: a book from before REQ-047 keeps certificate mode.
+    pub fn mode(&self) -> PhoneMode {
+        self.mode.unwrap_or(PhoneMode::Certificate)
+    }
+    /// A new bridge's book (no `phones.json`): no-certificate mode (M-2).
+    pub fn fresh() -> Self {
+        Self {
+            mode: Some(PhoneMode::NoCertificate),
+            ..Self::default()
+        }
+    }
+    /// The book after a confirmed mode change: every phone unpaired (M-3).
+    pub fn with_mode(&self, mode: PhoneMode) -> Self {
+        Self {
+            mode: Some(mode),
+            devices: Vec::new(),
+            ..self.clone()
+        }
+    }
+    /// Turns sending as the user on or off for one phone (A-2).
+    pub fn send_as_user(&self, id: Uuid, enabled: bool) -> Result<PhoneBook, PhoneError> {
+        let mut next = self.clone();
+        let device = next
+            .devices
+            .iter_mut()
+            .find(|d| d.id == id)
+            .ok_or(PhoneError::NoSuchDevice)?;
+        device.send_as_user = enabled;
+        Ok(next)
+    }
     pub fn port(&self) -> u16 {
         self.port.unwrap_or(DEFAULT_PORT)
     }
@@ -227,6 +295,26 @@ impl PhoneBook {
             device.last_seen = Some(now);
         }
         Some(next)
+    }
+    /// How many sign-in addresses a phone keeps.
+    pub const ADDRESSES: usize = 16;
+    /// A no-certificate sign-in from `address` (REQ-047 R-6): the book with
+    /// the use recorded, and whether this phone has not used the address
+    /// before (its pairing address counts as used).
+    pub fn signed_in(&self, id: Uuid, now: u64, address: &str) -> (PhoneBook, bool) {
+        let mut next = self.clone();
+        let Some(device) = next.devices.iter_mut().find(|d| d.id == id) else {
+            return (next, false);
+        };
+        let new = device.last_address.as_deref() != Some(address)
+            && !device.addresses.iter().any(|a| a == address);
+        device.addresses.retain(|a| a != address);
+        device.addresses.push(address.to_owned());
+        let excess = device.addresses.len().saturating_sub(Self::ADDRESSES);
+        device.addresses.drain(..excess);
+        device.last_seen = Some(now);
+        device.last_address = Some(address.to_owned());
+        (next, new)
     }
     /// Records a use; the book is saved only when this changes it.
     pub fn seen(&self, id: Uuid, now: u64, address: &str) -> PhoneBook {
@@ -371,6 +459,8 @@ impl Offer {
             paired_at: now,
             last_seen: Some(now),
             last_address: Some(candidate.address.clone()),
+            send_as_user: false,
+            addresses: Vec::new(),
         })?;
         let paired = Offer {
             state: OfferState::Paired {

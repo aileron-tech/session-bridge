@@ -61,6 +61,10 @@ resvg = { version = "0.50.0", default-features = false }
 tao = "0.38.0"
 tray-icon = "0.27.0"
 
+[build-dependencies]
+# Checks the phone app's vendored crypto library against its hashes (REQ-047).
+sha2 = "0.11.2"
+
 [dev-dependencies]
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
 proptest = "1.12.0"

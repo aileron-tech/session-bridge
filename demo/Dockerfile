@@ -9,6 +9,7 @@ ENV RUSTUP_TOOLCHAIN=1.95.0
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY .cargo .cargo
+COPY build.rs ./
 COPY src src
 RUN cargo build --locked --release \
     && cp target/release/session-bridge /session-bridge \

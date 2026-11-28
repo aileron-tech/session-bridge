@@ -1,0 +1,91 @@
+{
+  "inputs": {
+    "bridge_seed": "1111111111111111111111111111111111111111111111111111111111111111",
+    "challenge": "5555555555555555555555555555555555555555555555555555555555555555",
+    "code": "000102030405060708090a0b0c0d0e0f",
+    "eph_b": "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+    "eph_b_private": "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb",
+    "eph_p": "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+    "eph_p_private": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+    "n": 1,
+    "name": "Test iPhone",
+    "nonce_b": "4444444444444444444444444444444444444444444444444444444444444444",
+    "nonce_p": "3333333333333333333333333333333333333333333333333333333333333333",
+    "origin": "192.168.1.123:47822",
+    "phone_seed": "2222222222222222222222222222222222222222222222222222222222222222",
+    "reply_plaintext": "{\"status\":200,\"body\":{\"result\":\"sessions\",\"sessions\":[]}}",
+    "request_plaintext": "{\"method\":\"list\",\"sender\":null,\"project\":null}",
+    "session_id": "66666666666666666666666666666666",
+    "shared": "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"
+  },
+  "negative": [
+    {
+      "call": "{\"v\":1,\"s\":\"ZmZmZmZmZmZmZmZmZmZmZg\",\"n\":1,\"c\":\"lXj4A_qdmoaNc4IJz-8ttceh6LYdT4Ja3eEURopy4uIuvXV0VGzFqFF0sF9U1A3DwJLpA_unVz2NwoV3Omc\",\"sig\":\"XmbKBMkgHQJ5XeuH-BImw4lsHFT4z3SR7g2IC__RmzsOJ6NmCbsqYRfkaQ1-pk5okr9DtX2jV1X6OLqK5dvhDg\"}",
+      "case": "c_req with its first bit flipped",
+      "error": "bad tag"
+    },
+    {
+      "call": "{\"v\":1,\"s\":\"ZmZmZmZmZmZmZmZmZmZmZg\",\"n\":1,\"c\":\"lHj4A_qdmoaNc4IJz-8ttceh6LYdT4Ja3eEURopy4uIuvXV0VGzFqFF0sF9U1A3DwJLpA_unVz2NwoV3Omc\",\"sig\":\"w0PDk1jiVrYwGrCJetzGKZTHY3LJLJu_XsLjuVh_Z6fI33O-kKW-HY2m-oo17KFDqgoJeM8HX-o3s_kAAa5tBA\"}",
+      "case": "sig_req over the reply label",
+      "error": "bad signature"
+    },
+    {
+      "call": "{\"c\":\"lHj4A_qdmoaNc4IJz-8ttceh6LYdT4Ja3eEURopy4uIuvXV0VGzFqFF0sF9U1A3DwJLpA_unVz2NwoV3Omc\",\"n\":0,\"s\":\"ZmZmZmZmZmZmZmZmZmZmZg\",\"sig\":\"XmbKBMkgHQJ5XeuH-BImw4lsHFT4z3SR7g2IC__RmzsOJ6NmCbsqYRfkaQ1-pk5okr9DtX2jV1X6OLqK5dvhDg\",\"v\":1}",
+      "case": "n = 0",
+      "error": "invalid counter"
+    },
+    {
+      "call": "{\"c\":\"lHj4A_qdmoaNc4IJz-8ttceh6LYdT4Ja3eEURopy4uIuvXV0VGzFqFF0sF9U1A3DwJLpA_unVz2NwoV3Omc\",\"n\":9007199254740992,\"s\":\"ZmZmZmZmZmZmZmZmZmZmZg\",\"sig\":\"XmbKBMkgHQJ5XeuH-BImw4lsHFT4z3SR7g2IC__RmzsOJ6NmCbsqYRfkaQ1-pk5okr9DtX2jV1X6OLqK5dvhDg\",\"v\":1}",
+      "case": "n = 2^53",
+      "error": "counter out of range"
+    },
+    {
+      "b64u": "AQI=",
+      "case": "padded base64url",
+      "error": "invalid base64url"
+    },
+    {
+      "case": "code text with non-zero pad bits",
+      "code_text": "000G40R40M30E209185GR38E11",
+      "error": "invalid pairing code"
+    },
+    {
+      "case": "phone name with a leading space",
+      "error": "invalid phone name",
+      "name": " Test iPhone"
+    }
+  ],
+  "outputs": {
+    "H_open": "fc9af9beba320743d82425fa6e70b3ff8445a280642c466491df55f8a24f5692",
+    "Kc": "ee42f6fabb447fcaf330ce975624e625e08ce3b2c4ae9f02e95994339961f0de",
+    "M_ok": "0000000d73622d6f70656e2d6f6b20763100000020fc9af9beba320743d82425fa6e70b3ff8445a280642c466491df55f8a24f569200000020de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f0000001066666666666666666666666666666666",
+    "M_open": "0000000a73622d6f70656e2076310000002010ba682c8ad13513971e8b56881aab8bd702bb807796eca81932c735a94d6e6d000000208520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a000000205555555555555555555555555555555555555555555555555555555555555555000000133139322e3136382e312e3132333a3437383232",
+    "T": "a61cd991973d4e23ce2eda335903c3fc3018a32fa213947daf3c92bde8629998",
+    "aad_rep": "0000000973622d72657020763100000010666666666666666666666666666666660000000000000001",
+    "aad_req": "0000000973622d72657120763100000010666666666666666666666666666666660000000000000001",
+    "bridge_pub": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+    "c_rep": "d27769d720ebd339f89d9eaba3824e300bee3dff795d8fd4c85fdceccb6b3cb2f2b01e12e2a18f265d31fe9bf680cd88bf9c71f4e5b5a4e6bc982b2434a7ed126e2764baaa84d1a951",
+    "c_req": "9478f803fa9d9a868d738209cfef2db5c7a1e8b61d4f825adde114468a72e2e22ebd7574546cc5a85174b05f54d40dc3c092e903fba7573d8dc285773a67",
+    "call": "{\"v\":1,\"s\":\"ZmZmZmZmZmZmZmZmZmZmZg\",\"n\":1,\"c\":\"lHj4A_qdmoaNc4IJz-8ttceh6LYdT4Ja3eEURopy4uIuvXV0VGzFqFF0sF9U1A3DwJLpA_unVz2NwoV3Omc\",\"sig\":\"XmbKBMkgHQJ5XeuH-BImw4lsHFT4z3SR7g2IC__RmzsOJ6NmCbsqYRfkaQ1-pk5okr9DtX2jV1X6OLqK5dvhDg\"}",
+    "call_reply": "{\"v\":1,\"n\":1,\"c\":\"0ndp1yDr0zn4nZ6ro4JOMAvuPf95XY_UyF_c7MtrPLLysB4S4qGPJl0x_pv2gM2Iv5xx9OW1pOa8mCskNKftEm4nZLqqhNGpUQ\",\"sig\":\"xW2IqXZkLTJLQKEvKSVRCnby5p4wen4DIdCYQIA45KFsZa_IkBaVMqcuEbczXVmGsdjM557fgTD8LwNciEoqAg\"}",
+    "code_text": "000G-40R4-0M30-E209-185G-R38E-1W",
+    "fp": "ELpoLIrRNROXHotWiBqri9cCu4B3luyoGTLHNalNbm0",
+    "k_b2p": "928787a6886bbffb342fbefa5a72b0889ce84d6fe3526589f6e1d42b6f59af7d",
+    "k_p2b": "a6f65588d04fffcc56fabc731621f89cd84bcdfe1c5ab7878bf837d88754262f",
+    "mac_b": "f08effeb6dcb816cb388de98d38bd35383b7cbd9771a0912dd2c7f6e52ead0e6",
+    "mac_p": "f6bf828bc9141a2b0a0558c1a02482a4253d03bb26dd708fc14d18545c648eab",
+    "nonce_1": "000000000000000000000001",
+    "open_reply": "{\"eph\":\"3p7bfXt9wbTTW2HC7OQ1Nz-DQ8hbeGdNrfx-FG-IK08\",\"s\":\"ZmZmZmZmZmZmZmZmZmZmZg\",\"sig\":\"ogDtQ3RLT113CIZ4n7hqpCFDD-r7IAsgFoqVYWAVp2WJFz4uu5c9FOVC_Gsj8ZqJmekUxK0BikY5rD0uPholCQ\",\"v\":1}",
+    "open_request": "{\"challenge\":\"VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU\",\"eph\":\"hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo\",\"phone\":\"EyW4UMKHGRbq4gPw78PImH9k5ePNsnZ55tH6l4CDV-Y\",\"sig\":\"FG5Q1C1-aG3g6jpE4oD3jC7GS7ayx5i21H9ioW6iPIynynqy4x30sTnuAb_eCSflrZlFNjGIPVIQq2AXcK_4DQ\",\"v\":1}",
+    "pair_ok_sig": "833362d96074d37d25eb31dfac69f563c22ced91ac321fddaf8a7db26a9acb9545a681f5be4f2218efb3660e81b0d5085a6bf1608f110b616123856619547700",
+    "phone_id": "EyW4UMKHGRbq4gPw78PImH9k5ePNsnZ55tH6l4CDV-Y",
+    "phone_pub": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+    "salt": "d5b778db0d73ceb360c0bd736b7ed605bdfc5e4b77681c7d04d0d026b6ae840b",
+    "sig_b": "a200ed43744b4f5d770886789fb86aa421430feafb200b20168a95616015a76589173e2ebb973d14e542fc6b23f19a8999e914c4ad018a4639ac3d2e3e1a2509",
+    "sig_p": "146e50d42d7e686de0ea3a44e280f78c2ec64bb6b2c798b6d47f62a16ea23c8ca7ca7ab2e31df4b139ee01bfde0927e5ad99453631883d5210ab601770aff80d",
+    "sig_rep": "c56d88a976642d324b40a12f2925510a76f2e69e307a7e0321d098408038e4a16c65afc890169532a72e11b7335d5986b1d8cce79edf8130fc2f035c884a2a02",
+    "sig_req": "5e66ca04c9201d02795deb87f81226c3896c1c54f8cf7491ee0d880bffd19b3b0e27a36609bb2a6117e4690d7ea64e6892bf43b57da35755fa38ba8ae5dbe10e",
+    "status_mac": "79d4a0deb29f89062907cc9eeae9a487c3254879c182b134d5a7424b2159e587"
+  },
+  "version": 1
+}

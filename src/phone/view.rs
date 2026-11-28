@@ -1,13 +1,19 @@
 //! What the admin page shows about phone access (REQ-036). Pure, apart from
 //! drawing QR codes.
 use super::model::{
-    MAX_DEVICES, Offer, OfferState, PhoneBook, hex_fingerprint, short_hex_fingerprint,
+    MAX_DEVICES, OFFER_SECONDS, Offer, OfferState, PhoneBook, PhoneMode, hex_fingerprint,
+    short_hex_fingerprint,
 };
+#[cfg(not(windows))]
+use super::plain::{pairing, wire};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhonesView {
+    /// How phones reach the bridge (REQ-047).
+    #[serde(default)]
+    pub mode: PhoneMode,
     pub enabled: bool,
     pub listening: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -48,6 +54,10 @@ pub struct OfferView {
     pub links: Vec<LinkView>,
     pub expires_in: u64,
     pub state: OfferStateView,
+    /// No-certificate mode: the bridge key's fingerprint, shown as text
+    /// beside the QR (REQ-047 P-1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
 }
 
 /// A link for one of this laptop's addresses, with its QR code.
@@ -62,8 +72,18 @@ pub struct LinkView {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum OfferStateView {
     Waiting,
-    Scanned { device_name: String, key: String },
-    Paired { device_id: Uuid },
+    Scanned {
+        device_name: String,
+        key: String,
+    },
+    /// No-certificate mode: both MACs verified; `key` is the phone's id.
+    Confirmed {
+        device_name: String,
+        key: String,
+    },
+    Paired {
+        device_id: Uuid,
+    },
     Declined,
     Expired,
     Failed,
@@ -80,6 +100,13 @@ pub struct DeviceView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_address: Option<String>,
     pub sessions: usize,
+    /// No-certificate mode: whether this phone may send as the user.
+    #[serde(default)]
+    pub send_as_user: bool,
+    /// No-certificate mode: SHA-256 of the phone's key, base64url, as the
+    /// phone shows it while pending.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub phone_id: String,
 }
 
 /// The listener's state as the service sees it.
@@ -181,6 +208,7 @@ pub fn phones_view(input: ViewInput<'_>) -> PhonesView {
             links,
             code: offer.code.display(),
             expires_in: offer.expires_in(input.now),
+            fingerprint: None,
             state: match &offer.state {
                 OfferState::Waiting => OfferStateView::Waiting,
                 OfferState::Scanned(candidate) => OfferStateView::Scanned {
@@ -197,6 +225,7 @@ pub fn phones_view(input: ViewInput<'_>) -> PhonesView {
         }
     });
     PhonesView {
+        mode: input.book.mode(),
         enabled: input.book.enabled,
         listening: input.runtime.listening,
         problem: input.runtime.problem.clone(),
@@ -222,8 +251,76 @@ pub fn phones_view(input: ViewInput<'_>) -> PhonesView {
                 last_seen: d.last_seen,
                 last_address: d.last_address.clone(),
                 sessions: (input.sessions)(d.id),
+                send_as_user: d.send_as_user,
+                phone_id: if d.key.is_ed25519() {
+                    phone_id(d.key.raw())
+                } else {
+                    String::new()
+                },
             })
             .collect(),
         max_devices: MAX_DEVICES,
+    }
+}
+
+/// A no-certificate phone's id: SHA-256 of its key, base64url (REQ-047).
+pub fn phone_id(key: &[u8]) -> String {
+    use sha2::Digest;
+    data_encoding::BASE64URL_NOPAD.encode(&sha2::Sha256::digest(key))
+}
+
+/// The no-certificate pairing URL for one address (REQ-047 P-1): plain HTTP
+/// on the phone port, the code and the bridge fingerprint in the fragment.
+pub fn plain_pair_url(address: &str, port: u16, code: &str, fp: &str) -> String {
+    format!("http://{address}:{port}/pair#c={code}&k={fp}")
+}
+
+/// The open no-certificate offer as the admin page shows it.
+#[cfg(not(windows))]
+pub fn plain_offer_view(
+    offer: &pairing::Offer,
+    names: &[String],
+    port: u16,
+    fp: &str,
+    now: u64,
+) -> OfferView {
+    let deadline = match &offer.state {
+        pairing::State::Waiting | pairing::State::Started(_) => {
+            Some(offer.created_at + OFFER_SECONDS)
+        }
+        pairing::State::Confirmed { at, .. } => Some(at + OFFER_SECONDS),
+        _ => None,
+    };
+    let expired = deadline.is_some_and(|d| now >= d);
+    let code = wire::code_text(&offer.code);
+    let links: Vec<LinkView> = if deadline.is_some() && !expired {
+        names
+            .iter()
+            .map(|name| link(name, plain_pair_url(name, port, &code.replace('-', ""), fp)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    OfferView {
+        id: offer.id,
+        url: links.first().map(|l| l.url.clone()).unwrap_or_default(),
+        qr: links.first().map(|l| l.qr.clone()).unwrap_or_default(),
+        links,
+        code,
+        expires_in: deadline.map_or(0, |d| d.saturating_sub(now)),
+        fingerprint: Some(fp.to_owned()),
+        state: match &offer.state {
+            _ if expired => OfferStateView::Expired,
+            pairing::State::Waiting | pairing::State::Started(_) => OfferStateView::Waiting,
+            pairing::State::Confirmed { started, .. } => OfferStateView::Confirmed {
+                device_name: started.name.clone(),
+                key: wire::fingerprint(&started.phone_pub),
+            },
+            pairing::State::Paired { device_id, .. } => OfferStateView::Paired {
+                device_id: *device_id,
+            },
+            pairing::State::Declined { .. } => OfferStateView::Declined,
+            pairing::State::Failed => OfferStateView::Failed,
+        },
     }
 }

@@ -468,6 +468,19 @@ pub enum Request {
     PhoneUnpair {
         device_id: uuid::Uuid,
     },
+    /// Change how phones reach the bridge (REQ-047); admin page only, after
+    /// the user confirmed. `from` is the mode the page showed: a stale page
+    /// is refused. Unpairs every phone and ends their sessions.
+    PhoneMode {
+        mode: crate::phone::model::PhoneMode,
+        from: crate::phone::model::PhoneMode,
+    },
+    /// Let one phone send as the user in no-certificate mode (REQ-047 A-2);
+    /// admin page only.
+    PhoneSendAsUser {
+        device_id: uuid::Uuid,
+        enabled: bool,
+    },
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]

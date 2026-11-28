@@ -13,12 +13,14 @@
   <link rel="icon" href="/icon.svg">
   <link rel="apple-touch-icon" href="/icon.svg">
   <link rel="stylesheet" href="/phone.css">
+  <!--importmap-->
   <script src="/phone.js" defer></script>
 </head>
 <body>
   <header class="bar">
     <button id="back" class="bar__back" type="button" hidden aria-label="Back to conversations">Back</button>
     <h1 id="title" class="bar__title">session-bridge</h1>
+    <span id="mode" class="bar__mode" hidden>No certificate mode</span>
   </header>
   <p id="offline" class="banner" role="status" hidden>No connection to the laptop. Retrying while the app is open.</p>
   <p id="error" class="banner banner--error" role="alert" hidden></p>
@@ -35,6 +37,16 @@
         <input id="pair-name" name="name" maxlength="40" required>
         <button type="submit">Pair</button>
       </form>
+      <div id="pair-plain" hidden>
+        <p>On the laptop, open the admin page, Peers, Phone access, and choose "Pair a phone". Scan the QR code it shows with this phone's camera.</p>
+        <p class="hint">Using this app from the Home Screen? It keeps its own storage, so pair it here: on the pairing page the QR code opened, open "Pair the Home Screen app instead", copy the link, and paste it below. The link works once, within 2 minutes.</p>
+        <form id="pair-link-form" class="form">
+          <label for="pair-link">Pairing page address</label>
+          <input id="pair-link" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+          <button type="submit">Pair this app</button>
+        </form>
+        <p class="hint">If the laptop's address changes, pair again from a new code.</p>
+      </div>
     </section>
 
     <section id="confirm" class="pane" hidden aria-labelledby="confirm-title">

@@ -168,6 +168,8 @@ fn allowed(request: &Request) -> bool {
             | Request::PhoneOffer
             | Request::PhoneConfirm { .. }
             | Request::PhoneUnpair { .. }
+            | Request::PhoneMode { .. }
+            | Request::PhoneSendAsUser { .. }
     )
 }
 

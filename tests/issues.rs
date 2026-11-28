@@ -445,7 +445,7 @@ async fn the_user_moves_cards_on_the_admin_page() {
             })
             .await,
     );
-    assert!(socket.contains("Only the admin page"), "{socket}");
+    assert!(socket.contains("moves cards"), "{socket}");
 
     // The folder moves away: its issues stay, read-only (AC-9c).
     let moved_to = s.folder.with_file_name("shop-moved");

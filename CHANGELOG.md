@@ -7,6 +7,13 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Changes
 
+- Phone access without a certificate: a new bridge offers a "No
+  certificate" mode (plain HTTP on port 47822, pairing by QR code with both
+  sides proving the code, every request and reply encrypted and signed per
+  session). In this mode a phone reads but edits no roles or schedules, and
+  sends as you only after you allow it for that phone; signing in from a new
+  address shows a notification. Upgraded bridges stay in certificate mode
+  until you switch on the Peers tab; switching unpairs every phone.
 - Sessions you or a root agent start are told to run long jobs (builds,
   test suites, watches, servers) in the background by default, so your
   messages are never stuck behind a command.

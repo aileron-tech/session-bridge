@@ -653,7 +653,29 @@ for a new one.
 
 ### Phone access (macOS and Linux)
 
-Turn on **Phone access** on the Peers tab to use a phone on the same network:
+Phone access has two modes, chosen on the admin page's Peers tab: **No
+certificate** (the default for a new bridge) and **Certificate (strongest)**.
+An upgraded bridge that already had phone settings or a paired phone stays in
+certificate mode until you switch on the Peers tab. Changing the mode asks
+for confirmation and unpairs every phone.
+
+**No certificate.** The bridge serves the phone app over plain HTTP on port
+47822 (the HTTPS port is closed) to this local network only. The phone pairs
+by scanning the QR code: the code and the bridge's key fingerprint stay in
+the link's fragment and are never sent; both sides prove they know the code
+and the phone's key is pinned once you accept the phone on the laptop. Every
+request and reply is encrypted and signed with keys of that session (15
+minutes idle, 2 hours at most; a pairing lasts 30 days). A phone can read
+sessions, messages, channels, projects, roles and schedules; it cannot edit
+roles or schedules, and it sends as you only after you turn sending on for
+that phone. A phone signing in from a new address shows a notification. The
+risk: someone who can rewrite this network's traffic while the phone app
+loads can run their own script in it, read what it shows, and act as the
+phone (also as you, when sending is on) until you unpair it; the admin page
+shows this before you turn phone access on. Only certificate mode closes
+that gap.
+
+**Certificate.** Turn on **Phone access** on the Peers tab to use a phone on the same network:
 read and send chat and channel messages, and edit schedules and roles. Install
 the bridge's certificate on the phone once (compare the fingerprint the phone
 shows with the one on the page), then pair with the one-time code and accept

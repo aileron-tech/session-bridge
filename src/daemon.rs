@@ -199,6 +199,14 @@ impl Control {
     pub async fn call(&self, request: Request) -> Reply {
         if matches!(
             request,
+            Request::Issues { .. } | Request::Issue { .. } | Request::UserMoveIssue { .. }
+        ) {
+            return Reply::Error {
+                message: "Only the admin page reads the board and moves cards as the user".into(),
+            };
+        }
+        if matches!(
+            request,
             Request::UserSend { .. }
                 | Request::ChannelSend { .. }
                 | Request::ChannelDefault { .. }
@@ -213,9 +221,6 @@ impl Control {
                 | Request::SpawnPreview { .. }
                 | Request::ProjectMaster { .. }
                 | Request::ProjectStar { .. }
-                | Request::Issues { .. }
-                | Request::Issue { .. }
-                | Request::UserMoveIssue { .. }
                 | Request::RemoveWaiting { .. }
                 | Request::ImportAliases
                 | Request::Phones
@@ -223,6 +228,8 @@ impl Control {
                 | Request::PhoneOffer
                 | Request::PhoneConfirm { .. }
                 | Request::PhoneUnpair { .. }
+                | Request::PhoneMode { .. }
+                | Request::PhoneSendAsUser { .. }
         ) {
             return Reply::Error {
                 message: "Only the admin page sends messages as the user".into(),
@@ -638,7 +645,9 @@ impl Control {
             | Request::PhoneAccess { .. }
             | Request::PhoneOffer
             | Request::PhoneConfirm { .. }
-            | Request::PhoneUnpair { .. }) => {
+            | Request::PhoneUnpair { .. }
+            | Request::PhoneMode { .. }
+            | Request::PhoneSendAsUser { .. }) => {
                 let label = self.lan.view().await?.network.host;
                 self.phone.answer(request, self.clone(), &label).await?
             }
@@ -1916,7 +1925,9 @@ impl Bridge {
             | Request::PhoneAccess { .. }
             | Request::PhoneOffer
             | Request::PhoneConfirm { .. }
-            | Request::PhoneUnpair { .. } => {
+            | Request::PhoneUnpair { .. }
+            | Request::PhoneMode { .. }
+            | Request::PhoneSendAsUser { .. } => {
                 anyhow::bail!("Handled outside the message loop")
             }
             // The user removes a waiting message (REQ-035): it is marked

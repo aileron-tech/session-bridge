@@ -107,6 +107,9 @@ pub struct Shared {
     pub replays: Mutex<Replays>,
     /// This laptop's LAN addresses, read again at most every 10 s.
     addresses: Mutex<Cached<Vec<std::net::Ipv4Addr>>>,
+    /// No-certificate mode's key, offer and sessions (REQ-047).
+    #[cfg(not(windows))]
+    pub plain: super::plain::state::PlainState,
 }
 impl Shared {
     /// This laptop's LAN addresses, the default route's first: read again
@@ -128,6 +131,8 @@ impl Shared {
     /// Ends every session of `device`, or all with `None`.
     pub fn end_sessions(&self, device: Option<Uuid>) {
         lock(&self.sessions).retain(|_, s| device.is_some_and(|d| s.device != d));
+        #[cfg(not(windows))]
+        self.plain.end_sessions(device);
     }
     pub fn host(&self) -> String {
         lock(&self.host).clone()
@@ -142,21 +147,47 @@ impl Shared {
         }
         let sessions = lock(&self.sessions).clone();
         let host = self.host();
-        phones_view(ViewInput {
+        #[cfg(not(windows))]
+        let plain_sessions = lock(&self.plain.sessions).clone();
+        let mut view = phones_view(ViewInput {
             book: &book,
             offer: offer.as_ref(),
             runtime: &runtime,
             host: &host,
             sessions: &|id| {
-                sessions
-                    .values()
-                    .filter(|s| {
-                        s.device == id && super::model::session_valid(s.created, s.last, now)
-                    })
-                    .count()
+                #[cfg(not(windows))]
+                let plain = plain_sessions.count(id, now);
+                #[cfg(windows)]
+                let plain = 0;
+                plain
+                    + sessions
+                        .values()
+                        .filter(|s| {
+                            s.device == id && super::model::session_valid(s.created, s.last, now)
+                        })
+                        .count()
             },
             now,
-        })
+        });
+        // No-certificate mode (REQ-047): its own offer, no certificate.
+        #[cfg(not(windows))]
+        if book.mode() == super::model::PhoneMode::NoCertificate {
+            view.fingerprint = String::new();
+            view.fingerprint_short = String::new();
+            view.profile_url = None;
+            view.profile_qr = None;
+            view.profile_links = Vec::new();
+            let names: Vec<String> = if view.addresses.is_empty() {
+                vec![host.clone()]
+            } else {
+                view.addresses.clone()
+            };
+            let fp = self.plain.fingerprint().unwrap_or_default();
+            view.offer = lock(&self.plain.offer).as_ref().map(|offer| {
+                super::view::plain_offer_view(offer, &names, book.port().wrapping_add(1), &fp, now)
+            });
+        }
+        view
     }
 }
 
@@ -179,10 +210,12 @@ impl PhoneService {
         {
             eprintln!("Old phone certificate not removed: {e}");
         }
+        // A bridge with no phone settings starts in no-certificate mode;
+        // one with settings keeps what it had (REQ-047 M-2).
         let book: PhoneBook = if file.exists() {
             store::read_json(&file)?
         } else {
-            PhoneBook::default()
+            PhoneBook::fresh()
         };
         Ok(Self {
             shared: Arc::new(Shared {
@@ -197,6 +230,8 @@ impl PhoneService {
                 limits: Mutex::default(),
                 replays: Mutex::default(),
                 addresses: Mutex::default(),
+                #[cfg(not(windows))]
+                plain: super::plain::state::PlainState::new(state),
             }),
             notify,
             #[cfg(not(windows))]
@@ -228,9 +263,18 @@ impl PhoneService {
     async fn start(&self, control: Control) -> Result<()> {
         let mut running = self.running.lock().await;
         if let Some(previous) = running.take() {
-            previous.stop();
+            previous.shut_down().await;
         }
-        let result = super::server::start(self.shared.clone(), control).await;
+        let plain = lock(&self.shared.book).mode() == super::model::PhoneMode::NoCertificate;
+        let result = if plain {
+            super::plain::serve::start(self.shared.clone(), control, self.notify)
+                .await
+                .map(|server| (server, None))
+        } else {
+            super::server::start(self.shared.clone(), control)
+                .await
+                .map(|(server, cert)| (server, Some(cert)))
+        };
         let mut runtime = lock(&self.shared.runtime);
         match result {
             Ok((server, cert_der)) => {
@@ -239,7 +283,7 @@ impl PhoneService {
                     listening: true,
                     problem: None,
                     addresses: Vec::new(),
-                    cert_der: Some(cert_der),
+                    cert_der,
                 };
                 Ok(())
             }
@@ -259,13 +303,45 @@ impl PhoneService {
     async fn stop(&self) {
         #[cfg(not(windows))]
         if let Some(server) = self.running.lock().await.take() {
-            server.stop();
+            server.shut_down().await;
         }
         self.shared.end_sessions(None);
         *lock(&self.shared.offer) = None;
+        #[cfg(not(windows))]
+        {
+            *lock(&self.shared.plain.offer) = None;
+        }
         let mut runtime = lock(&self.shared.runtime);
         runtime.listening = false;
         runtime.problem = None;
+    }
+    /// The user accepted or declined a no-certificate phone (REQ-047 P-5).
+    #[cfg(not(windows))]
+    fn decide_plain(&self, id: Uuid, accept: bool) -> Result<()> {
+        let mut offer = lock(&self.shared.plain.offer);
+        let current = offer
+            .as_ref()
+            .filter(|o| o.id == id)
+            .ok_or(PhoneError::NoOffer)?;
+        let book = lock(&self.shared.book).clone();
+        let (next_offer, next_book) = current.decide(accept, Uuid::new_v4(), &book, now())?;
+        if next_book != book {
+            self.shared.save_book(next_book)?;
+        }
+        if let super::plain::pairing::State::Paired { device_id, .. } = &next_offer.state
+            && let Some(device) = lock(&self.shared.book).device(*device_id)
+        {
+            let body = format!(
+                "{} can now read your messages. Unpair it on the admin page if this was not you.",
+                device.name
+            );
+            let enabled = self.notify;
+            tokio::spawn(
+                async move { crate::lan::notify::show(enabled, "Phone paired", &body).await },
+            );
+        }
+        *offer = Some(next_offer);
+        Ok(())
     }
     /// The admin page's phone requests; anything else is an error.
     pub async fn answer(&self, request: Request, control: Control, label: &str) -> Result<Reply> {
@@ -293,8 +369,26 @@ impl PhoneService {
                     lock(&self.shared.runtime).listening,
                     "Turn phone access on first"
                 );
+                #[cfg(not(windows))]
+                if lock(&self.shared.book).mode() == super::model::PhoneMode::NoCertificate {
+                    let code = random_bytes::<{ super::plain::wire::CODE_LEN }>()?;
+                    *lock(&self.shared.plain.offer) = Some(super::plain::pairing::Offer::new(
+                        Uuid::new_v4(),
+                        code,
+                        now(),
+                    ));
+                    return Ok(Reply::Phones {
+                        phones: self.shared.view(),
+                    });
+                }
                 let code = PairingCode::from_bytes(random_bytes::<CODE_BYTES>()?);
                 *lock(&self.shared.offer) = Some(Offer::new(Uuid::new_v4(), code, now()));
+            }
+            #[cfg(not(windows))]
+            Request::PhoneConfirm { id, accept }
+                if lock(&self.shared.book).mode() == super::model::PhoneMode::NoCertificate =>
+            {
+                self.decide_plain(id, accept)?;
             }
             Request::PhoneConfirm { id, accept } => {
                 let mut offer = lock(&self.shared.offer);
@@ -323,6 +417,29 @@ impl PhoneService {
                     });
                 }
                 *offer = Some(next_offer);
+            }
+            Request::PhoneMode { mode, from } => {
+                let book = lock(&self.shared.book).clone();
+                anyhow::ensure!(
+                    book.mode() == from,
+                    "Phone access changed meanwhile: reload the page"
+                );
+                if mode != from {
+                    self.shared.save_book(book.with_mode(mode))?;
+                    self.shared.end_sessions(None);
+                    *lock(&self.shared.offer) = None;
+                    #[cfg(not(windows))]
+                    {
+                        *lock(&self.shared.plain.offer) = None;
+                    }
+                    if book.enabled {
+                        self.start(control).await?;
+                    }
+                }
+            }
+            Request::PhoneSendAsUser { device_id, enabled } => {
+                let next = lock(&self.shared.book).send_as_user(device_id, enabled)?;
+                self.shared.save_book(next)?;
             }
             Request::PhoneUnpair { device_id } => {
                 let next = lock(&self.shared.book).remove(device_id)?;

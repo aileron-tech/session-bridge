@@ -301,6 +301,7 @@ fn view_links_per_address() {
         enabled: true,
         port: Some(47821),
         devices: Vec::new(),
+        mode: None,
     };
     let runtime = Runtime {
         listening: true,

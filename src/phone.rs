@@ -19,6 +19,8 @@ pub mod api;
 #[cfg(not(windows))]
 pub mod crypto;
 #[cfg(not(windows))]
+pub mod plain;
+#[cfg(not(windows))]
 pub mod server;
 
 #[cfg(test)]

@@ -222,6 +222,10 @@ async fn phone_pairs_signs_in_and_calls_the_allowlist() {
     let mut a = Node::new("a", Some(&inbox_path));
     a.start().await;
     let page = AdminPage::open(&a).await;
+    // Certificate mode is opt-in since REQ-047: these REQ-036 tests choose
+    // it first, as a fresh bridge starts in no-certificate mode (AC-1).
+    page.ok(json!({"method": "phone_mode", "mode": "certificate", "from": "no_certificate"}))
+        .await;
 
     // Off by default; only the admin page manages phones.
     let phones = page.ok(json!({"method": "phones"})).await;
@@ -549,6 +553,10 @@ async fn install_page_and_the_airdrop_profile() {
     let mut a = Node::new("a", None);
     a.start().await;
     let page = AdminPage::open(&a).await;
+    // Certificate mode is opt-in since REQ-047: these REQ-036 tests choose
+    // it first, as a fresh bridge starts in no-certificate mode (AC-1).
+    page.ok(json!({"method": "phone_mode", "mode": "certificate", "from": "no_certificate"}))
+        .await;
     let admin = SocketAddr::from(([127, 0, 0, 1], page.port));
     let token = format!("Authorization: Bearer {}\r\n", page.token);
     let admin_host = format!("Host: 127.0.0.1:{}\r\n", page.port);

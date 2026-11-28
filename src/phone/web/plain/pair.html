@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Pair this phone - session-bridge</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/phone.css">
+  <!--importmap-->
+  <script type="module" src="/plain/pair.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <h1 class="bar__title">session-bridge</h1>
+    <span class="bar__mode">No certificate mode</span>
+  </header>
+  <main class="main">
+    <section class="pane" aria-labelledby="pair-title">
+      <h2 id="pair-title">Pair this phone</h2>
+      <form id="pair-form" class="form" hidden>
+        <label for="pair-name">Name of this phone</label>
+        <input id="pair-name" name="name" maxlength="40" autocomplete="off" required>
+        <button type="submit">Pair</button>
+      </form>
+      <details id="pair-elsewhere" hidden>
+        <summary>Pair the Home Screen app instead</summary>
+        <p class="hint">A Home Screen app keeps its own storage. Don't pair here: touch and hold the link, Select All, Copy, then open the app and paste it on its pairing screen. It works once, within 2 minutes.</p>
+        <label for="pair-link-text" class="visually-hidden">Pairing link</label>
+        <input id="pair-link-text" readonly>
+      </details>
+      <p id="pair-state" role="status"></p>
+      <div id="pair-check" hidden>
+        <p>On the laptop, accept this phone only if it shows the same fingerprint:</p>
+        <p class="key key--small" id="pair-phone-id"></p>
+      </div>
+      <p id="error" class="banner banner--error" role="alert" hidden></p>
+      <p><a id="pair-open" href="/" hidden>Open the app</a></p>
+      <p class="hint">The pairing code stays on this phone: it is in the part of the address after "#", which is never sent. If the laptop's address changes, pair again from a new code.</p>
+    </section>
+  </main>
+</body>
+</html>
