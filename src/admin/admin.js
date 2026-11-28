@@ -175,7 +175,7 @@ function renderHosts(hosts) {
   }
 }
 
-const tones = { queued: "ok", delivered: "ok", forwarded: "ok", pending: "warn", dispatching: "warn", held: "warn", refused: "bad", uncertain: "bad" };
+const tones = { queued: "ok", delivered: "ok", forwarded: "ok", pending: "warn", dispatching: "warn", held: "warn", paused: "warn", refused: "bad", uncertain: "bad" };
 
 // Message text arrives as typed Markdown blocks; elements are built here and
 // every piece of text goes through textContent or a text node.
@@ -721,7 +721,7 @@ function renderThread() {
   }
   const messages = groupPosts((entry?.messages ?? []).slice().sort(chronological));
   const asking = selected?.kind === "dm" ? known.get(selected.address)?.session?.waiting_for : null;
-  const key = JSON.stringify([selected, title, subtitle, asking, messages.map((m) => [m.message_id, m.deliveries.map((d) => d.delivery)])]);
+  const key = JSON.stringify([selected, title, subtitle, asking, messages.map((m) => [m.message_id, m.message, m.deliveries.map((d) => [d.delivery, d.version, d.edited, d.change])]), msgEdit && [msgEdit.key, msgEdit.problem], confirmingDelete, changeNote]);
   $("composer").hidden = !selected || selected.kind === "pair";
   const def = selected?.kind === "channel" ? channelSettings[selected.project]?.default_recipient : null;
   $("composer-text").placeholder = selected?.kind === "channel"
@@ -773,18 +773,258 @@ function renderThread() {
     const multiple = message.deliveries.length > 1 || selected?.kind !== "dm";
     if (selected?.kind === "pair" && !continued) head.append(element("span", "msg__to", `to ${message.recipient_label}`));
     for (const delivery of message.deliveries) {
-      const state = delivery.delivery.state + (delivery.delivery.host ? ` to ${delivery.delivery.host}` : "");
+      const name = delivery.delivery.state === "paused" ? "paused while you edit" : delivery.delivery.state;
+      const state = name + (delivery.delivery.host ? ` to ${delivery.delivery.host}` : "");
       const text = multiple && fromYou ? `${delivery.label}: ${state}` : state;
       const badge = element("span", `state state--${tones[delivery.delivery.state] ?? "muted"} msg__state`, text);
       if (delivery.delivery.reason) badge.title = delivery.delivery.reason;
       head.append(badge);
     }
-    content.append(head, blockNodes(message.blocks, element("div", "msg__body md")));
+    // REQ-046: the user's own messages can be edited or deleted while
+    // waiting; "edited" and "removed by you" say what became of them.
+    const removed = fromYou && message.deliveries.every((d) => isRemoved(d.delivery));
+    if (fromYou && message.deliveries.some((d) => d.edited)) head.append(element("span", "msg__tag", "edited"));
+    if (removed) head.append(element("span", "msg__tag msg__tag--removed", "removed by you"));
+    const key = messageKey(message);
+    item.dataset.message = key;
+    if (fromYou && msgEdit?.key === key) {
+      content.append(head, editorFor(message));
+    } else {
+      const body = blockNodes(message.blocks, element("div", `msg__body md${removed ? " msg__body--removed" : ""}`));
+      content.append(head, body);
+      if (fromYou && !removed) {
+        const actions = messageActions(message, key);
+        if (actions) content.append(actions);
+      }
+    }
+    if (changeNote?.key === key) content.append(element("p", "msg__change-note", changeNote.text));
     item.append(content);
     thread.append(item);
     previous = { from, at: message.created_at };
   }
   if (atBottom || switched) thread.scrollTop = thread.scrollHeight;
+}
+
+// Edit and delete the user's own waiting messages (REQ-046). A message on
+// the page is one or more copies (a channel post reaches several sessions);
+// a change is sent for every copy that allows it, and the reply says what
+// became of each.
+let msgEdit = null; // { key, text, items: [{ message_id, version }] }
+let confirmingDelete = null; // a message key
+let changeNote = null; // { key, text }
+
+function messageKey(message) {
+  return message.deliveries.map((d) => d.message_id).sort().join(",");
+}
+function isRemoved(delivery) {
+  return delivery.state === "refused" && /removed by the user/i.test(delivery.reason ?? "");
+}
+function changeItems(message, what) {
+  return message.deliveries.filter((d) => d.change?.[what]).map((d) => ({ message_id: d.message_id, version: d.version }));
+}
+
+// Edit and Delete where a copy allows them; otherwise why not, as text.
+function messageActions(message, key) {
+  const copies = message.deliveries.filter((d) => d.change);
+  if (!copies.length) return null;
+  const bar = element("div", "msg__actions-bar");
+  bar.dataset.qa = "msg-actions";
+  const canEdit = copies.some((d) => d.change.edit);
+  const canDelete = copies.some((d) => d.change.delete);
+  if (confirmingDelete === key) {
+    const ask = element("span", "msg__confirm", "Delete this message? Sessions that have not read it will not get it.");
+    ask.setAttribute("role", "alert");
+    const yes = element("button", "button button--danger button--small", "Delete");
+    yes.type = "button";
+    yes.dataset.qa = "msg-delete-confirm";
+    yes.addEventListener("click", () => changeMessage(message, "delete"));
+    const no = element("button", "button button--quiet button--small", "Keep it");
+    no.type = "button";
+    no.addEventListener("click", () => {
+      confirmingDelete = null;
+      shownThread = "";
+      renderChat();
+    });
+    bar.append(ask, yes, no);
+    queueMicrotask(() => yes.focus());
+    return bar;
+  }
+  if (canEdit) {
+    const edit = element("button", "button button--quiet button--small", "Edit");
+    edit.type = "button";
+    edit.dataset.qa = "msg-edit";
+    edit.addEventListener("click", () => openEdit(message, key));
+    bar.append(edit);
+  }
+  if (canDelete) {
+    const del = element("button", "button button--quiet button--small", "Delete");
+    del.type = "button";
+    del.dataset.qa = "msg-delete";
+    del.addEventListener("click", () => {
+      confirmingDelete = key;
+      shownThread = "";
+      renderChat();
+    });
+    bar.append(del);
+  }
+  // Copies that cannot change say why (the table in REQ-046).
+  const reasons = [...new Set(copies.filter((d) => !d.change.edit && !d.change.delete).map((d) => (message.deliveries.length > 1 ? `${d.label}: ` : "") + (d.change.reason ?? "cannot change")))];
+  if (reasons.length) {
+    const why = element("span", "msg__why", (canEdit || canDelete ? "Not changeable: " : "") + reasons.join("; "));
+    why.dataset.qa = "msg-why";
+    bar.append(why);
+  }
+  return bar;
+}
+
+function editorFor(message) {
+  const form = element("form", "msg__editor");
+  form.dataset.qa = "msg-editor";
+  const label = element("label", "visually-hidden", "Edit your message");
+  const area = document.createElement("textarea");
+  area.id = "msg-edit-text";
+  label.htmlFor = area.id;
+  area.rows = Math.min(10, Math.max(2, msgEdit.text.split("\n").length));
+  area.value = msgEdit.text;
+  area.dataset.qa = "msg-edit-text";
+  area.addEventListener("input", () => { msgEdit.text = area.value; });
+  area.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      cancelEdit(message);
+    } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      form.requestSubmit();
+    }
+  });
+  const note = element("p", "msg__edit-note", "Paused while you edit: it is not delivered until you save or cancel.");
+  note.dataset.qa = "msg-edit-paused";
+  const problem = element("p", "field__problem", msgEdit.problem ?? "");
+  problem.setAttribute("role", "status");
+  problem.dataset.qa = "msg-edit-problem";
+  const save = element("button", "button button--small", "Save");
+  save.type = "submit";
+  save.dataset.qa = "msg-edit-save";
+  const cancel = element("button", "button button--quiet button--small", "Cancel");
+  cancel.type = "button";
+  cancel.dataset.qa = "msg-edit-cancel";
+  cancel.addEventListener("click", () => cancelEdit(message));
+  const actions = element("div", "msg__editor-actions");
+  actions.append(save, cancel);
+  form.append(label, area, note, problem, actions);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    saveEdit(message);
+  });
+  // A redraw while typing keeps the focus and the caret (the old area is
+  // still in the page here).
+  const old = document.getElementById("msg-edit-text");
+  const caret = old && document.activeElement === old ? [old.selectionStart, old.selectionEnd] : null;
+  queueMicrotask(() => {
+    if (caret) {
+      area.focus();
+      area.setSelectionRange(...caret);
+    } else if (msgEdit?.focus) {
+      area.focus();
+      area.setSelectionRange(area.value.length, area.value.length);
+      msgEdit.focus = false;
+    }
+  });
+  return form;
+}
+
+// What the reply says about each copy: the ones that did not change, and why.
+function unchangedCopies(message, copies) {
+  const label = (id) => message.deliveries.find((d) => d.message_id === id)?.label ?? id;
+  return copies.filter((c) => !c.view).map((c) => `${label(c.message_id)}: ${c.reason ?? "not changed"}`);
+}
+
+async function changeCall(op, items, text) {
+  const body = { method: "edit_messages", op, items };
+  if (text !== undefined) body.text = text;
+  return (await call(body)).copies ?? [];
+}
+
+async function openEdit(message, key) {
+  const items = changeItems(message, "edit");
+  try {
+    const copies = await changeCall("open", items);
+    const opened = copies.filter((c) => c.view);
+    if (!opened.length) {
+      changeNote = { key, text: `Not editable: ${unchangedCopies(message, copies).join("; ")}` };
+    } else {
+      msgEdit = { key, text: message.message, items: opened.map((c) => ({ message_id: c.message_id, version: c.view.version })), focus: true };
+      const left = unchangedCopies(message, copies);
+      changeNote = left.length ? { key, text: `Only some copies are paused. ${left.join("; ")}` } : null;
+    }
+  } catch (error) {
+    changeNote = { key, text: error.message };
+  }
+  shownThread = "";
+  await refresh();
+}
+
+// Versions as the latest messages show them (after a 409 or a refresh).
+function currentItems(items) {
+  const byId = new Map((mail?.messages ?? []).map((m) => [m.message_id, m]));
+  return items.map((i) => ({ message_id: i.message_id, version: byId.get(i.message_id)?.version ?? i.version }));
+}
+
+async function saveEdit(message) {
+  if (!msgEdit) return;
+  const text = msgEdit.text;
+  if (!text.trim()) {
+    msgEdit.problem = "A message needs some text; to remove it, cancel and delete it.";
+    shownThread = "";
+    renderChat();
+    return;
+  }
+  try {
+    const copies = await changeCall("save", msgEdit.items, text);
+    const left = unchangedCopies(message, copies);
+    changeNote = left.length ? { key: msgEdit.key, text: `Saved, except: ${left.join("; ")}` } : null;
+    msgEdit = null;
+  } catch (error) {
+    if (error.status === 409) {
+      // Changed meanwhile (AC-12): keep the text, read the message again.
+      msgEdit.problem = "This message changed since you opened it; it was read again. Check it and save again.";
+      await refresh();
+      if (msgEdit) msgEdit.items = currentItems(msgEdit.items);
+    } else {
+      msgEdit.problem = error.message;
+    }
+  }
+  shownThread = "";
+  await refresh();
+}
+
+async function cancelEdit(message) {
+  if (!msgEdit) return;
+  const { key, items } = msgEdit;
+  try {
+    await changeCall("cancel", currentItems(items));
+    msgEdit = null;
+    changeNote = null;
+  } catch (error) {
+    msgEdit.problem = error.message;
+  }
+  shownThread = "";
+  await refresh();
+  document.querySelector(`[data-message="${CSS.escape(key)}"] [data-qa="msg-edit"]`)?.focus();
+}
+
+async function changeMessage(message, op) {
+  const key = messageKey(message);
+  confirmingDelete = null;
+  try {
+    const copies = await changeCall(op, changeItems(message, "delete"));
+    const left = unchangedCopies(message, copies);
+    changeNote = left.length ? { key, text: `Removed, except: ${left.join("; ")}` } : null;
+  } catch (error) {
+    changeNote = { key, text: error.status === 409 ? "This message changed since it was shown; it was read again. Try again." : error.message };
+  }
+  shownThread = "";
+  await refresh();
 }
 
 // The bridge labels every address of this laptop's user (direct and channel) "you".
@@ -805,7 +1045,9 @@ function groupPosts(messages) {
   const out = [];
   const posts = new Map();
   for (const m of messages) {
-    const delivery = { label: m.recipient_label, delivery: m.delivery };
+    // Each copy keeps what a change needs (REQ-046): its id, version and
+    // whether it can change.
+    const delivery = { label: m.recipient_label, delivery: m.delivery, message_id: m.message_id, version: m.version, change: m.change, edited: !!m.edited };
     const key = m.channel ? `${address(m.sender)}|${m.message}` : null;
     const post = key ? posts.get(key) : null;
     if (post && m.created_at - post.created_at <= 5) {

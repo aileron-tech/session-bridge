@@ -2,6 +2,7 @@
 // REQ-031). Every send is checked twice: on the page (the hint and the thread)
 // and at the stand-in session (what it received).
 import type { Ctx, Domain } from "../framework/context";
+import { Skip } from "../framework/context";
 
 /** Opens the Chats tab on a session (by name) or a channel ("#project"), by its data-qa hook. */
 export async function openConversation(ctx: Ctx, label: string) {
@@ -17,6 +18,29 @@ export async function openConversation(ctx: Ctx, label: string) {
 export async function send(ctx: Ctx, text: string) {
   await ctx.page.type("#composer-text", text);
   await ctx.page.click('[data-qa="composer-send"]');
+}
+
+/** The thread selector of the user's message with `text`, by its data-message key. */
+async function myMessage(ctx: Ctx, text: string): Promise<string> {
+  const key = await ctx.eventually(`the message "${text}"`, async () => ctx.page.evaluate((t: string) => {
+    const li = [...document.querySelectorAll("#thread li.msg")].find((x) => x.textContent!.includes(t)) as HTMLElement | undefined;
+    return li?.dataset.message ?? null;
+  }, text));
+  return `#thread li.msg[data-message="${key}"]`;
+}
+
+/** A user's message as the bridge has it now. */
+async function stored(ctx: Ctx, id: string) {
+  return (await ctx.pageOk({ method: "messages" })).messages.find((m: any) => m.message_id === id);
+}
+
+/** Sends as the user and returns the message; skips without REQ-046's fields. */
+async function sendAsUser(ctx: Ctx, session_id: string, message: string) {
+  const reply = await ctx.pageOk({ method: "user_send", session_id, message, team_report: false, client_id: crypto.randomUUID() });
+  const id = reply.receipt.message_id;
+  const m = await stored(ctx, id);
+  if (!m?.change) throw new Skip("the bridge has no message edit yet (REQ-046)");
+  return m;
 }
 
 export const chats: Domain = {
@@ -307,6 +331,77 @@ export const chats: Domain = {
       await ctx.step("the session got the instructions again", () =>
         ctx.eventually("second role message", async () => ctx.bridge.received(name).length > before),
       );
+    },
+
+    /** REQ-046 AC-15: a waiting message offers Edit; editing pauses it,
+     * saving changes its text and marks it edited; a delivered message says
+     * why it cannot change instead. */
+    "edit.message": async (ctx) => {
+      const waiting = ctx.uid("held");
+      const live = ctx.uid("live");
+      const project = ctx.uid("edp");
+      const { pending, delivered } = await ctx.step("a waiting and a delivered message", async () => {
+        const w = await ctx.bridge.addClaude(waiting, project, { mute: true });
+        const l = await ctx.bridge.addClaude(live, project);
+        const pending = await sendAsUser(ctx, w.session_id, "Please review the cart");
+        const sent = await sendAsUser(ctx, l.session_id, "Hello there");
+        // Its reason as delivered (it was "in Claude's inbox" while queued).
+        const delivered = await ctx.eventually("delivered", async () => {
+          const m = await stored(ctx, sent.message_id);
+          return m?.delivery.state === "delivered" ? m : null;
+        });
+        return { pending, delivered };
+      });
+      await ctx.step("Edit pauses it", async () => {
+        await openConversation(ctx, waiting);
+        const msg = await myMessage(ctx, "Please review the cart");
+        await ctx.page.click(`${msg} [data-qa="msg-edit"]`);
+        await ctx.page.visible('[data-qa="msg-editor"]');
+        await ctx.page.textContains("#thread", "paused while you edit");
+        await ctx.eventually("paused", async () => (await stored(ctx, pending.message_id))?.delivery.state === "paused");
+      });
+      await ctx.step("Save: new text, edited, waiting again", async () => {
+        await ctx.page.evaluate(() => {
+          const area = document.querySelector('[data-qa="msg-edit-text"]') as HTMLTextAreaElement;
+          area.value = "Please review the cart and the checkout";
+          area.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        await ctx.page.click('[data-qa="msg-edit-save"]');
+        await ctx.page.hidden('[data-qa="msg-editor"]');
+        const msg = await myMessage(ctx, "and the checkout");
+        await ctx.page.textContains(`${msg} .msg__head`, "edited");
+        const m = await stored(ctx, pending.message_id);
+        ctx.expect(m.message === "Please review the cart and the checkout" && m.edited && m.delivery.state === "pending", JSON.stringify({ state: m.delivery.state, edited: m.edited }));
+      });
+      await ctx.step("a delivered message says why instead of Edit", async () => {
+        await openConversation(ctx, live);
+        const msg = await myMessage(ctx, "Hello there");
+        await ctx.page.textContains(`${msg} [data-qa="msg-why"]`, delivered.change.reason ?? "delivered");
+        ctx.expect(!(await ctx.page.isVisible(`${msg} [data-qa="msg-edit"]`)), "a delivered message offers Edit");
+      });
+    },
+
+    /** REQ-046 AC-15, AC-16: Delete asks on the page (no browser dialog);
+     * the message shows "removed by you" and is never delivered. */
+    "edit.delete": async (ctx) => {
+      const name = ctx.uid("held");
+      const m = await ctx.step("a waiting message", async () => {
+        const s = await ctx.bridge.addClaude(name, ctx.uid("dlp"), { mute: true });
+        return sendAsUser(ctx, s.session_id, "Drop this one");
+      });
+      await ctx.step("Delete asks on the page", async () => {
+        await openConversation(ctx, name);
+        const msg = await myMessage(ctx, "Drop this one");
+        await ctx.page.click(`${msg} [data-qa="msg-delete"]`);
+        await ctx.page.visible('[data-qa="msg-delete-confirm"]');
+        ctx.expect((await ctx.page.dialogs()).length === 0, "a browser dialog opened");
+      });
+      await ctx.step("confirmed: removed by you, refused at the bridge", async () => {
+        await ctx.page.click('[data-qa="msg-delete-confirm"]');
+        await ctx.page.textContains("#thread", "removed by you");
+        const now = await stored(ctx, m.message_id);
+        ctx.expect(now.delivery.state === "refused", JSON.stringify(now.delivery));
+      });
     },
   },
 };

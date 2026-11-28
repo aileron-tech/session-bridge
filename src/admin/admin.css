@@ -651,3 +651,24 @@ body.app-full .chat { height: 100%; min-height: 0; grid-template-rows: minmax(0,
 .msg__edit-note { margin: 0; font-size: 12px; color: var(--warn); }
 .msg__editor-actions { display: flex; gap: 6px; }
 .msg__change-note { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+
+/* Edit and delete the user's own waiting messages (REQ-046). The actions
+   show on hover or keyboard focus where there is hover, always on touch;
+   they are hidden with opacity only, so keyboards and screen readers reach
+   them. */
+.msg__actions-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 4px; }
+.msg__actions-bar .button--small { min-height: 26px; padding: 0 10px; font-size: 12px; }
+.msg__why { font-size: 12px; color: var(--muted); }
+.msg__confirm { font-size: 13px; font-weight: 600; color: var(--bad); }
+@media (hover: hover) {
+  .msg__actions-bar:not(:has(.msg__confirm)) { opacity: 0; transition: opacity 0.12s; }
+  .msg:hover .msg__actions-bar, .msg:focus-within .msg__actions-bar { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) { .msg__actions-bar { transition: none; } }
+.msg__tag--removed { color: var(--bad); border-color: var(--bad); }
+.msg__body--removed { color: var(--muted); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--muted) 60%, transparent); }
+.msg__editor { display: grid; gap: 6px; margin-top: 4px; max-width: 48rem; }
+.msg__editor textarea { width: 100%; font: inherit; }
+.msg__edit-note { margin: 0; font-size: 12px; color: var(--warn); }
+.msg__editor-actions { display: flex; gap: 6px; }
+.msg__change-note { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
