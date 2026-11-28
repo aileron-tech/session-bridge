@@ -59,9 +59,22 @@ impl Bridge {
             for item in &items {
                 self.taking_from_codex.remove(&item.message_id);
             }
-            for id in &done.taken {
-                self.settle_taken(*id, op)?;
-            }
+            // Every taken copy is tried, also after one fails to save, so
+            // none is left queued in no queue; the failures come together.
+            let failed: Vec<String> = done
+                .taken
+                .iter()
+                .filter_map(|id| {
+                    self.settle_taken(*id, op)
+                        .err()
+                        .map(|e| format!("{id}: {e:#}"))
+                })
+                .collect();
+            anyhow::ensure!(
+                failed.is_empty(),
+                "Some messages taken out of Codex's queue were not saved: {}",
+                failed.join("; ")
+            );
         }
         anyhow::ensure!(!items.is_empty(), "Name the messages to change");
         if op == Op::Save {
