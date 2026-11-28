@@ -151,6 +151,8 @@ fn allowed(request: &Request) -> bool {
             | Request::Close { .. }
             | Request::SpawnSettings
             | Request::SaveSpawnSettings { .. }
+            | Request::SaveRoleDefaults { .. }
+            | Request::SpawnPreview { .. }
             | Request::Projects
             | Request::Waiting
             | Request::RemoveWaiting { .. }
@@ -274,6 +276,14 @@ async fn call(State(page): State<Page>, headers: HeaderMap, body: Bytes) -> Resp
     if !allowed(&request) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    // A start refuses fields it does not know, as spawn_session does (REQ-045).
+    if matches!(request, Request::Spawn { .. }) {
+        let unknown = crate::protocol::unknown_fields(&value, &request);
+        if !unknown.is_empty() {
+            let message = format!("Unknown field {} in spawn", unknown.join(", "));
+            return (StatusCode::BAD_REQUEST, message).into_response();
+        }
+    }
     // A send repeated with its `client_id` gets the first answer (REQ-036).
     use crate::phone::replay::{Begin, client_id, digest};
     let replay = client_id(&value).filter(|_| {
@@ -325,6 +335,19 @@ async fn call(State(page): State<Page>, headers: HeaderMap, body: Bytes) -> Resp
 
 #[cfg(test)]
 mod tests {
+    /* REQ-045: AC-12: a spawn's fields that the request does not have are
+    found, so the page's start refuses them as spawn_session does. */
+    #[test]
+    fn finds_unknown_spawn_fields() {
+        let raw = serde_json::json!({"method": "spawn", "project": "/w", "role": "qa", "bogus": 1});
+        let request: Request = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(crate::protocol::unknown_fields(&raw, &request), ["bogus"]);
+        let raw = serde_json::json!({"method": "spawn", "project": "/w", "agent": "claude",
+            "role": "qa", "model": "opus", "effort": "max", "note": null});
+        let request: Request = serde_json::from_value(raw.clone()).unwrap();
+        assert!(crate::protocol::unknown_fields(&raw, &request).is_empty());
+    }
+
     use super::*;
 
     fn headers(pairs: &[(header::HeaderName, &str)]) -> HeaderMap {

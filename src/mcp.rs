@@ -34,10 +34,17 @@ pub struct ListParams {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SpawnParams {
-    /// "claude" or "codex".
-    pub agent: String,
     /// A role the user defined on the admin page (not root). The session gets its instructions as its first prompt.
     pub role: String,
+    /// "claude" or "codex". Leave it out to use the role's default agent.
+    #[serde(default)]
+    pub agent: Option<String>,
+    /// The model, as the agent names it (for example "opus" or "gpt-5.5"). Leave it out for the role's default, else the agent's own.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// The effort: claude low, medium, high, xhigh or max; codex none, minimal, low, medium, high, xhigh, max, ultra or persistent. Leave it out for the role's default, else the agent's own.
+    #[serde(default)]
+    pub effort: Option<String>,
 }
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -213,17 +220,29 @@ impl SessionBridge {
         Parameters(args): Parameters<SpawnParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        let agent = crate::spawn::Agent::parse(&args.agent)
-            .ok_or_else(|| ErrorData::invalid_params("agent is claude or codex", None))?;
+        let agent = args
+            .agent
+            .as_deref()
+            .map(|a| {
+                crate::spawn::Agent::parse(a)
+                    .ok_or_else(|| ErrorData::invalid_params("agent is claude or codex", None))
+            })
+            .transpose()?;
         let sender = self.sender(&context).await?;
-        self.request(Request::Spawn {
-            sender: Some(sender),
-            project: None,
-            agent,
-            role: args.role,
-            note: None,
-        })
-        .await
+        let result = self
+            .call(Request::Spawn {
+                sender: Some(sender),
+                project: None,
+                agent,
+                role: args.role,
+                model: args.model,
+                effort: args.effort,
+                note: None,
+            })
+            .await?;
+        let mut content = vec![ContentBlock::text(text_of(&result)?)];
+        content.extend(started_line(&result).map(ContentBlock::text));
+        Ok(CallToolResult::success(content))
     }
     #[tool(
         description = "Root sessions only: close (end the process of) a session on this laptop in your own project that does not hold root, for example one you started whose work is done. Refused for sessions without the root role."
@@ -359,6 +378,25 @@ impl SessionBridge {
             .map_err(|e| ErrorData::internal_error(format!("{e:#}"), None))
     }
 }
+/// What a started session runs with (REQ-045), in words; none for a reply
+/// that started nothing.
+fn started_line(result: &serde_json::Value) -> Option<String> {
+    let part = |what: &str| match (
+        result[what]["value"].as_str(),
+        result[what]["source"].as_str(),
+    ) {
+        (Some(value), Some("role")) => format!("{what} {value} (role default)"),
+        (Some(value), _) => format!("{what} {value} (chosen)"),
+        _ => format!("the agent's default {what}"),
+    };
+    result["name"].as_str().map(|name| {
+        format!(
+            "{name} starts with {} and {}.",
+            part("model"),
+            part("effort")
+        )
+    })
+}
 fn text_of(result: &serde_json::Value) -> Result<String, ErrorData> {
     serde_json::to_string(result).map_err(|e| ErrorData::internal_error(e.to_string(), None))
 }
@@ -411,5 +449,38 @@ mod tests {
         assert_eq!(session_name(&listed, "claude:2"), Some("mono-qa-1"));
         assert_eq!(session_name(&listed, "claude:3"), None);
         assert_eq!(session_name(&serde_json::Value::Null, "claude:2"), None);
+    }
+
+    /* REQ-045: AC-12, AC-15: spawn_session takes an optional agent, model
+    and effort and refuses unknown fields; its result names the model and
+    effort used and where each came from. */
+    #[test]
+    fn spawn_session_takes_model_and_effort() {
+        let params: SpawnParams = serde_json::from_value(
+            serde_json::json!({"role": "qa", "model": "opus", "effort": "max"}),
+        )
+        .unwrap();
+        assert_eq!(params.agent, None);
+        assert_eq!(params.model.as_deref(), Some("opus"));
+        assert!(
+            serde_json::from_value::<SpawnParams>(
+                serde_json::json!({"role": "qa", "temperature": 1})
+            )
+            .is_err()
+        );
+        let started = serde_json::json!({"result": "spawned", "name": "mono-qa-1",
+            "model": {"value": "opus", "source": "role"},
+            "effort": {"value": "max", "source": "spawn"}});
+        assert_eq!(
+            started_line(&started).as_deref(),
+            Some("mono-qa-1 starts with model opus (role default) and effort max (chosen).")
+        );
+        let plain = serde_json::json!({"result": "spawned", "name": "mono-qa-2"});
+        assert_eq!(
+            started_line(&plain).as_deref(),
+            Some("mono-qa-2 starts with the agent's default model and the agent's default effort.")
+        );
+        let refused = serde_json::json!({"result": "error", "message": "No role named qa"});
+        assert_eq!(started_line(&refused), None);
     }
 }

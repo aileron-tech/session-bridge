@@ -49,6 +49,8 @@ pub fn phone_allowed(request: &Request) -> bool {
         | Request::ClaimSpawn { .. }
         | Request::SpawnSettings
         | Request::SaveSpawnSettings { .. }
+        | Request::SaveRoleDefaults { .. }
+        | Request::SpawnPreview { .. }
         | Request::ImportAliases
         | Request::RemoveWaiting { .. }
         | Request::ProjectMaster { .. }
@@ -117,6 +119,7 @@ pub fn phone_reply(reply: crate::protocol::Reply) -> crate::protocol::Reply {
             folder: _,
             files,
             not_loaded,
+            defaults: _,
         } => crate::protocol::Reply::Roles {
             roles,
             assignments,
@@ -140,6 +143,8 @@ pub fn phone_reply(reply: crate::protocol::Reply) -> crate::protocol::Reply {
                     ..n
                 })
                 .collect(),
+            // Start defaults are the admin page's (REQ-045).
+            defaults: Default::default(),
         },
         other => other,
     }

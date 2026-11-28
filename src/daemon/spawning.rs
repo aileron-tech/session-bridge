@@ -5,7 +5,12 @@ use crate::{
     projects,
     protocol::Reply,
     roles,
-    spawn::{self, Agent, Caller, SpawnSettings, process, service::Launch},
+    spawn::{
+        self, Agent, Caller, SpawnSettings,
+        choice::{self, RunChoice},
+        process,
+        service::Launch,
+    },
     store,
 };
 use anyhow::{Context, Result};
@@ -17,7 +22,9 @@ use uuid::Uuid;
 
 /// A terminal window opened and not yet claimed by its launch process.
 pub(super) struct Pending {
-    agent: Agent,
+    /// The agent, model and effort resolved at the start (REQ-045): what
+    /// the launch runs is what the start reported.
+    choice: RunChoice,
     /// Started by the user (page, CLI): runs with the user's run settings.
     by_user: bool,
     cwd: PathBuf,
@@ -26,6 +33,17 @@ pub(super) struct Pending {
     opened: Instant,
 }
 const CLAIM_WINDOW: Duration = Duration::from_secs(120);
+
+/// A start as asked (REQ-028, REQ-045): see `Request::Spawn`.
+pub(super) struct Start {
+    pub sender: Option<String>,
+    pub project: Option<String>,
+    pub agent: Option<Agent>,
+    pub role: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub note: Option<String>,
+}
 
 impl Control {
     /// Local live sessions (parents), as the event loop last saw them.
@@ -57,15 +75,16 @@ impl Control {
         }
     }
 
-    pub(super) async fn spawn(
-        &self,
-        sender: Option<String>,
-        project: Option<String>,
-        agent: Agent,
-        role: String,
-        note: Option<String>,
-        from_page: bool,
-    ) -> Result<Reply> {
+    pub(super) async fn spawn(&self, start: Start, from_page: bool) -> Result<Reply> {
+        let Start {
+            sender,
+            project,
+            agent,
+            role,
+            model,
+            effort,
+            note,
+        } = start;
         let sessions = self.local_sessions().await?;
         let caller = self.caller(sender.as_deref(), &sessions).await?;
         // The user's settings and words come only from the admin page: the
@@ -79,6 +98,14 @@ impl Control {
             .role(&role)
             .with_context(|| format!("No role named {role}"))?
             .clone();
+        // The agent, model and effort: the start's own, else the role's
+        // defaults (REQ-045), checked before any window opens.
+        let choice = choice::resolve(
+            agent,
+            model.as_deref(),
+            effort.as_deref(),
+            &book.defaults_of(&role.name),
+        )?;
         // A root session starts in its own directory; the user names a
         // project (by name, where its live sessions share one directory) or
         // a directory.
@@ -128,7 +155,7 @@ impl Control {
 
         let settings = self.spawn_settings.lock().await.clone();
         // Bad run settings are reported before a window opens.
-        spawn::run_args(agent, &settings, by_user, true)?;
+        spawn::run_args(&settings, by_user, true, &choice)?;
         // Decisions go to the master the user chose (by its session), else to
         // the user in the project's channel: never to a session that merely
         // has the name.
@@ -167,7 +194,7 @@ impl Control {
             pending.insert(
                 token,
                 Pending {
-                    agent,
+                    choice: choice.clone(),
                     by_user,
                     cwd: cwd.clone(),
                     name: name.clone(),
@@ -208,11 +235,14 @@ impl Control {
             *book = next;
             return Err(e);
         }
+        let (model, effort) = crate::protocol::Chosen::of(&choice);
         Ok(Reply::Spawned {
             name,
             project,
-            agent,
+            agent: choice.agent(),
             role: role.name,
+            model,
+            effort,
         })
     }
 
@@ -371,12 +401,12 @@ impl Control {
         let settings = self.spawn_settings.lock().await.clone();
         Ok(Reply::Launch {
             run_args: spawn::run_args(
-                pending.agent,
                 &settings,
                 pending.by_user,
                 self.app_server(),
+                &pending.choice,
             )?,
-            agent: pending.agent,
+            agent: pending.choice.agent(),
             cwd: pending.cwd,
             name: pending.name,
             prompt: pending.prompt,
@@ -436,6 +466,35 @@ impl Control {
         })
     }
 
+    /// What a session the user starts with `role` would run (REQ-045): the
+    /// role's defaults with the given values, as the spawn would resolve them.
+    pub(super) async fn spawn_preview(
+        &self,
+        role: String,
+        agent: Option<Agent>,
+        model: Option<String>,
+        effort: Option<String>,
+    ) -> Result<Reply> {
+        let defaults = {
+            let book = self.roles.lock().await;
+            let role = book
+                .role(&role)
+                .with_context(|| format!("No role named {role}"))?;
+            book.defaults_of(&role.name)
+        };
+        let choice = choice::resolve(agent, model.as_deref(), effort.as_deref(), &defaults)?;
+        let settings = self.spawn_settings.lock().await.clone();
+        // A bad extra flag is the preview's error, as it would be the start's.
+        spawn::run_args(&settings, true, self.app_server(), &choice)?;
+        let (model, effort) = crate::protocol::Chosen::of(&choice);
+        Ok(Reply::SpawnPreview {
+            agent: choice.agent(),
+            model,
+            effort,
+            command: spawn::preview(&settings, self.app_server(), &choice),
+        })
+    }
+
     pub(super) async fn spawn_settings_reply(&self) -> Reply {
         settings_reply(self.spawn_settings.lock().await.clone(), self.app_server())
     }
@@ -472,7 +531,7 @@ impl Control {
             next.codex = codex;
         }
         for agent in [Agent::Claude, Agent::Codex] {
-            spawn::run_args(agent, &next, true, true)?;
+            spawn::run_args(&next, true, true, &RunChoice::plain(agent))?;
         }
         store::write_json(&self.spawn_file, &next)?;
         *settings = next;
@@ -504,7 +563,7 @@ fn settings_reply(settings: SpawnSettings, app_server: bool) -> Reply {
         .map(|agent| {
             (
                 agent.program().to_owned(),
-                spawn::preview(agent, &settings, app_server),
+                spawn::preview(&settings, app_server, &RunChoice::plain(agent)),
             )
         })
         .collect();

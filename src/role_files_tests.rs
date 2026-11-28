@@ -233,3 +233,42 @@ fn renames_and_versions_role_files() {
     assert_eq!(files, ["tester.md"]);
     assert_eq!(folder.version_on_disk("gone").unwrap(), None);
 }
+
+/* REQ-045: AC-2: a role file edited on disk keeps the role's start defaults;
+on start, the defaults of a role whose file is gone are dropped and
+roles.json is saved again. */
+#[test]
+fn start_defaults_survive_file_edits_and_go_with_the_file() {
+    let (_base, folder) = folder();
+    let mut book: RoleBook = serde_json::from_str(
+        r#"{"presets": ["master", "researcher", "reviewer"],
+            "defaults": {"qa": {"agent": "codex"}, "gone": {"agent": "claude"}}}"#,
+    )
+    .unwrap();
+    fs::write(folder.path("qa"), "Test it.").unwrap();
+    let (scan, _, changed) = load(&folder, &mut book).unwrap();
+    assert!(changed, "the stale entry must be saved away");
+    assert_eq!(book.defaults.keys().collect::<Vec<_>>(), ["qa"]);
+
+    // An edit in an editor, then the folder reload: the defaults stay.
+    fs::write(folder.path("qa"), "Test it twice.").unwrap();
+    let mut reads = Reads::new();
+    let next = folder.scan(folder.list().unwrap(), &scan, &mut reads);
+    apply(&mut book, &next);
+    assert_eq!(book.role("qa").unwrap().prompt, "Test it twice.");
+    assert_eq!(
+        book.defaults_of("qa").agent,
+        Some(crate::spawn::Agent::Codex)
+    );
+
+    // Removed on disk: the reload keeps the entry, the next start drops it.
+    fs::remove_file(folder.path("qa")).unwrap();
+    let gone = folder.scan(folder.list().unwrap(), &next, &mut reads);
+    apply(&mut book, &gone);
+    assert!(book.defaults.contains_key("qa"));
+    let mut restarted: RoleBook =
+        serde_json::from_value(serde_json::to_value(&book).unwrap()).unwrap();
+    let (_, _, changed) = load(&folder, &mut restarted).unwrap();
+    assert!(changed);
+    assert!(restarted.defaults.is_empty());
+}

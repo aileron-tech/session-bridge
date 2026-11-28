@@ -317,7 +317,10 @@ written again when it is missing; when it is not loaded, the built-in root
 instructions apply and the file is left as you wrote it. A save on the page
 or the phone after the file changed in another editor is refused, so
 neither text is lost silently: open the role again and save. Hidden and non-`.md` files
-(editor backups) are ignored. `roles.json` keeps only who holds which role.
+(editor backups) are ignored. `roles.json` keeps who holds which role and
+each role's start defaults; a start default edited there by hand that is not
+valid is dropped with a line in the bridge's log instead of stopping the
+bridge, and the next save writes the file without it.
 
 ## Start and close sessions
 
@@ -355,6 +358,21 @@ bridge needs its MCP server). That is allowed because you set them for the
 sessions you start yourself; sessions an agent or the command line starts
 never get extra flags.
 
+A role can carry **start defaults** (Roles tab, **Start defaults**): an
+agent, and for each agent a model and an effort, each optional. A start
+without an agent uses the role's agent; its model and effort are the ones
+chosen for that start, else the role's defaults for that agent, else the
+agent's own. The **New session** form and the Projects tab show them
+preselected and labelled "role default" or "agent default", and show the
+exact command. A model is one word of letters, digits, `.`, `_`, `:`, `/`,
+`@` or `-` starting with a letter or digit, and is not checked against the
+agent's list (a model the agent does not know fails in its terminal); efforts
+are Claude's `low` to `max` and Codex's `none` to `persistent`. Claude gets
+`--model` and `--effort`, Codex `-m` and `-c model_reasoning_effort="..."`;
+a chosen value replaces the same setting in the Run tab's extra flags. Sessions
+a root agent or the command line starts get the model and effort too, and
+still no extra flags.
+
 The **New session** form also takes your own instructions for that session;
 they follow the role's instructions in its first prompt. A started session
 does not stop on interactive questions: it sends decisions with
@@ -367,11 +385,11 @@ not been read yet: from the bridge, or from a Codex session's own queue.
 A session's **Close session** button (local sessions only) ends its process
 after you confirm. A Codex session that runs inside a shared Codex app server
 is not closed this way; close it in its terminal. From a shell:
-`session-bridge spawn <claude|codex> <role> [--project <name-or-path>]` and
-`session-bridge close <session_id>`.
+`session-bridge spawn <claude|codex> <role> [--project <name-or-path>]
+[--model <model>] [--effort <effort>]` and `session-bridge close <session_id>`.
 
 The built-in **root** role coordinates a project. A session with it gets two
-more MCP tools: `spawn_session(agent, role)` starts a session with any role
+more MCP tools: `spawn_session(role, agent?, model?, effort?)` starts a session with any role
 but root in its own project (at most 8 live sessions there), and
 `close_session(session_id)` closes a session there that does not hold root.
 Only you assign root or start a root session; you can edit root's
@@ -518,7 +536,7 @@ identity can list/status but cannot silently impersonate a sender.
 | `session-bridge list [--project <name-or-path>]` | List live parent sessions (default: current directory) |
 | `session-bridge status` | Show the service state and recent messages |
 | `session-bridge send <session_id> <message> [--project <name-or-path>]` | Send from an agent's shell tool |
-| `session-bridge spawn <claude\|codex> <role> [--project <name-or-path>]` | Start a session with a role in a terminal |
+| `session-bridge spawn <claude\|codex> <role> [--project <name-or-path>] [--model <model>] [--effort <effort>]` | Start a session with a role in a terminal |
 | `session-bridge close <session_id>` | End a local session's process |
 | `session-bridge network on [--port <n>] [--name <host>]` / `network off` | Announce this laptop on the local network and accept paired bridges |
 | `session-bridge discover` | Bridges found on the network, paired or not |
@@ -529,7 +547,7 @@ identity can list/status but cannot silently impersonate a sender.
 | `session-bridge mcp` / `native-peer` | Internal: run by the MCP clients and the relay |
 
 MCP tools: `list_sessions(project?)` and `send_message(session_id, message, project?)`;
-for root sessions also `spawn_session(agent, role)` and `close_session(session_id)`.
+for root sessions also `spawn_session(role, agent?, model?, effort?)` and `close_session(session_id)`.
 Agent-facing rules for using them are in [AGENTS.md](AGENTS.md) (`CLAUDE.md` is a
 symlink to it).
 

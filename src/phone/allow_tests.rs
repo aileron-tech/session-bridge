@@ -176,3 +176,29 @@ fn phone_replies_leave_out_local_paths() {
     };
     assert_eq!(projects[0].dir, std::path::PathBuf::new());
 }
+
+/* REQ-045: AC-3: a phone can neither save a role's start defaults nor ask
+for a spawn preview, and its roles reply carries no defaults. */
+#[test]
+fn phone_may_not_set_role_start_defaults() {
+    for refused in [
+        json!({"method": "save_role_defaults", "role": "qa", "agent": "claude"}),
+        json!({"method": "spawn_preview", "role": "qa"}),
+    ] {
+        assert!(!phone_allowed(&request(refused.clone())), "{refused}");
+    }
+    let defaults: crate::spawn::choice::RoleDefaults =
+        serde_json::from_value(json!({"agent": "codex"})).unwrap();
+    let reply = phone_reply(Reply::Roles {
+        roles: Vec::new(),
+        assignments: Default::default(),
+        folder: "/x".into(),
+        files: Default::default(),
+        not_loaded: Vec::new(),
+        defaults: [("qa".to_owned(), defaults)].into(),
+    });
+    let Reply::Roles { defaults, .. } = reply else {
+        panic!("{reply:?}");
+    };
+    assert!(defaults.is_empty());
+}

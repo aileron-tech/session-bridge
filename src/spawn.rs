@@ -9,8 +9,12 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
 use thiserror::Error;
 
+pub mod choice;
+pub mod cli;
 pub mod process;
 pub mod service;
+
+use choice::{RunChoice, Setting, choice_flags, strip_setting};
 
 /// The built-in role whose sessions may start and close other sessions.
 pub const ROOT: &str = "root";
@@ -188,6 +192,17 @@ pub enum SpawnError {
         "Only the user adds instructions to a session at its start; an agent sends them with send_message"
     )]
     NoteFromAgent,
+    #[error("choose an agent: the role has no default agent")]
+    NoAgent,
+    #[error(
+        "A model is 1 to 100 letters, digits, '.', '_', ':', '/', '@' or '-', starting with a letter or digit"
+    )]
+    Model,
+    #[error("A {agent} effort is one of: {allowed}")]
+    Effort {
+        agent: &'static str,
+        allowed: String,
+    },
 }
 
 pub fn is_root(role: Option<&str>) -> bool {
@@ -590,6 +605,18 @@ fn allowed_flag(agent: Agent, name: &str) -> Option<bool> {
         .map(|(_, value)| *value)
 }
 
+/// A flag word's name and its attached value: `--name=value`, or a short
+/// flag with its value attached (`-cVALUE`).
+fn flag_parts(word: &str) -> (String, Option<String>) {
+    match word.split_once('=') {
+        Some((n, v)) if n.starts_with("--") => (n.to_owned(), Some(v.to_owned())),
+        _ if !word.starts_with("--") && word.len() > 2 => {
+            (word[..2].to_owned(), Some(word[2..].to_owned()))
+        }
+        _ => (word.to_owned(), None),
+    }
+}
+
 /// The key a Codex `-c key=value` override sets, without quotes or spaces.
 fn config_key(value: &str) -> String {
     value
@@ -616,14 +643,7 @@ pub fn check_flags(agent: Agent, words: &[String]) -> Result<(), SpawnError> {
                 "only allowed flags and their values (no subcommands, prompts or --)",
             );
         }
-        // --name=value, or a short flag with its value attached (-cVALUE).
-        let (name, attached) = match word.split_once('=') {
-            Some((n, v)) if n.starts_with("--") => (n.to_owned(), Some(v.to_owned())),
-            _ if !word.starts_with("--") && word.len() > 2 => {
-                (word[..2].to_owned(), Some(word[2..].to_owned()))
-            }
-            _ => (word.clone(), None),
-        };
+        let (name, attached) = flag_parts(word);
         if let Some(why) = bridge_flag(agent, &name) {
             return refuse(word, why);
         }
@@ -655,21 +675,38 @@ pub fn check_flags(agent: Agent, words: &[String]) -> Result<(), SpawnError> {
     Ok(())
 }
 
+/// The extra flags without the settings `choice` sets (REQ-045): one flag
+/// per setting, and the spawn's choice wins over the user's general flags.
+fn extra_flags(agent: Agent, line: &str, choice: &RunChoice) -> Result<Vec<String>, SpawnError> {
+    let mut extra = split_flags(line)?;
+    check_flags(agent, &extra)?;
+    if choice.model().is_some() {
+        extra = strip_setting(agent, &extra, Setting::Model);
+    }
+    if choice.effort().is_some() {
+        extra = strip_setting(agent, &extra, Setting::Effort);
+    }
+    Ok(extra)
+}
+
 /// The arguments before a session's own (name and first prompt): the flags
 /// that keep it connected to the bridge and away from interactive questions
-/// (always), then, for a session the user starts, its approvals and extra
-/// flags. A session an agent starts always asks for approval.
+/// (always), then the chosen model and effort (always, REQ-045), then, for a
+/// session the user starts, its approvals and extra flags. A session an
+/// agent starts always asks for approval.
 pub fn run_args(
-    agent: Agent,
     settings: &SpawnSettings,
     by_user: bool,
     app_server: bool,
+    choice: &RunChoice,
 ) -> Result<Vec<String>, SpawnError> {
+    let agent = choice.agent();
     let words = |list: &[&str]| list.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
     let mut args = Vec::new();
     match agent {
         Agent::Claude => {
             args.extend(words(&["--disallowedTools", "AskUserQuestion"]));
+            args.extend(choice_flags(choice));
             if by_user {
                 args.extend(words(match settings.claude.approvals {
                     ClaudeApprovals::Ask => &[],
@@ -679,9 +716,7 @@ pub fn run_args(
                     ClaudeApprovals::Plan => &["--permission-mode", "plan"],
                     ClaudeApprovals::Bypass => &["--dangerously-skip-permissions"],
                 }));
-                let extra = split_flags(&settings.claude.flags)?;
-                check_flags(agent, &extra)?;
-                args.extend(extra);
+                args.extend(extra_flags(agent, &settings.claude.flags, choice)?);
             }
         }
         Agent::Codex => {
@@ -691,6 +726,7 @@ pub fn run_args(
             if app_server && (!by_user || settings.codex.remote) {
                 args.extend(words(&["--remote", "unix://"]));
             }
+            args.extend(choice_flags(choice));
             if by_user {
                 args.extend(words(match settings.codex.approvals {
                     CodexApprovals::Ask => &[],
@@ -699,9 +735,7 @@ pub fn run_args(
                     CodexApprovals::WorkspaceNever => &["-a", "never", "-s", "workspace-write"],
                     CodexApprovals::Bypass => &["--yolo"],
                 }));
-                let extra = split_flags(&settings.codex.flags)?;
-                check_flags(agent, &extra)?;
-                args.extend(extra);
+                args.extend(extra_flags(agent, &settings.codex.flags, choice)?);
             }
         }
     }
@@ -720,11 +754,13 @@ fn display_word(word: &str) -> String {
     }
 }
 
-/// The command a session the user starts would run, for the Run tab;
-/// `app_server`: the user's Codex app server is there, as at launch.
-pub fn preview(agent: Agent, settings: &SpawnSettings, app_server: bool) -> String {
+/// The command a session the user starts would run with `choice` (REQ-045),
+/// for the Run tab and the spawn form; `app_server`: the user's Codex app
+/// server is there, as at launch.
+pub fn preview(settings: &SpawnSettings, app_server: bool, choice: &RunChoice) -> String {
+    let agent = choice.agent();
     let mut words = vec![agent.program().to_owned()];
-    match run_args(agent, settings, true, app_server) {
+    match run_args(settings, true, app_server, choice) {
         Ok(args) => words.extend(args.iter().map(|a| display_word(a))),
         Err(e) => return format!("{}: {e}", agent.program()),
     }

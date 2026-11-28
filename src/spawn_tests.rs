@@ -1,5 +1,20 @@
 use super::*;
+use choice::RunChoice;
 use proptest::prelude::*;
+
+/// The arguments with the agent's own model and effort.
+fn plain_args(
+    agent: Agent,
+    settings: &SpawnSettings,
+    by_user: bool,
+    app_server: bool,
+) -> Result<Vec<String>, SpawnError> {
+    run_args(settings, by_user, app_server, &RunChoice::plain(agent))
+}
+
+fn plain_preview(agent: Agent, settings: &SpawnSettings, app_server: bool) -> String {
+    preview(settings, app_server, &RunChoice::plain(agent))
+}
 use std::path::{Path, PathBuf};
 
 const ROOT_IN_MONO: Caller = Caller::Session {
@@ -444,7 +459,7 @@ fn builds_run_arguments_by_who_starts() {
         ..SpawnSettings::default()
     };
     assert_eq!(
-        run_args(Agent::Claude, &settings, true, true).unwrap(),
+        plain_args(Agent::Claude, &settings, true, true).unwrap(),
         strings(&[
             "--disallowedTools",
             "AskUserQuestion",
@@ -454,11 +469,11 @@ fn builds_run_arguments_by_who_starts() {
         ])
     );
     assert_eq!(
-        run_args(Agent::Claude, &settings, false, true).unwrap(),
+        plain_args(Agent::Claude, &settings, false, true).unwrap(),
         strings(&["--disallowedTools", "AskUserQuestion"])
     );
     assert_eq!(
-        run_args(Agent::Codex, &settings, true, true).unwrap(),
+        plain_args(Agent::Codex, &settings, true, true).unwrap(),
         strings(&[
             "--remote",
             "unix://",
@@ -470,25 +485,25 @@ fn builds_run_arguments_by_who_starts() {
         ])
     );
     assert_eq!(
-        run_args(Agent::Codex, &settings, false, true).unwrap(),
+        plain_args(Agent::Codex, &settings, false, true).unwrap(),
         strings(&["--remote", "unix://"])
     );
     assert_eq!(
-        preview(Agent::Claude, &settings, true),
+        plain_preview(Agent::Claude, &settings, true),
         "claude --disallowedTools AskUserQuestion --dangerously-skip-permissions --model opus -n <name> <first prompt>"
     );
     // The preview shows --remote only where the launch would add it.
-    assert!(preview(Agent::Codex, &settings, true).starts_with("codex --remote unix:// "));
-    assert!(!preview(Agent::Codex, &settings, false).contains("--remote"));
+    assert!(plain_preview(Agent::Codex, &settings, true).starts_with("codex --remote unix:// "));
+    assert!(!plain_preview(Agent::Codex, &settings, false).contains("--remote"));
     settings.codex.flags = "--yolo".into();
-    assert!(run_args(Agent::Codex, &settings, true, true).is_err());
+    assert!(plain_args(Agent::Codex, &settings, true, true).is_err());
     assert!(
-        run_args(Agent::Codex, &settings, false, true).is_ok(),
+        plain_args(Agent::Codex, &settings, false, true).is_ok(),
         "agent-started ignores user flags"
     );
     // Without the user's Codex app server, plain codex.
     assert_eq!(
-        run_args(Agent::Codex, &SpawnSettings::default(), false, false).unwrap(),
+        plain_args(Agent::Codex, &SpawnSettings::default(), false, false).unwrap(),
         Vec::<String>::new()
     );
 }
@@ -527,7 +542,7 @@ fn runs_user_codex_sessions_on_the_app_server_unless_turned_off() {
     let mut settings = SpawnSettings::default();
     settings.codex.flags = "--search".into();
     assert_eq!(
-        run_args(Agent::Codex, &settings, true, true).unwrap(),
+        plain_args(Agent::Codex, &settings, true, true).unwrap(),
         strings(&["--remote", "unix://", "--search"])
     );
     settings.codex.remote = false;
@@ -535,27 +550,27 @@ fn runs_user_codex_sessions_on_the_app_server_unless_turned_off() {
         serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
     assert!(!saved.codex.remote, "off survives a save");
     assert_eq!(
-        run_args(Agent::Codex, &settings, true, true).unwrap(),
+        plain_args(Agent::Codex, &settings, true, true).unwrap(),
         strings(&["--search"])
     );
     assert_eq!(
-        run_args(Agent::Codex, &settings, false, true).unwrap(),
+        plain_args(Agent::Codex, &settings, false, true).unwrap(),
         strings(&["--remote", "unix://"]),
         "agent-started sessions are unchanged"
     );
     assert_eq!(
-        preview(Agent::Codex, &settings, true),
+        plain_preview(Agent::Codex, &settings, true),
         "codex --search <first prompt>"
     );
     // Without the app server, on or off makes no difference.
     settings.codex.remote = true;
     assert_eq!(
-        run_args(Agent::Codex, &settings, true, false).unwrap(),
+        plain_args(Agent::Codex, &settings, true, false).unwrap(),
         strings(&["--search"])
     );
     // --remote stays the bridge's own flag.
     settings.codex.flags = "--remote unix://".into();
-    assert!(run_args(Agent::Codex, &settings, true, true).is_err());
+    assert!(plain_args(Agent::Codex, &settings, true, true).is_err());
 }
 
 /* REQ-041: An imported codex alias turns the app server on when it has
@@ -612,4 +627,176 @@ fn writes_the_first_prompt() {
             "send it to the user with session-bridge send_message(session_id=\"user:2\")"
         )
     );
+}
+
+fn every_settings() -> Vec<SpawnSettings> {
+    let claude = [
+        ClaudeApprovals::Ask,
+        ClaudeApprovals::AcceptEdits,
+        ClaudeApprovals::Auto,
+        ClaudeApprovals::DontAsk,
+        ClaudeApprovals::Plan,
+        ClaudeApprovals::Bypass,
+    ];
+    let codex = [
+        CodexApprovals::Ask,
+        CodexApprovals::OnRequest,
+        CodexApprovals::AutoReview,
+        CodexApprovals::WorkspaceNever,
+        CodexApprovals::Bypass,
+    ];
+    let mut all = Vec::new();
+    for (i, approvals) in claude.into_iter().enumerate() {
+        let mut s = SpawnSettings::default();
+        s.claude.approvals = approvals;
+        s.claude.flags = "--model opus --verbose --effort low".into();
+        s.codex.approvals = codex[i % codex.len()];
+        s.codex.flags = "-m gpt-5.5 --search -c model_reasoning_effort=high".into();
+        s.codex.remote = i % 2 == 0;
+        all.push(s);
+    }
+    all
+}
+
+/* REQ-045: AC-6: with no spawn value and no role default, the arguments are
+exactly today's, for every approvals choice, both callers and with or without
+the Codex app server. */
+#[test]
+fn an_empty_choice_changes_no_argument() {
+    use choice::{RoleDefaults, resolve};
+    for settings in every_settings() {
+        for agent in [Agent::Claude, Agent::Codex] {
+            let empty = resolve(Some(agent), None, None, &RoleDefaults::default()).unwrap();
+            assert_eq!(empty, RunChoice::plain(agent));
+            for by_user in [true, false] {
+                for app_server in [true, false] {
+                    assert_eq!(
+                        run_args(&settings, by_user, app_server, &empty).unwrap(),
+                        plain_args(agent, &settings, by_user, app_server).unwrap()
+                    );
+                }
+            }
+            assert_eq!(
+                preview(&settings, true, &empty),
+                plain_preview(agent, &settings, true)
+            );
+        }
+    }
+    // Today's arguments, spelled out: the user's own model and effort flags pass.
+    let settings = &every_settings()[0];
+    let empty = RunChoice::plain(Agent::Claude);
+    assert_eq!(
+        run_args(settings, true, true, &empty).unwrap(),
+        strings(&[
+            "--disallowedTools",
+            "AskUserQuestion",
+            "--model",
+            "opus",
+            "--verbose",
+            "--effort",
+            "low"
+        ])
+    );
+}
+
+/* REQ-045: AC-9, AC-10: the chosen model and effort follow the bridge's own
+flags for every session; a session an agent starts still gets no approvals
+and no extra flags; for a session the user starts, the chosen settings replace
+the same settings in the extra flags, so each appears once. */
+#[test]
+fn chosen_model_and_effort_become_one_flag_each() {
+    use choice::{RoleDefaults, resolve};
+    // Claude: bypass; Codex: on-request, no app server preference.
+    let settings = &every_settings()[5];
+    let claude = resolve(
+        Some(Agent::Claude),
+        Some("sonnet"),
+        Some("max"),
+        &RoleDefaults::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        run_args(settings, false, true, &claude).unwrap(),
+        strings(&[
+            "--disallowedTools",
+            "AskUserQuestion",
+            "--model",
+            "sonnet",
+            "--effort",
+            "max"
+        ])
+    );
+    assert_eq!(
+        run_args(settings, true, true, &claude).unwrap(),
+        strings(&[
+            "--disallowedTools",
+            "AskUserQuestion",
+            "--model",
+            "sonnet",
+            "--effort",
+            "max",
+            "--dangerously-skip-permissions",
+            "--verbose"
+        ])
+    );
+    let codex = resolve(
+        Some(Agent::Codex),
+        Some("gpt-5.5-codex"),
+        None,
+        &RoleDefaults::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        run_args(settings, false, true, &codex).unwrap(),
+        strings(&["--remote", "unix://", "-m", "gpt-5.5-codex"])
+    );
+    let user = run_args(settings, true, false, &codex).unwrap();
+    assert_eq!(user.iter().filter(|w| *w == "-m").count(), 1);
+    assert!(
+        !user.contains(&"gpt-5.5".to_owned()),
+        "the extra -m is replaced: {user:?}"
+    );
+    assert!(
+        user.contains(&"model_reasoning_effort=high".to_owned()),
+        "an effort not chosen keeps the user's flag: {user:?}"
+    );
+    assert_eq!(
+        preview(settings, false, &codex),
+        format!(
+            "codex {} <first prompt>",
+            user.iter()
+                .map(|w| display_word(w))
+                .collect::<Vec<_>>()
+                .join(" ")
+        )
+    );
+}
+
+/* REQ-045: AC-11: the terminal still runs only `session-bridge launch
+<token>`: neither the model nor the effort is in any shell or AppleScript
+text (the launch claims its arguments from the bridge). */
+#[test]
+fn the_terminal_command_carries_no_model_or_effort() {
+    let argv = launch_argv(
+        Path::new("/usr/local/bin/session-bridge"),
+        uuid::Uuid::nil(),
+        None,
+    );
+    for os in [
+        Os::MacOs,
+        Os::Windows,
+        Os::Linux(Detached::Tmux),
+        Os::Linux(Detached::Screen),
+        Os::Linux(Detached::Script),
+    ] {
+        for terminal in [Terminal::Terminal, Terminal::Iterm] {
+            let Some(command) = terminal_command(os, terminal, &argv, "mono-qa-1") else {
+                continue;
+            };
+            let text = format!("{} {}", command.program, command.args.join(" "));
+            for word in ["--model", "--effort", "model_reasoning_effort", " -m "] {
+                assert!(!text.contains(word), "{os:?} {terminal:?}: {text}");
+            }
+        }
+    }
 }

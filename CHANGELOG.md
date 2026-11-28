@@ -15,6 +15,13 @@ User-facing changes to session-bridge. Newest first. Each version lists
   page's Issues tab shows the board and lets you move cards. Issues are
   kept per project in `~/.session-bridge/<project-id>/issues.db`.
 
+- Roles: a role can carry start defaults (an agent, and per agent a model
+  and an effort) on the Roles tab. Starting a session with the role uses
+  them unless you choose otherwise in the New session form, on the Projects
+  tab, with `session-bridge spawn ... --model <m> --effort <e>` or in
+  `spawn_session`; the forms show the defaults and the exact command, and
+  the start result names the model and effort used and where each came from.
+
 ## 0.5.1 - 2026-11-28
 
 ### Changes

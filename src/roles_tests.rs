@@ -280,3 +280,76 @@ fn reads_role_files() {
             .contains("same role name as QA.md")
     );
 }
+
+fn some_defaults() -> RoleDefaults {
+    serde_json::from_str(r#"{"agent":"claude","claude":{"model":"opus","effort":"high"},"codex":{"effort":"minimal"}}"#)
+        .unwrap()
+}
+
+/* REQ-045: AC-1, AC-2: a role's start defaults are kept in roles.json (they
+survive a restart), follow a rename, go with a delete, and an empty set
+removes the entry; an unknown role has none to set. */
+#[test]
+fn keeps_role_start_defaults() {
+    let book = RoleBook::default().save(role("reviewer"), None).unwrap();
+    assert_eq!(book.defaults_of("reviewer"), RoleDefaults::default());
+    let book = book.set_defaults("Reviewer", some_defaults()).unwrap();
+    assert_eq!(book.defaults_of("REVIEWER"), some_defaults());
+    assert_eq!(
+        book.set_defaults("nobody", some_defaults()),
+        Err(RoleError::Unknown("nobody".into()))
+    );
+
+    // Saved with the assignments in roles.json; the roles come from files.
+    let json = serde_json::to_string(&book).unwrap();
+    assert!(
+        json.contains(r#""defaults":{"reviewer":{"agent":"claude""#),
+        "{json}"
+    );
+    let mut restarted: RoleBook = serde_json::from_str(&json).unwrap();
+    restarted.roles = book.roles.clone();
+    assert_eq!(restarted.defaults_of("reviewer"), some_defaults());
+
+    // A new prompt keeps them; a rename moves them; a delete removes them.
+    let edited = book
+        .save(
+            Role {
+                name: "reviewer".into(),
+                prompt: "Review it.".into(),
+            },
+            Some("reviewer"),
+        )
+        .unwrap();
+    assert_eq!(edited.defaults_of("reviewer"), some_defaults());
+    let renamed = book.save(role("qa"), Some("reviewer")).unwrap();
+    assert_eq!(renamed.defaults_of("qa"), some_defaults());
+    assert!(!renamed.defaults.contains_key("reviewer"));
+    assert!(renamed.delete("qa").unwrap().defaults.is_empty());
+    assert!(
+        book.set_defaults("reviewer", RoleDefaults::default())
+            .unwrap()
+            .defaults
+            .is_empty()
+    );
+    // No entry at all: roles.json is written as before.
+    assert!(
+        !serde_json::to_string(&RoleBook::default())
+            .unwrap()
+            .contains("defaults")
+    );
+}
+
+/* REQ-045: AC-2, AC-4: loading drops the defaults of roles that are gone and
+a hand-edited invalid entry, and keeps the bridge starting. */
+#[test]
+fn drops_stale_and_invalid_start_defaults_on_load() {
+    let json = r#"{"assignments":{},"defaults":{
+        "reviewer":{"claude":{"model":"opus"}},
+        "gone":{"agent":"codex"},
+        "broken":{"claude":{"model":"-x"}}}}"#;
+    let mut book: RoleBook = serde_json::from_str(json).unwrap();
+    assert_eq!(book.defaults.len(), 2, "the invalid entry is not read");
+    book.roles = vec![role("reviewer"), role("broken")];
+    let book = book.without_stale_defaults();
+    assert_eq!(book.defaults.keys().collect::<Vec<_>>(), ["reviewer"]);
+}

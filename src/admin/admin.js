@@ -820,6 +820,81 @@ function renderSessionActions(known) {
   if (!$("spawn-form").hidden) renderSpawnPreview();
 }
 
+// Each agent's effort values, as the bridge checks them (REQ-045,
+// src/spawn/choice.rs); a refused one comes back with the list.
+const EFFORTS = {
+  claude: ["low", "medium", "high", "xhigh", "max"],
+  codex: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
+};
+const AGENT_NAMES = { claude: "Claude", codex: "Codex" };
+
+// An effort select for `agent`: the default (labelled) first, then the
+// agent's values; a pick the agent also has is kept.
+function effortOptions(select, agent, defaultLabel) {
+  const pick = select.value;
+  select.replaceChildren(new Option(defaultLabel, ""), ...EFFORTS[agent].map((e) => new Option(e, e)));
+  select.value = EFFORTS[agent].includes(pick) ? pick : "";
+}
+
+// A start form's agent, model and effort (REQ-045): the role's defaults are
+// preselected and named "role default", else "agent default", in the option
+// text and placeholder; `command` shows what the bridge would run. Returns
+// `sync(roleChanged)`, which refills them for the current role.
+function startChoice({ role, agent, model, effort, command, hint, problem }) {
+  let timer = null;
+  let asked = 0;
+  const preview = () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const ask = ++asked;
+      if (!role.value) {
+        command.textContent = "";
+        return;
+      }
+      try {
+        const reply = await call({ method: "spawn_preview", role: role.value, agent: agent.value, model: model.value.trim() || null, effort: effort.value || null });
+        if (ask !== asked) return;
+        command.textContent = reply.command;
+        problem.textContent = "";
+        model.removeAttribute("aria-invalid");
+      } catch (error) {
+        if (ask !== asked) return;
+        // The reason, said once (role=status); the command line stays quiet.
+        command.textContent = "";
+        problem.textContent = error.message;
+        if (/model/i.test(error.message)) model.setAttribute("aria-invalid", "true");
+      }
+    }, 250);
+  };
+  const sync = (roleChanged) => {
+    const defaults = roleBook.defaults?.[role.value] ?? {};
+    if (roleChanged && defaults.agent) agent.value = defaults.agent;
+    for (const option of agent.options) {
+      option.textContent = `${AGENT_NAMES[option.value]}${option.value === defaults.agent ? " (role default)" : ""}`;
+    }
+    const own = defaults[agent.value] ?? {};
+    model.placeholder = own.model ? `${own.model} (role default)` : "agent default";
+    // Kept in view while typing, unlike the placeholder.
+    hint.textContent = own.model ? `Role default: ${own.model}` : "Agent default";
+    effortOptions(effort, agent.value, own.effort ? `${own.effort} (role default)` : "agent default");
+    preview();
+  };
+  role.addEventListener("change", () => {
+    model.value = "";
+    effort.value = "";
+    sync(true);
+  });
+  agent.addEventListener("change", () => {
+    // A model name means nothing to the other agent.
+    model.value = "";
+    sync(false);
+  });
+  model.addEventListener("input", preview);
+  effort.addEventListener("change", preview);
+  return { sync, preview };
+}
+let channelChoice = null;
+
 function shortName(project) {
   const own = spawnSettings.short_names[project];
   if (own) return own;
@@ -850,9 +925,11 @@ async function openSpawnForm() {
   const roleSelect = $("spawn-role");
   const pick = roleSelect.value;
   roleSelect.replaceChildren(...roleBook.roles.map((r) => new Option(r.name, r.name)));
-  if ([...roleSelect.options].some((o) => o.value === pick)) roleSelect.value = pick;
+  const kept = [...roleSelect.options].some((o) => o.value === pick);
+  if (kept) roleSelect.value = pick;
   $("spawn-short").value = shortName(selected.project);
   $("spawn-form").hidden = false;
+  channelChoice.sync(!kept);
   renderSpawnPreview();
 }
 
@@ -866,10 +943,11 @@ async function startSession(event) {
       spawnSettings = await call({ method: "save_spawn_settings", project, short_name: short || null });
     }
     const note = $("spawn-note").value.trim();
-    const reply = await call({ method: "spawn", project, agent: $("spawn-agent").value, role: $("spawn-role").value, note: note || null });
+    const reply = await call({ method: "spawn", project, agent: $("spawn-agent").value, role: $("spawn-role").value, model: $("spawn-model").value.trim() || null, effort: $("spawn-effort").value || null, note: note || null });
     $("spawn-form").hidden = true;
     $("spawn-note").value = "";
-    $("composer-hint").textContent = `Starting ${reply.name} (${reply.agent}, ${reply.role}); it appears here once it is running.`;
+    $("spawn-model").value = "";
+    $("composer-hint").textContent = `Starting ${reply.name} (${startedWith(reply)}); it appears here once it is running.`;
     showError(null);
     refreshRoles();
   } catch (error) {
@@ -1369,7 +1447,9 @@ function renderProjects() {
   // choices and the focused field over to the new form.
   const drafts = new Map();
   for (const form of document.querySelectorAll("#project-cards form.project__spawn")) {
-    const fields = Object.fromEntries([...form.querySelectorAll("[data-field]")].map((f) => [f.dataset.field, f.value]));
+    // Only what the user changed: a preselection (the role's defaults) is
+    // made again by the new form, from the newest role book (REQ-045).
+    const fields = Object.fromEntries([...form.querySelectorAll("[data-field]")].filter((f) => "touched" in f.dataset).map((f) => [f.dataset.field, f.value]));
     const active = form.contains(document.activeElement) ? document.activeElement : null;
     const caret = active && "selectionStart" in active
       ? { start: active.selectionStart, end: active.selectionEnd, direction: active.selectionDirection, scroll: active.scrollTop }
@@ -1414,9 +1494,9 @@ function renderProjects() {
       row.dataset.qa = `project-session:${s.session_id}`;
       const name = cell("");
       name.append(element("span", "project__name", s.name));
-      const role = roleBook.assignments[s.name];
       const asking = askingBadge(s);
       if (asking) name.append(asking);
+      const role = roleBook.assignments[s.name];
       if (role) name.append(badge(role, "role"));
       if (s.name === project.master) name.append(badge("master", "master"));
       row.append(name, cell(s.agent), cell(s.status));
@@ -1454,19 +1534,55 @@ function renderProjects() {
     note.placeholder = "Your instructions (optional)";
     const noteLabel = element("label", "schedule-form__field project__note", "Instructions ");
     noteLabel.append(note);
-    form.append(agentLabel, roleLabel, noteLabel, start);
+    // REQ-045: the model and effort, preselected from the role's defaults.
+    const model = document.createElement("input");
+    model.dataset.field = "model";
+    model.dataset.qa = "project-model";
+    Object.assign(model, { autocomplete: "off", spellcheck: false, maxLength: 100, pattern: "[A-Za-z0-9][A-Za-z0-9._:/@\\-]{0,99}", title: "Letters, digits, . _ : / @ or -, starting with a letter or digit" });
+    const modelHint = element("small", "field__hint");
+    modelHint.id = `project-model-hint-${projectViews.indexOf(project)}`;
+    model.setAttribute("aria-describedby", modelHint.id);
+    const modelLabel = element("label", "schedule-form__field", "Model ");
+    modelLabel.append(model, modelHint);
+    const effort = document.createElement("select");
+    effort.dataset.field = "effort";
+    effort.dataset.qa = "project-effort";
+    const effortLabel = element("label", "schedule-form__field", "Effort ");
+    effortLabel.append(effort);
+    const command = element("p", "run-agent__preview project__command");
+    command.dataset.qa = "project-command";
+    const problem = element("p", "field__problem project__command");
+    problem.dataset.qa = "project-problem";
+    problem.setAttribute("role", "status");
+    // What will run, read before Start.
+    form.append(agentLabel, roleLabel, modelLabel, effortLabel, noteLabel, command, problem, start);
+    const choice = startChoice({ role: roleSelect, agent, model, effort, command, hint: modelHint, problem });
+    choice.sync(true);
+    // The command is asked for once the user turns to this form.
+    form.addEventListener("focusin", () => { if (!command.textContent) choice.preview(); });
+    for (const kind of ["input", "change"]) form.addEventListener(kind, (event) => { if (event.target.dataset.field) event.target.dataset.touched = ""; });
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      if (await startInProject(project, agent.value, roleSelect.value, note.value.trim())) note.value = "";
+      const started = await startInProject(project, { agent: agent.value, role: roleSelect.value, model: model.value.trim(), effort: effort.value, note: note.value.trim() });
+      if (started) {
+        note.value = "";
+        model.value = "";
+      }
     });
     card.append(form);
     cards.append(card);
     const draft = drafts.get(project.dir);
     if (draft) {
-      for (const field of [agent, roleSelect, note]) {
+      // Agent and role first: the effort's options follow them.
+      for (const field of [agent, roleSelect, note, model, effort]) {
+        // A restored role brings its default agent unless the user chose one.
+        if (field === effort) choice.sync(!("agent" in draft.fields));
         const value = draft.fields[field.dataset.field];
         // A role that no longer exists is not restored.
-        if (value !== undefined && (field.tagName !== "SELECT" || [...field.options].some((o) => o.value === value))) field.value = value;
+        if (value !== undefined && (field.tagName !== "SELECT" || [...field.options].some((o) => o.value === value))) {
+          field.value = value;
+          field.dataset.touched = "";
+        }
       }
       const focused = draft.focused ? form.querySelector(`[data-field="${draft.focused}"]`) : null;
       if (focused) {
@@ -1517,14 +1633,20 @@ async function setMaster(project, name) {
   }
 }
 
-async function startInProject(project, agent, role, note) {
+// What a start reply says it runs with (REQ-045).
+function startedWith(reply) {
+  const part = (chosen, what) => (chosen ? `${what} ${chosen.value}${chosen.source === "role" ? " (role default)" : ""}` : null);
+  return [reply.agent, reply.role, part(reply.model, "model"), part(reply.effort, "effort")].filter(Boolean).join(", ");
+}
+
+async function startInProject(project, { agent, role, model, effort, note }) {
   if (!role) {
     showError(new Error("Add a role on the Roles tab first."));
     return false;
   }
   try {
-    const reply = await call({ method: "spawn", project: project.dir, agent, role, note: note || null });
-    $("projects-note").textContent = `Starting ${reply.name} (${reply.agent}, ${reply.role}) in #${reply.project}.`;
+    const reply = await call({ method: "spawn", project: project.dir, agent, role, model: model || null, effort: effort || null, note: note || null });
+    $("projects-note").textContent = `Starting ${reply.name} (${startedWith(reply)}) in #${reply.project}.`;
     showError(null);
     document.activeElement?.blur?.();
     await refreshRoles();
@@ -1630,6 +1752,43 @@ function resetRoleForm() {
   $("role-file").textContent = "";
   $("roles-note").textContent = "";
   $("role-form-title").textContent = "New role";
+  showRoleDefaults(null);
+}
+
+// A saved role's start defaults (REQ-045), in their own form: a new role
+// has none until it is saved.
+function showRoleDefaults(role) {
+  $("role-defaults").hidden = !role;
+  $("role-defaults-status").textContent = "";
+  if (!role) return;
+  const defaults = roleBook.defaults?.[role.name] ?? {};
+  $("role-defaults-agent").value = defaults.agent ?? "";
+  for (const agent of ["claude", "codex"]) {
+    $(`role-defaults-${agent}-model`).value = defaults[agent]?.model ?? "";
+    const effort = $(`role-defaults-${agent}-effort`);
+    effortOptions(effort, agent, "agent default");
+    effort.value = defaults[agent]?.effort ?? "";
+  }
+}
+
+async function saveRoleDefaults(event) {
+  event.preventDefault();
+  if (!editingRole) return;
+  const value = (id) => $(id).value.trim() || null;
+  try {
+    afterRoles(await call({
+      method: "save_role_defaults",
+      role: editingRole.name,
+      agent: value("role-defaults-agent"),
+      claude_model: value("role-defaults-claude-model"),
+      claude_effort: value("role-defaults-claude-effort"),
+      codex_model: value("role-defaults-codex-model"),
+      codex_effort: value("role-defaults-codex-effort"),
+    }));
+    $("role-defaults-status").textContent = `Start defaults of ${editingRole.name} saved.`;
+  } catch (error) {
+    $("role-defaults-status").textContent = `Start defaults not saved: ${error.message}`;
+  }
 }
 
 function editRole(role) {
@@ -1642,6 +1801,7 @@ function editRole(role) {
   $("role-file").textContent = roleBook.files?.[role.name]?.path ?? "";
   $("roles-note").textContent = "";
   $("role-form-title").textContent = `Edit role ${role.name}`;
+  showRoleDefaults(role);
   $("role-name").focus();
 }
 
@@ -1836,6 +1996,7 @@ document.addEventListener("DOMContentLoaded", () => {
   $("spawn-open").addEventListener("click", openSpawnForm);
   $("spawn-cancel").addEventListener("click", () => { $("spawn-form").hidden = true; });
   $("spawn-form").addEventListener("submit", startSession);
+  channelChoice = startChoice({ role: $("spawn-role"), agent: $("spawn-agent"), model: $("spawn-model"), effort: $("spawn-effort"), command: $("spawn-command"), hint: $("spawn-model-hint"), problem: $("spawn-problem") });
   for (const id of ["spawn-role", "spawn-short"]) $(id).addEventListener("input", renderSpawnPreview);
   $("close-session").addEventListener("click", closeSession);
   $("composer-kickoff").addEventListener("click", () => insertShortcut(KICKOFF));
@@ -1854,6 +2015,7 @@ document.addEventListener("DOMContentLoaded", () => {
     $(id).addEventListener("change", () => { shownSidebar = ""; renderSidebar(); });
   }
   $("role-form").addEventListener("submit", saveRole);
+  $("role-defaults").addEventListener("submit", saveRoleDefaults);
   $("role-cancel").addEventListener("click", () => { openNavItem("roles", "all", resetRoleForm); focusNav("roles"); });
   $("roles-open-folder").addEventListener("click", async () => {
     try {

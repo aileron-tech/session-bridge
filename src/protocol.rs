@@ -235,14 +235,20 @@ pub enum Request {
     /// Start a session with a role in a terminal window (REQ-028). Without
     /// `sender` it is the user's (admin page, CLI); a session (MCP) must hold
     /// root, and starts in its own project. `project` is a project name or
-    /// an absolute directory.
+    /// an absolute directory. Without `agent`, the role's default agent;
+    /// `model` and `effort` override the role's defaults (REQ-045).
     Spawn {
         #[serde(default)]
         sender: Option<String>,
         #[serde(default)]
         project: Option<String>,
-        agent: crate::spawn::Agent,
+        #[serde(default)]
+        agent: Option<crate::spawn::Agent>,
         role: String,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
         /// The user's own instructions for the new session, added to its
         /// first prompt (REQ-034); the user only, never a session.
         #[serde(default)]
@@ -403,6 +409,32 @@ pub enum Request {
     /// CPU, memory and disk of this laptop and paired bridges, and of each
     /// local session's process (REQ-029).
     Usage,
+    /// Replace a role's start defaults (REQ-045): its agent and per agent a
+    /// model and an effort, each optional; admin page only.
+    SaveRoleDefaults {
+        role: String,
+        #[serde(default)]
+        agent: Option<crate::spawn::Agent>,
+        #[serde(default)]
+        claude_model: Option<String>,
+        #[serde(default)]
+        claude_effort: Option<String>,
+        #[serde(default)]
+        codex_model: Option<String>,
+        #[serde(default)]
+        codex_effort: Option<String>,
+    },
+    /// What a session the user starts with `role` would run, with the
+    /// role's defaults and these values (REQ-045); admin page only.
+    SpawnPreview {
+        role: String,
+        #[serde(default)]
+        agent: Option<crate::spawn::Agent>,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+    },
     /// Set or clear (`short_name: null`) a project's short name, and/or the
     /// terminal; admin page only.
     SaveSpawnSettings {
@@ -506,6 +538,9 @@ pub enum Reply {
         /// Files in the folder that are not roles, and why.
         #[serde(default)]
         not_loaded: Vec<crate::roles::NotLoaded>,
+        /// Each role's start defaults (REQ-045), by role name; empty for the phone.
+        #[serde(default)]
+        defaults: std::collections::BTreeMap<String, crate::spawn::choice::RoleDefaults>,
     },
     Schedules {
         schedules: Vec<ScheduleView>,
@@ -523,6 +558,12 @@ pub enum Reply {
         project: String,
         agent: crate::spawn::Agent,
         role: String,
+        /// The model and effort used, and where each came from (REQ-045);
+        /// none is the agent's own default.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<Chosen>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<Chosen>,
     },
     /// The session's process was asked to end.
     Closed {
@@ -547,6 +588,16 @@ pub enum Reply {
         /// (REQ-041).
         #[serde(default)]
         app_server: bool,
+    },
+    /// What a session the user starts would run (REQ-045).
+    SpawnPreview {
+        agent: crate::spawn::Agent,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<Chosen>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<Chosen>,
+        /// The command, as the Run tab shows it.
+        command: String,
     },
     Projects {
         projects: Vec<crate::projects::ProjectView>,
@@ -595,6 +646,42 @@ pub enum Reply {
     Conflict {
         message: String,
     },
+}
+
+/// The fields of `raw` (a request as sent) that `request` (as read) does
+/// not have, which serde ignores: a start refuses them (REQ-045 AC-12).
+pub fn unknown_fields(raw: &serde_json::Value, request: &Request) -> Vec<String> {
+    let known = serde_json::to_value(request).unwrap_or_default();
+    match (raw.as_object(), known.as_object()) {
+        (Some(raw), Some(known)) => raw
+            .keys()
+            .filter(|key| !known.contains_key(*key))
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A model or effort a spawn uses and where it came from (REQ-045).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Chosen {
+    pub value: String,
+    pub source: crate::spawn::choice::Source,
+}
+impl Chosen {
+    /// The model and effort of a choice, for a reply.
+    pub fn of(choice: &crate::spawn::choice::RunChoice) -> (Option<Chosen>, Option<Chosen>) {
+        (
+            choice.model().map(|(m, source)| Chosen {
+                value: m.as_str().to_owned(),
+                source: *source,
+            }),
+            choice.effort().map(|(e, source)| Chosen {
+                value: e.to_owned(),
+                source,
+            }),
+        )
+    }
 }
 
 /// A role's file (REQ-037).

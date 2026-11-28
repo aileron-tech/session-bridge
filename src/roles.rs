@@ -4,6 +4,7 @@
 //! default, so an assignment survives the session restarting. Each role is
 //! a Markdown file in the roles folder (REQ-037), `<name>.md` holding the
 //! prompt as is; this module decides what a file means. Pure.
+use crate::spawn::choice::RoleDefaults;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,6 +37,32 @@ pub struct RoleBook {
     /// Preset roles already offered: one the user deleted stays deleted.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub presets: BTreeSet<String>,
+    /// Role name to its start defaults (REQ-045): kept here, not in the
+    /// role's file, which holds only the instructions.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "readable_defaults"
+    )]
+    pub defaults: BTreeMap<String, RoleDefaults>,
+}
+
+/// The defaults in `roles.json` that are valid: a hand-edited invalid entry
+/// is dropped (and reported) rather than keeping the bridge from starting.
+fn readable_defaults<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, RoleDefaults>, D::Error> {
+    let raw = BTreeMap::<String, serde_json::Value>::deserialize(deserializer)?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|(role, value)| match serde_json::from_value(value) {
+            Ok(defaults) => Some((role, defaults)),
+            Err(e) => {
+                eprintln!("Start defaults of role {role} not used: {e}");
+                None
+            }
+        })
+        .collect())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -279,6 +306,9 @@ impl RoleBook {
                 for held in next.assignments.values_mut().filter(|r| *r == old) {
                     held.clone_from(&role.name);
                 }
+                if let Some(defaults) = next.defaults.remove(old) {
+                    next.defaults.insert(role.name.clone(), defaults);
+                }
                 if let Some(slot) = next.roles.iter_mut().find(|r| &r.name == old) {
                     *slot = role;
                 }
@@ -302,7 +332,37 @@ impl RoleBook {
         let mut next = self.clone();
         next.roles.retain(|r| r.name != found);
         next.assignments.retain(|_, r| *r != found);
+        next.defaults.remove(&found);
         Ok(next)
+    }
+    /// A role's start defaults (REQ-045); none set gives the empty defaults.
+    pub fn defaults_of(&self, role: &str) -> RoleDefaults {
+        self.role(role)
+            .and_then(|r| self.defaults.get(&r.name))
+            .cloned()
+            .unwrap_or_default()
+    }
+    /// Sets a role's start defaults; empty ones remove the entry.
+    pub fn set_defaults(&self, role: &str, defaults: RoleDefaults) -> Result<RoleBook, RoleError> {
+        let name = self
+            .role(role)
+            .ok_or_else(|| RoleError::Unknown(role.into()))?
+            .name
+            .clone();
+        let mut next = self.clone();
+        if defaults.is_empty() {
+            next.defaults.remove(&name);
+        } else {
+            next.defaults.insert(name, defaults);
+        }
+        Ok(next)
+    }
+    /// The book without defaults of roles it no longer has: applied when the
+    /// book is loaded, never on a folder reload.
+    pub fn without_stale_defaults(mut self) -> RoleBook {
+        let names: BTreeSet<String> = self.roles.iter().map(|r| r.name.clone()).collect();
+        self.defaults.retain(|name, _| names.contains(name));
+        self
     }
     /// Gives `session` the role `role`, or none.
     pub fn assign(&self, session: &str, role: Option<&str>) -> Result<RoleBook, RoleError> {

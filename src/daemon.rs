@@ -209,6 +209,8 @@ impl Control {
                 | Request::AssignRole { .. }
                 | Request::OpenRolesFolder
                 | Request::SaveSpawnSettings { .. }
+                | Request::SaveRoleDefaults { .. }
+                | Request::SpawnPreview { .. }
                 | Request::ProjectMaster { .. }
                 | Request::ProjectStar { .. }
                 | Request::Issues { .. }
@@ -484,6 +486,25 @@ impl Control {
                 *book = next;
                 self.roles_reply(&book)
             }
+            Request::SaveRoleDefaults {
+                role,
+                agent,
+                claude_model,
+                claude_effort,
+                codex_model,
+                codex_effort,
+            } => {
+                let defaults = crate::spawn::choice::RoleDefaults::parse(
+                    agent,
+                    (claude_model.as_deref(), claude_effort.as_deref()),
+                    (codex_model.as_deref(), codex_effort.as_deref()),
+                )?;
+                let mut book = self.roles.lock().await;
+                let next = book.set_defaults(&role, defaults)?;
+                store::write_json(&self.roles_file, &next)?;
+                *book = next;
+                self.roles_reply(&book)
+            }
             Request::DeleteRole { name } => {
                 let mut book = self.roles.lock().await;
                 let mut next = book.delete(&name)?;
@@ -551,11 +572,27 @@ impl Control {
                 project,
                 agent,
                 role,
+                model,
+                effort,
                 note,
             } => {
-                self.spawn(sender, project, agent, role, note, from_page)
-                    .await?
+                let start = spawning::Start {
+                    sender,
+                    project,
+                    agent,
+                    role,
+                    model,
+                    effort,
+                    note,
+                };
+                self.spawn(start, from_page).await?
             }
+            Request::SpawnPreview {
+                role,
+                agent,
+                model,
+                effort,
+            } => self.spawn_preview(role, agent, model, effort).await?,
             Request::Close { sender, session_id } => self.close(sender, session_id).await?,
             Request::ClaimSpawn { token, pid } => self.claim(token, pid).await?,
             Request::SpawnSettings => self.spawn_settings_reply().await,
@@ -773,6 +810,7 @@ impl Control {
                 })
                 .collect(),
             not_loaded: book.files.not_loaded.clone(),
+            defaults: book.defaults.clone(),
         }
     }
     /// Channel members with their roles (REQ-026).
@@ -1860,6 +1898,8 @@ impl Bridge {
             | Request::SpawnSettings
             | Request::Usage
             | Request::SaveSpawnSettings { .. }
+            | Request::SaveRoleDefaults { .. }
+            | Request::SpawnPreview { .. }
             | Request::Projects
             | Request::ImportAliases
             | Request::ProjectMaster { .. }

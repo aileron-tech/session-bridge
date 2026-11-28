@@ -385,11 +385,11 @@ async fn run() -> Result<()> {
             }
             Ok(())
         }
-        Some("spawn") if args.len() == 3 || (args.len() == 5 && args[3] == "--project") => {
-            let agent = Agent::parse(&args[1])
-                .with_context(|| format!("Unknown agent {}: claude or codex", args[1]))?;
-            let project = match args.get(4) {
-                Some(project) => project.clone(),
+        Some("spawn") => {
+            let spawn = session_bridge::spawn::cli::parse_spawn_args(&args[1..])
+                .map_err(anyhow::Error::msg)?;
+            let project = match spawn.project {
+                Some(project) => project,
                 None => env::current_dir()?
                     .to_str()
                     .context("Current directory is not valid UTF-8")?
@@ -400,8 +400,10 @@ async fn run() -> Result<()> {
                 &Request::Spawn {
                     sender: None,
                     project: Some(project),
-                    agent,
-                    role: args[2].clone(),
+                    agent: Some(spawn.agent),
+                    role: spawn.role,
+                    model: spawn.model,
+                    effort: spawn.effort,
                     note: None,
                 },
             )
@@ -501,7 +503,7 @@ async fn run() -> Result<()> {
         }
         _ => {
             println!(
-                "session-bridge: install | uninstall | daemon | stop | update [--check] | remote add <ssh-host> [--port <n>] | remote list | remote remove <ssh-host> | mcp | list [--project <name-or-path>] | status | send <session_id> <message> [--project <name-or-path>] | spawn <claude|codex> <role> [--project <name-or-path>] | close <session_id> | network on [--port <n>] [--name <host>] | network off | discover | pair [<host>] | unpair <host> | admin [--no-open]\n  daemon runs the bridge in this shell until Ctrl+C; SESSION_BRIDGE_STATE=<absolute dir> runs a separate one"
+                "session-bridge: install | uninstall | daemon | stop | update [--check] | remote add <ssh-host> [--port <n>] | remote list | remote remove <ssh-host> | mcp | list [--project <name-or-path>] | status | send <session_id> <message> [--project <name-or-path>] | spawn <claude|codex> <role> [--project <name-or-path>] [--model <model>] [--effort <effort>] | close <session_id> | network on [--port <n>] [--name <host>] | network off | discover | pair [<host>] | unpair <host> | admin [--no-open]\n  daemon runs the bridge in this shell until Ctrl+C; SESSION_BRIDGE_STATE=<absolute dir> runs a separate one"
             );
             Ok(())
         }

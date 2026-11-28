@@ -269,8 +269,9 @@ fn poll(
 
 /// The folder on start: migrates roles still kept in `roles.json` to files
 /// (never replacing a file), offers the preset roles once as files, writes
-/// root.md when missing, and reads the folder. True when `book` changed
-/// what `roles.json` must keep.
+/// root.md when missing, reads the folder and drops the start defaults of
+/// roles it no longer has. True when `book` changed what `roles.json` must
+/// keep.
 pub fn load(folder: &RoleFolder, book: &mut RoleBook) -> Result<(Scan, Reads, bool)> {
     let legacy = std::mem::take(&mut book.roles);
     for role in &legacy {
@@ -303,7 +304,12 @@ pub fn load(folder: &RoleFolder, book: &mut RoleBook) -> Result<(Scan, Reads, bo
         eprintln!("Role file {} not loaded: {}", problem.file, problem.reason);
     }
     apply(book, &scan);
-    Ok((scan, reads, !legacy.is_empty() || book.presets != before))
+    // Defaults of roles that are gone (REQ-045); a folder reload keeps them.
+    let defaults = book.defaults.len();
+    let pruned = std::mem::take(book).without_stale_defaults();
+    *book = pruned;
+    let changed = !legacy.is_empty() || book.presets != before || book.defaults.len() != defaults;
+    Ok((scan, reads, changed))
 }
 
 #[cfg(unix)]
