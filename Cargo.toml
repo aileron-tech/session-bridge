@@ -18,6 +18,8 @@ qrcode = { version = "=0.15.0", default-features = false, features = ["std"] }
 mdns-sd = "0.22.0"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 rmcp = { version = "3.10.0", features = ["transport-io"] }
+# Issues per project (REQ-043): SQLite with FTS5, built in on every system.
+rusqlite = { version = "=0.42.0", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11.2"

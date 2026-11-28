@@ -106,7 +106,8 @@ decide and it keeps everyone in sync.
 
 Windows runs the service, CLI, and MCP server; delivery into live Windows
 sessions is not available yet (see [Windows](#windows)).
-Every new Codex or Claude session loads the same two tools automatically:
+Every new Codex or Claude session loads the same tools automatically (the
+issue tools are described in [Issues](#issues)):
 
 - `list_sessions(project?)` shows live parent sessions, agent, project, working directory,
   task name, native status, and the caller's recent delivery receipts. A
@@ -406,6 +407,36 @@ its role instructions again (after you confirm). These messages carry the
 session of the project, here and on paired laptops, with its role, agent,
 host, state, CPU and memory and when it last sent or got a message (no
 message text).
+
+## Issues
+
+Sessions track their project's work as issues along the SDLC: `defined`,
+`in-progress`, `review`, `fix`, `qa`, `released`, `closed`. Five more tools
+come with the bridge: `create_issue`, `update_issue` (also to assign the
+owner, reviewer or QA owner, each a live session of the project),
+`move_issue`, `list_issues` (rows and a Markdown table, or a ranked search
+with `query`) and `show_issue` (all fields and the history). A session works
+on the issues of its own working directory only; the history records which
+session made each change.
+
+Moves are checked: starting work needs acceptance criteria and an owner;
+`review -> qa` needs result `pass`, evidence and a reviewer other than the
+owner; going to `fix` needs result `not_pass`; `qa -> released` needs result
+`pass`, evidence and the commit; closing needs a reason. Recording
+`released` commits, pushes and publishes nothing.
+
+The issues of a project live in the data folder as
+`~/.session-bridge/<project-id>/issues.db` (SQLite, owner-only), never in the
+project folder; `project.json` beside it names the folder. A moved folder is
+a new, empty project; the old issues stay and are listed read-only as
+"folder missing". A database that cannot be read, or one from a newer
+bridge, refuses that project's issue calls and is never rewritten; another
+program holding its lock for more than 5 seconds refuses the change with
+"issues.db is locked; nothing was changed".
+
+The admin page's **Issues** tab shows a project's board with one lane per
+state; open a card to read its history, and move it through its **Move**
+menu as `user`. The phone has no issue calls.
 
 ## Scheduled messages
 

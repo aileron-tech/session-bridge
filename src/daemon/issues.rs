@@ -1,0 +1,488 @@
+//! Issue calls (REQ-043): a session's tools act on its own project (its
+//! working directory as the bridge knows it, spelled as REQ-040 does); the
+//! admin page reads a project's board and moves cards as the user. Each
+//! project's `issues.db` is opened on its first call and kept open; a
+//! store that could not be opened refuses that project's calls until the
+//! bridge restarts. Off the message loop.
+use super::{Control, now};
+use crate::{
+    discovery::Session,
+    domain::{Provider, SessionId},
+    issues::{
+        Move, State, Verdict, Who,
+        board::{self, Filter},
+        fields::{Edit, NewIssue},
+        store::{FILE, IssueStore, Refusal},
+        view::{Board, BoardProject, Card, IssueRow, IssueView},
+    },
+    project_store::{self, StoreError},
+    protocol::{Reply, Request},
+};
+use anyhow::{Context, Result};
+use std::path::{Path, PathBuf};
+
+/// A project's store, or why it cannot be used.
+pub(super) type Opened = std::result::Result<IssueStore, StoreError>;
+/// A project's slot: empty until its store opened, or after an open that
+/// found the database locked (tried again on the next call).
+pub(super) type Slot = std::sync::Arc<tokio::sync::Mutex<Option<Opened>>>;
+
+/// The store in `slot`, opened with `open` when the slot is empty. A
+/// failure that stays (unreadable, newer schema, collision) is kept until
+/// restart; a locked database is not kept, so the next call tries again.
+fn open_slot(
+    slot: &mut Option<Opened>,
+    open: impl FnOnce() -> Opened,
+) -> std::result::Result<&mut IssueStore, StoreError> {
+    let opened = match slot {
+        Some(opened) => opened,
+        None => match open() {
+            Err(locked @ StoreError::Locked { .. }) => return Err(locked),
+            opened => slot.insert(opened),
+        },
+    };
+    opened.as_mut().map_err(|e| e.clone())
+}
+
+/// The calling session: a live parent session on this laptop, never the
+/// user (AC-17).
+fn caller<'a>(live: &'a [Session], sender: &str) -> Result<&'a Session> {
+    let id = SessionId::parse(sender).context("Unknown sender")?;
+    anyhow::ensure!(
+        id.provider != Provider::User,
+        "Issues are written by sessions; the user moves cards on the admin page"
+    );
+    live.iter()
+        .find(|s| s.session_id == sender && s.host.is_none() && !s.is_subagent())
+        .context("Issue tools are for live sessions on this laptop")
+}
+/// The live parent sessions of `folder` on this laptop, by name.
+fn live_names(live: &[Session], folder: &Path) -> Vec<String> {
+    live.iter()
+        .filter(|s| s.host.is_none() && !s.is_subagent())
+        .filter(|s| project_store::spell(&s.cwd).is_ok_and(|cwd| cwd == folder))
+        .map(|s| s.name.clone())
+        .collect()
+}
+fn state(text: &str) -> Result<State> {
+    State::parse(text).with_context(|| {
+        format!(
+            "Unknown state {text}; one of {}",
+            State::ALL.map(State::as_str).join(", ")
+        )
+    })
+}
+fn verdict(text: Option<String>) -> Result<Option<Verdict>> {
+    text.map(|t| {
+        Verdict::parse(&t).with_context(|| format!("Unknown result {t}; pass or not_pass"))
+    })
+    .transpose()
+}
+/// An empty name clears a session field.
+fn session_field(value: Option<String>) -> Option<Option<String>> {
+    value.map(|v| (!v.is_empty()).then_some(v))
+}
+fn refusal(e: Refusal) -> anyhow::Error {
+    anyhow::anyhow!("{e}")
+}
+fn view(store: &IssueStore, issue: crate::issues::Issue) -> Result<IssueView> {
+    let all = store.all().map_err(refusal)?;
+    let state_of = |n: u32| all.iter().find(|i| i.number == n).map(|i| i.state);
+    let blocked = board::is_blocked(&issue, &state_of);
+    Ok(IssueView::new(issue, blocked))
+}
+
+impl Control {
+    /// Runs `work` on the store of `folder`: opened (and its id folder
+    /// made) on first use when `create`, else `None` while it has none.
+    async fn with_store<T>(
+        &self,
+        folder: &Path,
+        create: bool,
+        work: impl FnOnce(&mut IssueStore) -> Result<T>,
+    ) -> Result<Option<T>> {
+        // One slot per project: a slow or locked database holds up only
+        // its own project's calls.
+        let slot = self
+            .issues
+            .lock()
+            .await
+            .entry(folder.to_owned())
+            .or_default()
+            .clone();
+        let mut slot = slot.lock().await;
+        if slot.is_none() {
+            let id = project_store::project_id(folder)?;
+            let dir = self.data.join(&id);
+            if !create && !dir.join(FILE).exists() {
+                // Nothing to read yet; a marker naming another folder still refuses.
+                if dir.join(project_store::MARKER).exists() {
+                    project_store::project_dir(&self.data, folder)?;
+                }
+                return Ok(None);
+            }
+        }
+        let store = tokio::task::block_in_place(|| {
+            open_slot(&mut slot, || {
+                project_store::project_dir(&self.data, folder)
+                    .and_then(|dir| IssueStore::open(&dir))
+            })
+        })
+        .inspect_err(|e| eprintln!("Issues of {} are refused: {e}", folder.display()))?;
+        Ok(Some(tokio::task::block_in_place(|| work(store))?))
+    }
+
+    pub(super) async fn issue_call(&self, request: Request) -> Result<Reply> {
+        let live = self.live.borrow().clone();
+        match request {
+            Request::CreateIssue {
+                sender,
+                title,
+                criteria,
+                owner,
+                reviewer,
+                qa_owner,
+                next_step,
+                blocker,
+                waits_for,
+                requirements,
+                priority,
+                note,
+            } => {
+                let session = caller(&live, &sender)?;
+                let folder = project_store::spell(&session.cwd)?;
+                let names = live_names(&live, &folder);
+                let who = Who::Session(session.name.clone());
+                let new = NewIssue {
+                    title,
+                    criteria,
+                    owner,
+                    reviewer,
+                    qa_owner,
+                    next_step,
+                    blocker,
+                    waits_for,
+                    requirements,
+                    priority,
+                    note,
+                };
+                let at = now()?;
+                let shown = self
+                    .with_store(&folder, true, |store| {
+                        let issue = store
+                            .create(new, who, at, &|n| names.iter().any(|l| l == n))
+                            .map_err(refusal)?;
+                        view(store, issue)
+                    })
+                    .await?
+                    .context("The project's issues cannot be opened")?;
+                Ok(Reply::IssueShown { issue: shown })
+            }
+            Request::UpdateIssue {
+                sender,
+                number,
+                title,
+                criteria,
+                owner,
+                reviewer,
+                qa_owner,
+                next_step,
+                blocker,
+                waits_for,
+                requirements,
+                priority,
+                note,
+            } => {
+                let session = caller(&live, &sender)?;
+                let folder = project_store::spell(&session.cwd)?;
+                let names = live_names(&live, &folder);
+                let who = Who::Session(session.name.clone());
+                let edit = Edit {
+                    title,
+                    criteria,
+                    owner: session_field(owner),
+                    reviewer: session_field(reviewer),
+                    qa_owner: session_field(qa_owner),
+                    next_step,
+                    blocker,
+                    waits_for: waits_for.map(|n| (n != 0).then_some(n)),
+                    requirements,
+                    priority,
+                    note,
+                };
+                let at = now()?;
+                let shown = self
+                    .with_store(&folder, false, |store| {
+                        let issue = store
+                            .edit(number, edit, who, at, &|n| names.iter().any(|l| l == n))
+                            .map_err(refusal)?;
+                        view(store, issue)
+                    })
+                    .await?
+                    .with_context(|| format!("Issue #{number} not found"))?;
+                Ok(Reply::IssueShown { issue: shown })
+            }
+            Request::MoveIssue {
+                sender,
+                number,
+                to,
+                note,
+                result,
+                evidence,
+                commit,
+            } => {
+                let session = caller(&live, &sender)?;
+                let folder = project_store::spell(&session.cwd)?;
+                let change = Move {
+                    to: state(&to)?,
+                    note,
+                    result: verdict(result)?,
+                    evidence,
+                    commit,
+                };
+                let who = Who::Session(session.name.clone());
+                let at = now()?;
+                let shown = self
+                    .with_store(&folder, false, |store| {
+                        let issue = store
+                            .move_issue(number, change, who, at, None)
+                            .map_err(refusal)?;
+                        view(store, issue)
+                    })
+                    .await?
+                    .with_context(|| format!("Issue #{number} not found"))?;
+                Ok(Reply::IssueShown { issue: shown })
+            }
+            Request::ListIssues {
+                sender,
+                state: wanted,
+                owner,
+                blocked,
+                include_closed,
+                query,
+                limit,
+            } => {
+                let session = caller(&live, &sender)?;
+                let folder = project_store::spell(&session.cwd)?;
+                let filter = Filter {
+                    state: wanted.as_deref().map(state).transpose()?,
+                    owner,
+                    blocked,
+                    include_closed,
+                };
+                let limit = board::limit(limit)?;
+                if let Some(query) = &query {
+                    // A refused query is refused even before the project has issues.
+                    board::fts_query(query)?;
+                }
+                let rows = self
+                    .with_store(&folder, false, |store| {
+                        Ok(match &query {
+                            Some(query) => store
+                                .search(query, &filter, limit)
+                                .map_err(refusal)?
+                                .into_iter()
+                                .map(|f| IssueRow::new(&f.issue, f.blocked, Some(f.snippet)))
+                                .collect::<Vec<_>>(),
+                            None => {
+                                let all = store.all().map_err(refusal)?;
+                                board::list(&all, &filter)
+                                    .into_iter()
+                                    .take(limit)
+                                    .map(|(i, blocked)| IssueRow::new(i, blocked, None))
+                                    .collect()
+                            }
+                        })
+                    })
+                    .await?
+                    .unwrap_or_default();
+                Ok(Reply::IssueList {
+                    table: board::table(&rows),
+                    rows,
+                })
+            }
+            Request::ShowIssue { sender, number } => {
+                let session = caller(&live, &sender)?;
+                let folder = project_store::spell(&session.cwd)?;
+                self.show(&folder, number).await
+            }
+            Request::Issue { project, number } => {
+                let folder = project_store::spell(&project)?;
+                self.show(&folder, number).await
+            }
+            Request::Issues {
+                project,
+                include_closed,
+            } => self.board(&project, include_closed).await,
+            Request::UserMoveIssue {
+                project,
+                number,
+                version,
+                to,
+                note,
+                result,
+                evidence,
+                commit,
+            } => {
+                let folder = project_store::spell(&project)?;
+                anyhow::ensure!(
+                    folder.is_dir(),
+                    "{} no longer exists; its issues are read-only",
+                    folder.display()
+                );
+                let change = Move {
+                    to: state(&to)?,
+                    note,
+                    result: verdict(result)?,
+                    evidence,
+                    commit,
+                };
+                let at = now()?;
+                let moved = self
+                    .with_store(&folder, false, |store| {
+                        match store.move_issue(number, change, Who::User, at, Some(version)) {
+                            Ok(issue) => Ok(Ok(view(store, issue)?)),
+                            Err(conflict @ Refusal::Conflict { .. }) => {
+                                Ok(Err(conflict.to_string()))
+                            }
+                            Err(e) => Err(refusal(e)),
+                        }
+                    })
+                    .await?
+                    .with_context(|| format!("Issue #{number} not found"))?;
+                Ok(match moved {
+                    Ok(issue) => Reply::IssueShown { issue },
+                    Err(message) => Reply::Conflict { message },
+                })
+            }
+            other => anyhow::bail!("Not an issue call: {other:?}"),
+        }
+    }
+
+    async fn show(&self, folder: &Path, number: u32) -> Result<Reply> {
+        let shown = self
+            .with_store(folder, false, |store| {
+                let issue = store.get(number).map_err(refusal)?;
+                view(store, issue)
+            })
+            .await?
+            .with_context(|| format!("Issue #{number} not found"))?;
+        Ok(Reply::IssueShown { issue: shown })
+    }
+
+    /// The Issues tab (AC-19..AC-21): the projects to choose from (this
+    /// laptop's projects and every project with a store, a gone folder
+    /// marked missing) and the chosen project's cards.
+    async fn board(&self, project: &Path, include_closed: bool) -> Result<Reply> {
+        let folder = project_store::spell(project)?;
+        let mut folders: Vec<PathBuf> = self
+            .live
+            .borrow()
+            .iter()
+            .filter(|s| s.host.is_none() && !s.is_subagent())
+            .filter_map(|s| project_store::spell(&s.cwd).ok())
+            .collect();
+        folders.extend(
+            self.remembered
+                .borrow()
+                .iter()
+                .filter_map(|d| project_store::spell(d).ok()),
+        );
+        folders.extend(
+            project_store::known_projects(&self.data)
+                .into_iter()
+                .map(|(_, f)| f),
+        );
+        folders.push(folder.clone());
+        folders.sort();
+        folders.dedup();
+        let projects = folders
+            .into_iter()
+            .filter_map(|f| {
+                Some(BoardProject {
+                    id: project_store::project_id(&f).ok()?,
+                    name: crate::discovery::project_name(&f),
+                    missing: !f.is_dir(),
+                    folder: f,
+                })
+            })
+            .collect();
+        let read_only = !folder.is_dir();
+        let all = self
+            .with_store(&folder, false, |store| store.all().map_err(refusal))
+            .await?
+            .unwrap_or_default();
+        let state_of = |n: u32| all.iter().find(|i| i.number == n).map(|i| i.state);
+        let filter = Filter {
+            include_closed,
+            ..Filter::default()
+        };
+        let mut cards: Vec<Card> = all
+            .iter()
+            .map(|i| (i, board::is_blocked(i, &state_of)))
+            .filter(|(i, _)| filter.include_closed || i.state != State::Closed)
+            .map(|(i, blocked)| Card::new(i, blocked, read_only))
+            .collect();
+        cards.sort_by_key(|c| (c.priority, c.number));
+        Ok(Reply::IssueBoard {
+            board: Board {
+                projects,
+                project: folder,
+                revision: all.iter().map(|i| i.version()).sum(),
+                closed_count: all.iter().filter(|i| i.state == State::Closed).count(),
+                cards,
+            },
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /* REQ-043: a database locked by another program when the bridge first
+    opens it refuses that call as locked and is opened on the next call; a
+    failure that stays (here an unreadable file) is kept, so the file is
+    never opened for writing again. */
+    #[test]
+    fn retries_a_locked_open_and_keeps_lasting_failures() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("p");
+        crate::platform::ensure_private_dir(&dir).unwrap();
+        let path = dir.join(FILE);
+        crate::platform::private_options()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        let holder = rusqlite::Connection::open(&path).unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        let mut slot = None;
+        let first = open_slot(&mut slot, || IssueStore::open(&dir))
+            .err()
+            .unwrap();
+        assert_eq!(
+            first.to_string(),
+            "issues.db is locked; nothing was changed"
+        );
+        assert!(slot.is_none(), "a lock is not kept");
+        holder.execute_batch("ROLLBACK;").unwrap();
+        drop(holder);
+        assert!(open_slot(&mut slot, || IssueStore::open(&dir)).is_ok());
+        assert!(matches!(slot, Some(Ok(_))));
+
+        let mut kept = None;
+        let unreadable = || {
+            Err(StoreError::Unreadable {
+                file: FILE.into(),
+                reason: "file is not a database".into(),
+            })
+        };
+        assert!(open_slot(&mut kept, unreadable).is_err());
+        let again = open_slot(&mut kept, || panic!("a kept failure is never opened again"));
+        assert_eq!(
+            again.err().unwrap().to_string(),
+            "issues.db: file is not a database"
+        );
+    }
+}

@@ -1,0 +1,465 @@
+//! A project's issues in `issues.db` (REQ-043 Storage and Search): schema
+//! v1 and its queries. Every change is one `BEGIN IMMEDIATE` transaction:
+//! the issue row, one appended history row and the search index (kept by
+//! triggers) change together or not at all. History rows are append-only
+//! (triggers refuse UPDATE and DELETE). Infrastructure; the checks are the
+//! pure domain's.
+use super::board::{self, Filter};
+use super::fields::{self, Context, Edit, NewIssue};
+use super::{Change, ChangeKind, Issue, IssueError, Move, State, Verdict, Who};
+use crate::project_store::{self, StoreError};
+use rusqlite::{Connection, OptionalExtension, params};
+use std::path::Path;
+use thiserror::Error;
+
+pub const FILE: &str = "issues.db";
+
+/// Schema v1.
+pub const SCHEMA_V1: &str = r#"
+CREATE TABLE issues (
+    number INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    criteria TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('defined','in-progress','review','fix','qa','released','closed')),
+    owner TEXT,
+    reviewer TEXT,
+    qa_owner TEXT,
+    next_step TEXT NOT NULL,
+    blocker TEXT NOT NULL,
+    waits_for INTEGER REFERENCES issues(number),
+    priority INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    number INTEGER NOT NULL REFERENCES issues(number),
+    at INTEGER NOT NULL,
+    who_kind TEXT NOT NULL CHECK (who_kind IN ('user','session')),
+    who TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('create','edit','move')),
+    from_state TEXT,
+    to_state TEXT,
+    result TEXT,
+    note TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    commit_ref TEXT NOT NULL
+);
+CREATE INDEX history_number ON history(number, id);
+CREATE TABLE links (
+    number INTEGER NOT NULL REFERENCES issues(number),
+    req_id TEXT NOT NULL CHECK (req_id GLOB 'REQ-[0-9][0-9][0-9]*'),
+    PRIMARY KEY (number, req_id)
+);
+CREATE TRIGGER history_no_update BEFORE UPDATE ON history
+BEGIN SELECT RAISE(ABORT, 'history is append-only'); END;
+CREATE TRIGGER history_no_delete BEFORE DELETE ON history
+BEGIN SELECT RAISE(ABORT, 'history is append-only'); END;
+CREATE VIRTUAL TABLE issues_fts USING fts5(
+    title, criteria, next_step, blocker, reqs, notes,
+    tokenize = 'porter unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER issues_fts_insert AFTER INSERT ON issues BEGIN
+    INSERT INTO issues_fts(rowid, title, criteria, next_step, blocker, reqs, notes)
+    VALUES (new.number, new.title, new.criteria, new.next_step, new.blocker, '', '');
+END;
+CREATE TRIGGER issues_fts_update AFTER UPDATE ON issues BEGIN
+    UPDATE issues_fts SET title = new.title, criteria = new.criteria,
+        next_step = new.next_step, blocker = new.blocker
+    WHERE rowid = new.number;
+END;
+CREATE TRIGGER links_fts_insert AFTER INSERT ON links BEGIN
+    UPDATE issues_fts SET reqs = (SELECT group_concat(req_id, ' ') FROM links WHERE number = new.number)
+    WHERE rowid = new.number;
+END;
+CREATE TRIGGER links_fts_delete AFTER DELETE ON links BEGIN
+    UPDATE issues_fts SET reqs = coalesce((SELECT group_concat(req_id, ' ') FROM links WHERE number = old.number), '')
+    WHERE rowid = old.number;
+END;
+CREATE TRIGGER history_fts_insert AFTER INSERT ON history BEGIN
+    UPDATE issues_fts SET notes = notes || ' ' || new.note || ' ' || new.evidence
+    WHERE rowid = new.number;
+END;
+"#;
+
+/// Why a call on the store is refused.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum Refusal {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Issue(#[from] IssueError),
+    /// A page move carried a version that is no longer current (AC-24).
+    #[error("Issue #{number} changed since it was read (version {current})")]
+    Conflict { number: u32, current: usize },
+}
+
+/// One search match: the issue, its snippet and its blocker mark.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub issue: Issue,
+    pub snippet: String,
+    pub blocked: bool,
+}
+
+pub struct IssueStore {
+    db: Connection,
+    /// Test hook: fail a change after its writes, before COMMIT (AC-9).
+    #[cfg(test)]
+    pub(crate) fail_before_commit: bool,
+}
+
+fn sql(e: rusqlite::Error) -> Refusal {
+    Refusal::Store(project_store::sql_error(FILE, &e))
+}
+fn who_parts(who: &Who) -> (&'static str, &str) {
+    match who {
+        Who::User => ("user", "user"),
+        Who::Session(name) => ("session", name.as_str()),
+    }
+}
+fn bad_row(reason: &str) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(
+        0,
+        rusqlite::types::Type::Text,
+        reason.to_owned().into(),
+    )
+}
+
+/// Unix seconds as SQLite stores them (a signed 64-bit integer).
+fn time(stored: i64) -> Result<u64, rusqlite::Error> {
+    u64::try_from(stored).map_err(|_| bad_row("time"))
+}
+fn stored_time(at: u64) -> Result<i64, rusqlite::Error> {
+    i64::try_from(at).map_err(|_| bad_row("time"))
+}
+
+impl IssueStore {
+    /// Opens (or creates) the project's `issues.db` in its id folder.
+    pub fn open(dir: &Path) -> Result<Self, StoreError> {
+        Ok(Self {
+            db: project_store::open_db(&dir.join(FILE), &[SCHEMA_V1])?,
+            #[cfg(test)]
+            fail_before_commit: false,
+        })
+    }
+
+    fn read_issue(db: &Connection, number: u32) -> Result<Option<Issue>, rusqlite::Error> {
+        let row = db
+            .query_row(
+                "SELECT number, title, criteria, state, owner, reviewer, qa_owner, next_step, blocker, \
+                 waits_for, priority, created_at, updated_at FROM issues WHERE number = ?1",
+                [number],
+                |r| {
+                    let criteria: String = r.get(2)?;
+                    let state: String = r.get(3)?;
+                    Ok(Issue {
+                        number: r.get(0)?,
+                        title: r.get(1)?,
+                        criteria: serde_json::from_str(&criteria).map_err(|_| bad_row("criteria"))?,
+                        state: State::parse(&state).ok_or_else(|| bad_row("state"))?,
+                        owner: r.get(4)?,
+                        reviewer: r.get(5)?,
+                        qa_owner: r.get(6)?,
+                        next_step: r.get(7)?,
+                        blocker: r.get(8)?,
+                        waits_for: r.get(9)?,
+                        requirements: Vec::new(),
+                        priority: r.get(10)?,
+                        created_at: time(r.get(11)?)?,
+                        updated_at: time(r.get(12)?)?,
+                        history: Vec::new(),
+                    })
+                },
+            )
+            .optional()?;
+        let Some(mut issue) = row else {
+            return Ok(None);
+        };
+        let mut links =
+            db.prepare_cached("SELECT req_id FROM links WHERE number = ?1 ORDER BY rowid")?;
+        issue.requirements = links
+            .query_map([number], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut history = db.prepare_cached(
+            "SELECT at, who_kind, who, kind, from_state, to_state, result, note, evidence, commit_ref \
+             FROM history WHERE number = ?1 ORDER BY id",
+        )?;
+        issue.history = history
+            .query_map([number], |r| {
+                let who_kind: String = r.get(1)?;
+                let kind: String = r.get(3)?;
+                let state = |i: usize| -> Result<Option<State>, rusqlite::Error> {
+                    let text: Option<String> = r.get(i)?;
+                    text.map(|t| State::parse(&t).ok_or_else(|| bad_row("state")))
+                        .transpose()
+                };
+                let result: Option<String> = r.get(6)?;
+                Ok(Change {
+                    at: time(r.get(0)?)?,
+                    who: if who_kind == "user" {
+                        Who::User
+                    } else {
+                        Who::Session(r.get(2)?)
+                    },
+                    kind: match kind.as_str() {
+                        "create" => ChangeKind::Create,
+                        "edit" => ChangeKind::Edit,
+                        _ => ChangeKind::Move,
+                    },
+                    from: state(4)?,
+                    to: state(5)?,
+                    result: result
+                        .map(|t| Verdict::parse(&t).ok_or_else(|| bad_row("result")))
+                        .transpose()?,
+                    note: r.get(7)?,
+                    evidence: r.get(8)?,
+                    commit: r.get(9)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(Some(issue))
+    }
+
+    /// Writes `next` (its row, its links when they changed, and its newest
+    /// history entry) inside the open transaction.
+    fn write(db: &Connection, next: &Issue, before: Option<&Issue>) -> Result<(), rusqlite::Error> {
+        let criteria = serde_json::to_string(&next.criteria).map_err(|_| bad_row("criteria"))?;
+        let values = params![
+            next.number,
+            next.title,
+            criteria,
+            next.state.as_str(),
+            next.owner,
+            next.reviewer,
+            next.qa_owner,
+            next.next_step,
+            next.blocker,
+            next.waits_for,
+            next.priority,
+            stored_time(next.created_at)?,
+            stored_time(next.updated_at)?,
+        ];
+        if before.is_none() {
+            db.execute(
+                "INSERT INTO issues (number, title, criteria, state, owner, reviewer, qa_owner, next_step, \
+                 blocker, waits_for, priority, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                values,
+            )?;
+        } else {
+            db.execute(
+                "UPDATE issues SET title = ?2, criteria = ?3, state = ?4, owner = ?5, reviewer = ?6, \
+                 qa_owner = ?7, next_step = ?8, blocker = ?9, waits_for = ?10, priority = ?11, \
+                 created_at = ?12, updated_at = ?13 WHERE number = ?1",
+                values,
+            )?;
+        }
+        if before.is_none_or(|b| b.requirements != next.requirements) {
+            db.execute("DELETE FROM links WHERE number = ?1", [next.number])?;
+            for id in &next.requirements {
+                db.execute(
+                    "INSERT INTO links (number, req_id) VALUES (?1, ?2)",
+                    params![next.number, id],
+                )?;
+            }
+        }
+        let entry = next.history.last().ok_or_else(|| bad_row("history"))?;
+        let (who_kind, who) = who_parts(&entry.who);
+        db.execute(
+            "INSERT INTO history (number, at, who_kind, who, kind, from_state, to_state, result, note, \
+             evidence, commit_ref) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                next.number,
+                stored_time(entry.at)?,
+                who_kind,
+                who,
+                entry.kind.as_str(),
+                entry.from.map(State::as_str),
+                entry.to.map(State::as_str),
+                entry.result.map(Verdict::as_str),
+                entry.note,
+                entry.evidence,
+                entry.commit,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Runs one change in a `BEGIN IMMEDIATE` transaction: `change` gets
+    /// the current issue (or `None` for a create) and gives the next one.
+    fn change(
+        &mut self,
+        number: Option<u32>,
+        change: impl FnOnce(&Connection, Option<&Issue>) -> Result<Issue, Refusal>,
+    ) -> Result<Issue, Refusal> {
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        let before = match number {
+            Some(n) => Some(
+                Self::read_issue(&tx, n)
+                    .map_err(sql)?
+                    .ok_or(IssueError::NotFound(n))?,
+            ),
+            None => None,
+        };
+        let next = change(&tx, before.as_ref())?;
+        Self::write(&tx, &next, before.as_ref()).map_err(sql)?;
+        #[cfg(test)]
+        if self.fail_before_commit {
+            return Err(Refusal::Store(StoreError::Unreadable {
+                file: FILE.into(),
+                reason: "fault injected before commit".into(),
+            }));
+        }
+        tx.commit().map_err(sql)?;
+        Ok(next)
+    }
+
+    fn exists(db: &Connection, number: u32) -> bool {
+        db.query_row("SELECT 1 FROM issues WHERE number = ?1", [number], |_| {
+            Ok(())
+        })
+        .optional()
+        .is_ok_and(|found| found.is_some())
+    }
+
+    /// Creates the next issue, numbered max + 1 inside the transaction.
+    pub fn create(
+        &mut self,
+        new: NewIssue,
+        who: Who,
+        at: u64,
+        live: &dyn Fn(&str) -> bool,
+    ) -> Result<Issue, Refusal> {
+        self.change(None, |db, _| {
+            let number: u32 = db
+                .query_row("SELECT coalesce(max(number), 0) + 1 FROM issues", [], |r| {
+                    r.get(0)
+                })
+                .map_err(sql)?;
+            let exists = |n: u32| Self::exists(db, n);
+            let context = Context {
+                exists: &exists,
+                live,
+            };
+            Ok(fields::create(number, new, who, at, &context)?)
+        })
+    }
+
+    pub fn edit(
+        &mut self,
+        number: u32,
+        edit: Edit,
+        who: Who,
+        at: u64,
+        live: &dyn Fn(&str) -> bool,
+    ) -> Result<Issue, Refusal> {
+        self.change(Some(number), |db, before| {
+            let before = before.ok_or(IssueError::NotFound(number))?;
+            let exists = |n: u32| Self::exists(db, n);
+            let context = Context {
+                exists: &exists,
+                live,
+            };
+            Ok(fields::edit(before, edit, who, at, &context)?)
+        })
+    }
+
+    /// Moves an issue; `version` (a page move) must be the current one.
+    pub fn move_issue(
+        &mut self,
+        number: u32,
+        change: Move,
+        who: Who,
+        at: u64,
+        version: Option<usize>,
+    ) -> Result<Issue, Refusal> {
+        self.change(Some(number), |_, before| {
+            let before = before.ok_or(IssueError::NotFound(number))?;
+            if let Some(version) = version
+                && version != before.version()
+            {
+                return Err(Refusal::Conflict {
+                    number,
+                    current: before.version(),
+                });
+            }
+            Ok(super::apply_move(before, who, change, at)?)
+        })
+    }
+
+    pub fn get(&self, number: u32) -> Result<Issue, Refusal> {
+        Self::read_issue(&self.db, number)
+            .map_err(sql)?
+            .ok_or(Refusal::Issue(IssueError::NotFound(number)))
+    }
+
+    /// Every issue, by number, with its history.
+    pub fn all(&self) -> Result<Vec<Issue>, Refusal> {
+        let numbers: Vec<u32> = {
+            let mut query = self
+                .db
+                .prepare_cached("SELECT number FROM issues ORDER BY number")
+                .map_err(sql)?;
+            query
+                .query_map([], |r| r.get(0))
+                .map_err(sql)?
+                .collect::<Result<_, _>>()
+                .map_err(sql)?
+        };
+        numbers.into_iter().map(|n| self.get(n)).collect()
+    }
+
+    /// Ranked search (AC-27..AC-32): BM25 best first, ties by number; the
+    /// filters apply to the ranked matches; at most `limit`.
+    pub fn search(&self, text: &str, filter: &Filter, limit: usize) -> Result<Vec<Found>, Refusal> {
+        let query = board::fts_query(text)?;
+        let ranked: Vec<(u32, String)> = {
+            let mut statement = self
+                .db
+                .prepare_cached(
+                    "SELECT rowid, snippet(issues_fts, -1, '[', ']', '...', 16) FROM issues_fts \
+                     WHERE issues_fts MATCH ?1 ORDER BY bm25(issues_fts, 10, 4, 2, 2, 3, 1), rowid",
+                )
+                .map_err(sql)?;
+            statement
+                .query_map([&query], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(sql)?
+                .collect::<Result<_, _>>()
+                .map_err(sql)?
+        };
+        let issues = self.all()?;
+        let state_of = |n: u32| issues.iter().find(|i| i.number == n).map(|i| i.state);
+        let mut found = Vec::new();
+        for (number, snippet) in ranked {
+            let Some(issue) = issues.iter().find(|i| i.number == number) else {
+                continue;
+            };
+            let blocked = board::is_blocked(issue, &state_of);
+            if filter.admits(issue, blocked) {
+                found.push(Found {
+                    issue: issue.clone(),
+                    snippet,
+                    blocked,
+                });
+            }
+            if found.len() == limit {
+                break;
+            }
+        }
+        Ok(found)
+    }
+
+    /// The connection, for tests that check what the triggers refuse.
+    #[cfg(test)]
+    pub(crate) fn db(&self) -> &Connection {
+        &self.db
+    }
+}
+
+#[cfg(test)]
+#[path = "store_tests.rs"]
+mod tests;

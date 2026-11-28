@@ -53,6 +53,15 @@ pub fn phone_allowed(request: &Request) -> bool {
         | Request::RemoveWaiting { .. }
         | Request::ProjectMaster { .. }
         | Request::ProjectStar { .. }
+        // Issues are not on the phone (REQ-043 AC-26).
+        | Request::CreateIssue { .. }
+        | Request::UpdateIssue { .. }
+        | Request::MoveIssue { .. }
+        | Request::ListIssues { .. }
+        | Request::ShowIssue { .. }
+        | Request::Issues { .. }
+        | Request::Issue { .. }
+        | Request::UserMoveIssue { .. }
         | Request::Usage
         | Request::Phones
         | Request::PhoneAccess { .. }

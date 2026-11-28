@@ -67,6 +67,24 @@ fn phone_may_not_reach_laptop_actions() {
     }
 }
 
+/* REQ-043: AC-26: the phone has no issue call: every issue request, a
+session's or the admin page's, is refused. */
+#[test]
+fn phone_has_no_issue_calls() {
+    for refused in [
+        json!({"method": "create_issue", "sender": "claude:1", "title": "x"}),
+        json!({"method": "update_issue", "sender": "claude:1", "number": 1}),
+        json!({"method": "move_issue", "sender": "claude:1", "number": 1, "to": "closed", "note": "x"}),
+        json!({"method": "list_issues", "sender": "claude:1"}),
+        json!({"method": "show_issue", "sender": "claude:1", "number": 1}),
+        json!({"method": "issues", "project": "/w/shop"}),
+        json!({"method": "issue", "project": "/w/shop", "number": 1}),
+        json!({"method": "user_move_issue", "project": "/w/shop", "number": 1, "version": 1, "to": "closed", "note": "x"}),
+    ] {
+        assert!(!phone_allowed(&request(refused.clone())), "{refused}");
+    }
+}
+
 /* REQ-040: The phone sees which projects are starred but cannot star one. */
 #[test]
 fn phone_sees_stars_but_may_not_star() {

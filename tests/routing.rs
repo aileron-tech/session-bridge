@@ -516,15 +516,21 @@ async fn mcp_autoconnects_and_reconnects_to_the_queue() {
             break;
         }
     }
-    // Listing and sending, plus the root role's tools (REQ-028).
+    // Listing and sending, the root role's tools (REQ-028) and the issue
+    // tools (REQ-043).
     tools.sort();
     assert_eq!(
         tools,
         [
             "close_session",
+            "create_issue",
+            "list_issues",
             "list_sessions",
+            "move_issue",
             "send_message",
-            "spawn_session"
+            "show_issue",
+            "spawn_session",
+            "update_issue"
         ]
     );
     for id in [3, 4] {

@@ -34,6 +34,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
+mod issues;
 mod kickoff;
 mod spawning;
 mod usage;
@@ -84,7 +85,7 @@ impl Config {
 }
 type ListResult = Result<(Reply, Option<String>)>;
 enum Event {
-    Rpc(Request, oneshot::Sender<Reply>),
+    Rpc(Box<Request>, oneshot::Sender<Reply>),
     Peer(Route, Box<PeerFrame>),
     /// Local listing and the project scope it resolved.
     List {
@@ -173,6 +174,11 @@ pub struct Control {
     /// Folders of the projects the user starred, saved in `stars.json` (REQ-040).
     stars: Arc<AsyncMutex<BTreeSet<PathBuf>>>,
     stars_file: PathBuf,
+    /// Each project's issue store, opened on its first issue call (REQ-043);
+    /// one that failed to open stays refused with its error until restart.
+    issues: Arc<AsyncMutex<BTreeMap<PathBuf, issues::Slot>>>,
+    /// The data folder, which holds the projects' id folders (REQ-043).
+    data: PathBuf,
     /// Phone access and paired phones (REQ-036).
     phone: crate::phone::service::PhoneService,
 }
@@ -205,6 +211,9 @@ impl Control {
                 | Request::SaveSpawnSettings { .. }
                 | Request::ProjectMaster { .. }
                 | Request::ProjectStar { .. }
+                | Request::Issues { .. }
+                | Request::Issue { .. }
+                | Request::UserMoveIssue { .. }
                 | Request::RemoveWaiting { .. }
                 | Request::ImportAliases
                 | Request::Phones
@@ -513,8 +522,9 @@ impl Control {
                         scheduled: false,
                         team_report: false,
                     };
-                    if let Reply::Error { message } =
-                        self.ask(|reply| Event::Rpc(request, reply)).await?
+                    if let Reply::Error { message } = self
+                        .ask(|reply| Event::Rpc(Box::new(request), reply))
+                        .await?
                     {
                         anyhow::bail!("Role saved, but its prompt was not sent: {message}");
                     }
@@ -562,6 +572,14 @@ impl Control {
             }
             Request::ProjectMaster { project, name } => self.set_master(project, name).await?,
             Request::ProjectStar { dir, starred } => self.set_star(dir, starred).await?,
+            request @ (Request::CreateIssue { .. }
+            | Request::UpdateIssue { .. }
+            | Request::MoveIssue { .. }
+            | Request::ListIssues { .. }
+            | Request::ShowIssue { .. }
+            | Request::Issues { .. }
+            | Request::Issue { .. }
+            | Request::UserMoveIssue { .. }) => self.issue_call(request).await?,
             Request::Usage => self.usage().await?,
             Request::SaveSpawnSettings {
                 project,
@@ -587,7 +605,7 @@ impl Control {
                 let label = self.lan.view().await?.network.host;
                 self.phone.answer(request, self.clone(), &label).await?
             }
-            other => self.ask(|reply| Event::Rpc(other, reply)).await?,
+            other => self.ask(|reply| Event::Rpc(Box::new(other), reply)).await?,
         })
     }
     /// Sessions here and on paired laptops, in the resolved scope.
@@ -925,7 +943,10 @@ impl Control {
                 scheduled,
                 team_report: false,
             };
-            match self.ask(|reply| Event::Rpc(request, reply)).await? {
+            match self
+                .ask(|reply| Event::Rpc(Box::new(request), reply))
+                .await?
+            {
                 Reply::Receipt { receipt } => receipts.push(receipt),
                 Reply::Error { message } => failed.push(format!("@{}: {message}", member.name)),
                 other => failed.push(format!("@{}: unexpected reply {other:?}", member.name)),
@@ -1076,6 +1097,8 @@ pub async fn run(config: Config) -> Result<()> {
             },
         )),
         stars_file: config.data.join("stars.json"),
+        issues: Arc::new(AsyncMutex::new(BTreeMap::new())),
+        data: config.data.clone(),
         schedules: Arc::new(AsyncMutex::new(
             if config.data.join("schedules.json").exists() {
                 let saved: Vec<serde_json::Value> =
@@ -1282,7 +1305,7 @@ pub async fn run(config: Config) -> Result<()> {
             },
             Some(event)=receiver.recv()=> match event {
                 Event::Rpc(request,response)=>{
-                    let reply=bridge.handle_request(request).await.unwrap_or_else(|e|Reply::Error{message:format!("{e:#}")});
+                    let reply=bridge.handle_request(*request).await.unwrap_or_else(|e|Reply::Error{message:format!("{e:#}")});
                     if response.send(reply).is_err(){eprintln!("Client disconnected before bridge response");}
                 },
                 Event::Peer(route,frame)=>if let Err(e)=bridge.handle_peer(route,*frame).await {eprintln!("Rejected peer message: {e:#}");},
@@ -1841,6 +1864,14 @@ impl Bridge {
             | Request::ImportAliases
             | Request::ProjectMaster { .. }
             | Request::ProjectStar { .. }
+            | Request::CreateIssue { .. }
+            | Request::UpdateIssue { .. }
+            | Request::MoveIssue { .. }
+            | Request::ListIssues { .. }
+            | Request::ShowIssue { .. }
+            | Request::Issues { .. }
+            | Request::Issue { .. }
+            | Request::UserMoveIssue { .. }
             | Request::Phones
             | Request::PhoneAccess { .. }
             | Request::PhoneOffer

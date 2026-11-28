@@ -1,0 +1,119 @@
+//! Listing issues (REQ-043): the default open list in board order, the
+//! filters, the blocker mark, the Markdown table agents read, and the
+//! search query built from words only. Pure.
+use super::{Issue, IssueError, State};
+
+/// What `list_issues` narrows by.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Filter {
+    pub state: Option<State>,
+    pub owner: Option<String>,
+    pub blocked: Option<bool>,
+    /// Adds released and closed issues.
+    pub include_closed: bool,
+}
+impl Filter {
+    /// Whether `issue`, with its blocker mark, passes.
+    pub fn admits(&self, issue: &Issue, blocked: bool) -> bool {
+        (self.include_closed || issue.state.is_open())
+            && self.state.is_none_or(|s| s == issue.state)
+            && self
+                .owner
+                .as_ref()
+                .is_none_or(|o| issue.owner.as_ref() == Some(o))
+            && self.blocked.is_none_or(|b| b == blocked)
+    }
+}
+
+/// The blocker mark (AC-6): blocker text, or waiting for an issue that is
+/// neither released nor closed. `state_of` gives another issue's state.
+pub fn is_blocked(issue: &Issue, state_of: &dyn Fn(u32) -> Option<State>) -> bool {
+    !issue.blocker.trim().is_empty()
+        || issue
+            .waits_for
+            .is_some_and(|n| state_of(n).is_some_and(State::is_open))
+}
+
+/// The issues `filter` admits, in board order: priority, then number.
+pub fn list<'a>(issues: &'a [Issue], filter: &Filter) -> Vec<(&'a Issue, bool)> {
+    let state_of = |n: u32| issues.iter().find(|i| i.number == n).map(|i| i.state);
+    let mut rows: Vec<(&Issue, bool)> = issues
+        .iter()
+        .map(|i| (i, is_blocked(i, &state_of)))
+        .filter(|(i, blocked)| filter.admits(i, *blocked))
+        .collect();
+    rows.sort_by_key(|(i, _)| (i.priority, i.number));
+    rows
+}
+
+/// A table cell: `|` and line breaks escaped, so a row stays one row.
+fn cell(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('|', "\\|")
+        .replace("\r\n", "\\n")
+        .replace(['\n', '\r'], "\\n")
+}
+
+/// The Markdown table `issue | state | owner | next step | blocker` (AC-14).
+pub fn table(rows: &[super::view::IssueRow]) -> String {
+    let mut out =
+        String::from("| issue | state | owner | next step | blocker |\n|---|---|---|---|---|\n");
+    for row in rows {
+        let mut blocker = row.blocker.clone();
+        if let Some(n) = row.waits_for.filter(|_| row.blocked) {
+            if !blocker.is_empty() {
+                blocker.push_str("; ");
+            }
+            blocker.push_str(&format!("waits for #{n}"));
+        }
+        out.push_str(&format!(
+            "| #{} {} | {} | {} | {} | {} |\n",
+            row.number,
+            cell(&row.title),
+            row.state,
+            cell(row.owner.as_deref().unwrap_or("")),
+            cell(&row.next_step),
+            cell(&blocker),
+        ));
+    }
+    out
+}
+
+pub const QUERY_MAX: usize = 500;
+pub const QUERY_WORDS: usize = 32;
+pub const LIMIT_DEFAULT: usize = 20;
+pub const LIMIT_MAX: usize = 100;
+
+/// The FTS5 query for a search text: its runs of letters and digits, each
+/// quoted as an FTS5 string, joined with OR. Quotes, operators and keywords
+/// are only ever searched as words. Refused: more than 500 characters, more
+/// than 32 words, or no word.
+pub fn fts_query(text: &str) -> Result<String, IssueError> {
+    if text.chars().count() > QUERY_MAX {
+        return Err(IssueError::Query("at most 500 characters"));
+    }
+    let words: Vec<&str> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.is_empty() {
+        return Err(IssueError::Query("no word to search for"));
+    }
+    if words.len() > QUERY_WORDS {
+        return Err(IssueError::Query("at most 32 words"));
+    }
+    Ok(words
+        .iter()
+        .map(|w| format!("\"{}\"", w.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" OR "))
+}
+
+/// A `limit` for a search or list: default 20, at most 100.
+pub fn limit(requested: Option<usize>) -> Result<usize, IssueError> {
+    match requested {
+        None => Ok(LIMIT_DEFAULT),
+        Some(n) if (1..=LIMIT_MAX).contains(&n) => Ok(n),
+        Some(_) => Err(IssueError::Query("limit is 1 to 100")),
+    }
+}

@@ -5,6 +5,16 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ## Unreleased
 
+### Changes
+
+- Issues: sessions track their project's work as issues from defined to
+  released with five new tools (`create_issue`, `update_issue`,
+  `move_issue`, `list_issues` with ranked search, `show_issue`); moves are
+  checked (criteria and owner, review and QA results, evidence, the
+  commit), every change is kept in the issue's history, and the admin
+  page's Issues tab shows the board and lets you move cards. Issues are
+  kept per project in `~/.session-bridge/<project-id>/issues.db`.
+
 ## 0.5.1 - 2026-11-28
 
 ### Changes

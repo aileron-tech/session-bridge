@@ -21,7 +21,7 @@ const MESSAGE_LIMIT: usize = 16_000;
 impl Control {
     async fn recent_messages(&self) -> Result<Vec<MessageView>> {
         match self
-            .ask(|reply| Event::Rpc(Request::Messages, reply))
+            .ask(|reply| Event::Rpc(Box::new(Request::Messages), reply))
             .await?
         {
             Reply::Messages { messages, .. } => Ok(messages),
@@ -207,7 +207,7 @@ impl Control {
             scheduled,
             team_report: false,
         };
-        self.ask(|reply| Event::Rpc(request, reply)).await
+        self.ask(|reply| Event::Rpc(Box::new(request), reply)).await
     }
 
     /// `message` with the team table of #`project`, for a post the user writes now.

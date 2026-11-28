@@ -22,7 +22,7 @@ impl Control {
     pub(super) async fn waiting(&self) -> Result<Reply> {
         let sessions = self.last_sessions();
         let Reply::Waiting { waiting: unsent } = self
-            .ask(|reply| Event::Rpc(Request::Waiting, reply))
+            .ask(|reply| Event::Rpc(Box::new(Request::Waiting), reply))
             .await?
         else {
             anyhow::bail!("Could not read the waiting messages");
@@ -123,7 +123,10 @@ impl Control {
             message_id,
             queued_id,
         };
-        if let Reply::Error { message } = self.ask(|reply| Event::Rpc(request, reply)).await? {
+        if let Reply::Error { message } = self
+            .ask(|reply| Event::Rpc(Box::new(request), reply))
+            .await?
+        {
             anyhow::bail!(message);
         }
         self.waiting().await

@@ -287,6 +287,119 @@ pub enum Request {
         dir: std::path::PathBuf,
         starred: bool,
     },
+    /// Issues (REQ-043): a session on this laptop writes and reads the
+    /// issues of its own project (its working directory); `sender` is the
+    /// calling session, never the user. An empty session name or
+    /// `waits_for: 0` in an update clears that field.
+    CreateIssue {
+        sender: String,
+        title: String,
+        #[serde(default)]
+        criteria: Vec<String>,
+        #[serde(default)]
+        owner: Option<String>,
+        #[serde(default)]
+        reviewer: Option<String>,
+        #[serde(default)]
+        qa_owner: Option<String>,
+        #[serde(default)]
+        next_step: String,
+        #[serde(default)]
+        blocker: String,
+        #[serde(default)]
+        waits_for: Option<u32>,
+        #[serde(default)]
+        requirements: Vec<String>,
+        #[serde(default)]
+        priority: Option<i64>,
+        #[serde(default)]
+        note: String,
+    },
+    UpdateIssue {
+        sender: String,
+        number: u32,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        criteria: Option<Vec<String>>,
+        #[serde(default)]
+        owner: Option<String>,
+        #[serde(default)]
+        reviewer: Option<String>,
+        #[serde(default)]
+        qa_owner: Option<String>,
+        #[serde(default)]
+        next_step: Option<String>,
+        #[serde(default)]
+        blocker: Option<String>,
+        #[serde(default)]
+        waits_for: Option<u32>,
+        #[serde(default)]
+        requirements: Option<Vec<String>>,
+        #[serde(default)]
+        priority: Option<i64>,
+        #[serde(default)]
+        note: String,
+    },
+    MoveIssue {
+        sender: String,
+        number: u32,
+        to: String,
+        note: String,
+        /// "pass" or "not_pass".
+        #[serde(default)]
+        result: Option<String>,
+        #[serde(default)]
+        evidence: String,
+        #[serde(default)]
+        commit: String,
+    },
+    ListIssues {
+        sender: String,
+        #[serde(default)]
+        state: Option<String>,
+        #[serde(default)]
+        owner: Option<String>,
+        #[serde(default)]
+        blocked: Option<bool>,
+        #[serde(default)]
+        include_closed: bool,
+        /// Ranked search words (BM25).
+        #[serde(default)]
+        query: Option<String>,
+        #[serde(default)]
+        limit: Option<usize>,
+    },
+    ShowIssue {
+        sender: String,
+        number: u32,
+    },
+    /// The Issues tab's board of a project (by folder); admin page.
+    Issues {
+        project: std::path::PathBuf,
+        #[serde(default)]
+        include_closed: bool,
+    },
+    /// One issue with its history; admin page.
+    Issue {
+        project: std::path::PathBuf,
+        number: u32,
+    },
+    /// The user moves a card (admin page only); a stale `version` is a
+    /// conflict.
+    UserMoveIssue {
+        project: std::path::PathBuf,
+        number: u32,
+        version: usize,
+        to: String,
+        note: String,
+        #[serde(default)]
+        result: Option<String>,
+        #[serde(default)]
+        evidence: String,
+        #[serde(default)]
+        commit: String,
+    },
     /// CPU, memory and disk of this laptop and paired bridges, and of each
     /// local session's process (REQ-029).
     Usage,
@@ -437,6 +550,19 @@ pub enum Reply {
     },
     Projects {
         projects: Vec<crate::projects::ProjectView>,
+    },
+    /// One issue (REQ-043).
+    IssueShown {
+        issue: crate::issues::view::IssueView,
+    },
+    /// `list_issues`: the rows and the same as a Markdown table.
+    IssueList {
+        rows: Vec<crate::issues::view::IssueRow>,
+        table: String,
+    },
+    IssueBoard {
+        #[serde(flatten)]
+        board: crate::issues::view::Board,
     },
     /// Session id to what waits for it; sessions with nothing waiting are left out.
     Waiting {

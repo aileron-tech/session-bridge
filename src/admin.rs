@@ -157,6 +157,9 @@ fn allowed(request: &Request) -> bool {
             | Request::ImportAliases
             | Request::ProjectMaster { .. }
             | Request::ProjectStar { .. }
+            | Request::Issues { .. }
+            | Request::Issue { .. }
+            | Request::UserMoveIssue { .. }
             | Request::Usage
             | Request::Phones
             | Request::PhoneAccess { .. }
@@ -419,6 +422,35 @@ mod tests {
         assert!(allowed(&Request::ProjectStar {
             dir: "/w/shop".into(),
             starred: true
+        }));
+    }
+
+    /* REQ-043: The page reads boards and cards and moves cards as the
+    user; the session tools are not the page's. */
+    #[test]
+    fn allows_the_issues_tab_only() {
+        let project = std::path::PathBuf::from("/w/shop");
+        assert!(allowed(&Request::Issues {
+            project: project.clone(),
+            include_closed: true
+        }));
+        assert!(allowed(&Request::Issue {
+            project: project.clone(),
+            number: 1
+        }));
+        assert!(allowed(&Request::UserMoveIssue {
+            project,
+            number: 1,
+            version: 1,
+            to: "closed".into(),
+            note: "dropped".into(),
+            result: None,
+            evidence: String::new(),
+            commit: String::new(),
+        }));
+        assert!(!allowed(&Request::ShowIssue {
+            sender: "claude:1".into(),
+            number: 1
         }));
     }
 
