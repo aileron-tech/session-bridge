@@ -33,6 +33,14 @@ async function openPhones(ctx: Ctx) {
   await ctx.page.visible("#phones-switch");
 }
 
+/** Certificate mode is opt-in since REQ-047: these REQ-036 actions choose it
+ * first, as a fresh bridge starts in no-certificate mode (AC-1). Once per
+ * bridge: later actions find it chosen. */
+async function certificateMode(ctx: Ctx) {
+  const phones = (await ctx.pageOk({ method: "phones" })).phones;
+  if (phones.mode !== "certificate") await ctx.pageOk({ method: "phone_mode", mode: "certificate", from: "no_certificate" });
+}
+
 /** Phone access on through the page API, on free ports; returns the phones view. */
 async function enable(ctx: Ctx) {
   const port = await freePortPair();
@@ -123,6 +131,7 @@ export const phones: Domain = {
     /** Turning phone access on starts the listener and shows step 1 with the IP link. */
     on: async (ctx) => {
       ctx.needsLan("Phone access");
+      await certificateMode(ctx);
       await ctx.step("open Phone access", () => openPhones(ctx));
       try {
         await ctx.step("turn it on, on free ports", async () => {
@@ -140,6 +149,7 @@ export const phones: Domain = {
     /** Turning it off stops listening and hides the steps. */
     off: async (ctx) => {
       ctx.needsLan("Phone access");
+      await certificateMode(ctx);
       try {
         await ctx.step("on through the page API", () => enable(ctx));
         await ctx.step("open Phone access", () => openPhones(ctx));
@@ -160,6 +170,7 @@ export const phones: Domain = {
     /** The phone app itself (headless only): pair by typing the code, chat list, back to pairing after unpair. */
     "app.pair": async (ctx) => {
       ctx.needsLan("Phone access");
+      await certificateMode(ctx);
       const app = await ctx.phonePage();
       const name = ctx.uid("phone-app");
       try {
@@ -218,6 +229,7 @@ export const phones: Domain = {
     /** Declining in the pane saves nothing, and the phone learns it was declined. */
     "pair.decline": async (ctx) => {
       ctx.needsLan("Phone access");
+      await certificateMode(ctx);
       try {
         const phones = await ctx.step("phone access on", () => enable(ctx));
         await ctx.step("open Phone access", () => openPhones(ctx));
@@ -241,6 +253,7 @@ export const phones: Domain = {
     /** Accepting in the pane lists the phone, which signs in; a wrong code uses the offer up. */
     "pair.accept": async (ctx) => {
       ctx.needsLan("Phone access");
+      await certificateMode(ctx);
       try {
         await pairedPhone(ctx);
         await ctx.step("a wrong code uses a new offer up", async () => {
@@ -259,6 +272,7 @@ export const phones: Domain = {
     /** A paired phone lists the sessions and reads the messages, without local paths. */
     chats: async (ctx) => {
       ctx.needsLan("Phone access");
+      await certificateMode(ctx);
       const name = ctx.uid("phone-chat");
       try {
         await ctx.step("a session", () => ctx.bridge.addClaude(name, PROJECT));
@@ -286,6 +300,7 @@ export const phones: Domain = {
     /** A phone's message reaches the session as the user's words, never an approval; a repeat is sent once. */
     send: async (ctx) => {
       ctx.needsLan("Phone access");
+      await certificateMode(ctx);
       const name = ctx.uid("phone-send");
       try {
         const session = await ctx.step("a session", () => ctx.bridge.addClaude(name, PROJECT));
@@ -313,6 +328,7 @@ export const phones: Domain = {
     /** Unpairing in the pane ends the phone's session at once. */
     unpair: async (ctx) => {
       ctx.needsLan("Phone access");
+      await certificateMode(ctx);
       try {
         const phone = await pairedPhone(ctx);
         await ctx.step("Unpair in the pane", async () => {
