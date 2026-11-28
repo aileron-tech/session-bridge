@@ -37,6 +37,12 @@ User-facing changes to session-bridge. Newest first. Each version lists
   `spawn_session`; the forms show the defaults and the exact command, and
   the start result names the model and effort used and where each came from.
 
+### Fixes
+
+- The admin page's sidebar keeps each conversation to two neat lines:
+  long names no longer wrap but end with "..." (the full name shows on
+  hover), and the text is smaller and even.
+
 ## 0.5.1 - 2026-11-28
 
 ### Changes
