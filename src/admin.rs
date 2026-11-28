@@ -165,6 +165,10 @@ fn allowed(request: &Request) -> bool {
             | Request::Workflow { .. }
             | Request::WorkflowCheck { .. }
             | Request::UserSaveWorkflow { .. }
+            | Request::Requirements { .. }
+            | Request::Requirement { .. }
+            | Request::TraceSummary { .. }
+            | Request::UserSaveRequirement { .. }
             | Request::Usage
             | Request::Phones
             | Request::PhoneAccess { .. }

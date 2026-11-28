@@ -618,6 +618,53 @@ impl IssueStore {
         })
     }
 
+    /// Links (`adding`) or unlinks the requirement `id` on an issue (REQ-044
+    /// AC-12): the change is made to the issue's requirements as read inside
+    /// the write transaction, so a link made meanwhile is kept. `Ok(None)`:
+    /// the issue is already as asked; nothing is written.
+    #[allow(clippy::too_many_arguments)]
+    pub fn link_requirement(
+        &mut self,
+        number: u32,
+        id: &str,
+        adding: bool,
+        note: String,
+        who: Who,
+        at: u64,
+        live: &dyn Fn(&str) -> bool,
+    ) -> Result<Option<Issue>, Refusal> {
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        let before = Self::read_issue(&tx, number)
+            .map_err(sql)?
+            .ok_or(IssueError::NotFound(number))?;
+        let mut requirements = before.requirements.clone();
+        if adding && !requirements.iter().any(|r| r == id) {
+            requirements.push(id.to_owned());
+        } else if !adding {
+            requirements.retain(|r| r != id);
+        }
+        if requirements == before.requirements {
+            return Ok(None);
+        }
+        let exists = |n: u32| Self::exists(&tx, n);
+        let context = Context {
+            exists: &exists,
+            live,
+        };
+        let edit = Edit {
+            requirements: Some(requirements),
+            note,
+            ..Edit::default()
+        };
+        let next = fields::edit(&before, edit, who, at, &context)?;
+        Self::write(&tx, &next, Some(&before)).map_err(sql)?;
+        tx.commit().map_err(sql)?;
+        Ok(Some(next))
+    }
+
     /// Moves an issue along the workflow; `version` (a page move) must be
     /// the current one.
     pub fn move_issue(

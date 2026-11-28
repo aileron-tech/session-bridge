@@ -101,7 +101,7 @@ fn view(store: &IssueStore, issue: crate::issues::Issue) -> Result<IssueView> {
 impl Control {
     /// Runs `work` on the store of `folder`: opened (and its id folder
     /// made) on first use when `create`, else `None` while it has none.
-    async fn with_store<T>(
+    pub(super) async fn with_store<T>(
         &self,
         folder: &Path,
         create: bool,
@@ -502,38 +502,7 @@ impl Control {
     /// marked missing) and the chosen project's cards.
     async fn board(&self, project: &Path, include_closed: bool) -> Result<Reply> {
         let folder = project_store::spell(project)?;
-        let mut folders: Vec<PathBuf> = self
-            .live
-            .borrow()
-            .iter()
-            .filter(|s| s.host.is_none() && !s.is_subagent())
-            .filter_map(|s| project_store::spell(&s.cwd).ok())
-            .collect();
-        folders.extend(
-            self.remembered
-                .borrow()
-                .iter()
-                .filter_map(|d| project_store::spell(d).ok()),
-        );
-        folders.extend(
-            project_store::known_projects(&self.data)
-                .into_iter()
-                .map(|(_, f)| f),
-        );
-        folders.push(folder.clone());
-        folders.sort();
-        folders.dedup();
-        let projects = folders
-            .into_iter()
-            .filter_map(|f| {
-                Some(BoardProject {
-                    id: project_store::project_id(&f).ok()?,
-                    name: crate::discovery::project_name(&f),
-                    missing: !f.is_dir(),
-                    folder: f,
-                })
-            })
-            .collect();
+        let projects = self.board_projects(&folder);
         let read_only = !folder.is_dir();
         let (workflow, all) = self
             .with_store(&folder, false, |store| {
@@ -566,6 +535,43 @@ impl Control {
                 states: StateView::all(&workflow),
             },
         })
+    }
+    /// The projects to choose from on the Issues and Requirements tabs:
+    /// this laptop's projects, remembered ones, and every project with a
+    /// store, a gone folder marked missing; `folder` is always listed.
+    pub(super) fn board_projects(&self, folder: &Path) -> Vec<BoardProject> {
+        let mut folders: Vec<PathBuf> = self
+            .live
+            .borrow()
+            .iter()
+            .filter(|s| s.host.is_none() && !s.is_subagent())
+            .filter_map(|s| project_store::spell(&s.cwd).ok())
+            .collect();
+        folders.extend(
+            self.remembered
+                .borrow()
+                .iter()
+                .filter_map(|d| project_store::spell(d).ok()),
+        );
+        folders.extend(
+            project_store::known_projects(&self.data)
+                .into_iter()
+                .map(|(_, f)| f),
+        );
+        folders.push(folder.to_owned());
+        folders.sort();
+        folders.dedup();
+        folders
+            .into_iter()
+            .filter_map(|f| {
+                Some(BoardProject {
+                    id: project_store::project_id(&f).ok()?,
+                    name: crate::discovery::project_name(&f),
+                    missing: !f.is_dir(),
+                    folder: f,
+                })
+            })
+            .collect()
     }
 }
 

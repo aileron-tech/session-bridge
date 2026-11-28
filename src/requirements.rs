@@ -3,6 +3,8 @@
 //! entry per change. Pure: no I/O and no clock (callers pass `at`); the
 //! store applies a checked requirement in one transaction.
 pub mod register;
+pub mod store;
+pub mod view;
 
 use crate::text::is_format;
 use serde::{Deserialize, Serialize};

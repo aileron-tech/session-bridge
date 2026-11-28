@@ -36,6 +36,7 @@ use uuid::Uuid;
 
 mod issues;
 mod kickoff;
+mod requirements;
 mod spawning;
 mod usage;
 mod waiting;
@@ -177,6 +178,8 @@ pub struct Control {
     /// Each project's issue store, opened on its first issue call (REQ-043);
     /// one that failed to open stays refused with its error until restart.
     issues: Arc<AsyncMutex<BTreeMap<PathBuf, issues::Slot>>>,
+    /// Each project's requirement store, opened on its first call (REQ-044).
+    requirements: Arc<AsyncMutex<BTreeMap<PathBuf, requirements::Slot>>>,
     /// The data folder, which holds the projects' id folders (REQ-043).
     data: PathBuf,
     /// Phone access and paired phones (REQ-036).
@@ -240,6 +243,10 @@ impl Control {
                 | Request::PhoneUnpair { .. }
                 | Request::PhoneMode { .. }
                 | Request::PhoneSendAsUser { .. }
+                | Request::Requirements { .. }
+                | Request::Requirement { .. }
+                | Request::TraceSummary { .. }
+                | Request::UserSaveRequirement { .. }
         ) {
             return Reply::Error {
                 message: "Only the admin page sends messages as the user".into(),
@@ -637,6 +644,14 @@ impl Control {
             | Request::Workflow { .. }
             | Request::WorkflowCheck { .. }
             | Request::UserSaveWorkflow { .. }) => self.issue_call(request).await?,
+            request @ (Request::CreateRequirement { .. }
+            | Request::UpdateRequirement { .. }
+            | Request::ListRequirements { .. }
+            | Request::ShowRequirement { .. }
+            | Request::Requirements { .. }
+            | Request::Requirement { .. }
+            | Request::TraceSummary { .. }
+            | Request::UserSaveRequirement { .. }) => self.requirement_call(request).await?,
             Request::Usage => self.usage().await?,
             Request::SaveSpawnSettings {
                 project,
@@ -1158,6 +1173,7 @@ pub async fn run(config: Config) -> Result<()> {
         )),
         stars_file: config.data.join("stars.json"),
         issues: Arc::new(AsyncMutex::new(BTreeMap::new())),
+        requirements: Arc::new(AsyncMutex::new(BTreeMap::new())),
         data: config.data.clone(),
         schedules: Arc::new(AsyncMutex::new(
             if config.data.join("schedules.json").exists() {
@@ -1937,6 +1953,14 @@ impl Bridge {
             | Request::Workflow { .. }
             | Request::WorkflowCheck { .. }
             | Request::UserSaveWorkflow { .. }
+            | Request::CreateRequirement { .. }
+            | Request::UpdateRequirement { .. }
+            | Request::ListRequirements { .. }
+            | Request::ShowRequirement { .. }
+            | Request::Requirements { .. }
+            | Request::Requirement { .. }
+            | Request::TraceSummary { .. }
+            | Request::UserSaveRequirement { .. }
             | Request::Phones
             | Request::PhoneAccess { .. }
             | Request::PhoneOffer

@@ -427,6 +427,114 @@ pub enum Request {
         #[serde(default)]
         moves: std::collections::BTreeMap<crate::workflow::StateId, crate::workflow::StateId>,
     },
+    /// Requirements (REQ-044): a session on this laptop reads the
+    /// requirements of its own project (its working directory); creating
+    /// and updating need the `requirements` or root role. `sender` is the
+    /// calling session, never the user.
+    CreateRequirement {
+        sender: String,
+        text: String,
+        /// "high" (the default) or "low".
+        #[serde(default)]
+        level: Option<String>,
+        #[serde(default)]
+        parent: Option<String>,
+        #[serde(default)]
+        derived: bool,
+        /// "draft" (the default), "approved" or "deprecated".
+        #[serde(default)]
+        status: Option<String>,
+        /// Any of "test" (the default), "review", "analysis".
+        #[serde(default)]
+        verification: Option<Vec<String>>,
+        #[serde(default)]
+        note: String,
+    },
+    /// An empty `parent` clears it. `add_issues` and `remove_issues` link
+    /// or unlink issues of the project, written on the issues.
+    UpdateRequirement {
+        sender: String,
+        id: String,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        level: Option<String>,
+        #[serde(default)]
+        parent: Option<String>,
+        #[serde(default)]
+        derived: Option<bool>,
+        #[serde(default)]
+        status: Option<String>,
+        #[serde(default)]
+        verification: Option<Vec<String>>,
+        #[serde(default)]
+        add_issues: Vec<u32>,
+        #[serde(default)]
+        remove_issues: Vec<u32>,
+        #[serde(default)]
+        note: String,
+    },
+    ListRequirements {
+        sender: String,
+        #[serde(default)]
+        level: Option<String>,
+        #[serde(default)]
+        status: Option<String>,
+        /// Only requirements with a trace gap.
+        #[serde(default)]
+        gaps: bool,
+        /// Ranked search words (BM25).
+        #[serde(default)]
+        query: Option<String>,
+        #[serde(default)]
+        limit: Option<usize>,
+    },
+    ShowRequirement {
+        sender: String,
+        id: String,
+    },
+    /// The Requirements tab's list of a project (by folder); admin page.
+    Requirements {
+        project: std::path::PathBuf,
+        #[serde(default)]
+        level: Option<String>,
+        #[serde(default)]
+        status: Option<String>,
+        /// Only that trace gap ("G-1".."G-9").
+        #[serde(default)]
+        gap: Option<String>,
+        #[serde(default)]
+        gaps: bool,
+        #[serde(default)]
+        query: Option<String>,
+        #[serde(default)]
+        limit: Option<usize>,
+    },
+    /// One requirement with its history; admin page.
+    Requirement {
+        project: std::path::PathBuf,
+        id: String,
+    },
+    /// The trace summary on top of the Requirements tab; admin page.
+    TraceSummary {
+        project: std::path::PathBuf,
+    },
+    /// The user creates (`id` null) or edits a requirement (admin page
+    /// only): every editable field, a full replace; a stale `version` is a
+    /// conflict.
+    UserSaveRequirement {
+        project: std::path::PathBuf,
+        id: Option<String>,
+        version: Option<usize>,
+        text: String,
+        level: String,
+        parent: Option<String>,
+        derived: bool,
+        status: String,
+        verification: Vec<String>,
+        #[serde(default)]
+        note: String,
+    },
     /// CPU, memory and disk of this laptop and paired bridges, and of each
     /// local session's process (REQ-029).
     Usage,
@@ -667,6 +775,24 @@ pub enum Reply {
         errors: Vec<crate::workflow::Problem>,
         warnings: Vec<crate::workflow::Problem>,
         moving: std::collections::BTreeMap<crate::workflow::StateId, usize>,
+    },
+    /// One requirement (REQ-044) and the trace it was read with.
+    Requirement {
+        requirement: crate::requirements::view::RequirementView,
+        trace: crate::requirements::view::TraceState,
+    },
+    /// `list_requirements`: the rows and the same as a Markdown table.
+    RequirementList {
+        rows: Vec<crate::requirements::view::RequirementRow>,
+        table: String,
+    },
+    /// The Requirements tab's list.
+    Requirements {
+        #[serde(flatten)]
+        tree: crate::requirements::view::Tree,
+    },
+    TraceSummary {
+        trace: crate::requirements::view::TraceSummary,
     },
     /// Session id to what waits for it; sessions with nothing waiting are left out.
     Waiting {
