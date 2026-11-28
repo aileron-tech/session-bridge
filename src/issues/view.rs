@@ -144,6 +144,11 @@ pub struct Card {
     pub state: StateId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
+    /// The reviewer and QA owner, shown on the card with the owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qa_owner: Option<String>,
     pub requirements: Vec<String>,
     pub blocked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -164,6 +169,8 @@ impl Card {
             title: issue.title.clone(),
             state: issue.state.clone(),
             owner: issue.owner.clone(),
+            reviewer: issue.reviewer.clone(),
+            qa_owner: issue.qa_owner.clone(),
             requirements: issue.requirements.clone(),
             blocked,
             blocker: (!issue.blocker.trim().is_empty()).then(|| issue.blocker.clone()),

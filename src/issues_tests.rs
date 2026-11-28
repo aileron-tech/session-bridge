@@ -511,6 +511,30 @@ fn lists_open_issues_in_board_order_with_a_table() {
     );
 }
 
+/* REQ-043: AC-20: a board card names every assigned session: the owner,
+the reviewer and the QA owner, each absent when unset. */
+#[test]
+fn a_card_names_its_owner_reviewer_and_qa_owner() {
+    let mut issue = issue_in(st(REVIEW));
+    issue.reviewer = Some("mono-reviewer-1".into());
+    issue.qa_owner = Some("mono-qa-1".into());
+    let card = super::view::Card::new(&wf(), &issue, false, false);
+    assert_eq!(card.owner.as_deref(), Some("mono-developer-1"));
+    assert_eq!(card.reviewer.as_deref(), Some("mono-reviewer-1"));
+    assert_eq!(card.qa_owner.as_deref(), Some("mono-qa-1"));
+    let json = serde_json::to_value(&card).unwrap();
+    assert_eq!(json["reviewer"], "mono-reviewer-1");
+    assert_eq!(json["qa_owner"], "mono-qa-1");
+
+    issue.reviewer = None;
+    issue.qa_owner = None;
+    let json = serde_json::to_value(super::view::Card::new(&wf(), &issue, false, true)).unwrap();
+    assert!(
+        json.get("reviewer").is_none() && json.get("qa_owner").is_none(),
+        "{json}"
+    );
+}
+
 /* REQ-043: AC-30, AC-31: the search query is words only, each quoted and
 joined with OR; quotes, operators and keywords are searched as words; too
 long, too many words or no word is refused; limit is 1 to 100. */

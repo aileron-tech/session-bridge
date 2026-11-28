@@ -7,6 +7,10 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Changes
 
+- Issues tab: each card shows its owner, reviewer and QA owner as chips
+  that say whether the session is live, waiting for your answer or ended;
+  a live one's chip opens its chat. An Owner filter under the project
+  picker narrows the board.
 - Edit and delete your unread messages on the admin page: messages the
   bridge still holds, and messages still in a live Codex session's queue
   (taken out through your Codex app server). Opening an edit pauses the

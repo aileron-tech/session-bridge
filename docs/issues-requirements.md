@@ -232,8 +232,19 @@ Admin page (qa/ e2e, headless):
     REQ-038) and projects with issues; the board shows seven lanes in SDLC
     order with counts; closed is collapsed with its count and expands on
     request.
-20. AC-20: A card shows `#N`, title, owner, requirement ids and a blocker mark
-    when blocked; cards in a lane follow priority, then number.
+20. AC-20: A card shows `#N`, title, requirement ids, a blocker mark when
+    blocked, and an assignee chip for each of owner, reviewer and QA owner
+    that is set (an unset one shows no chip). Each chip names its role on the
+    card (owner, reviewer, QA) and the session name, and carries that name's
+    live state among the project's live local sessions: `live`, `waiting`
+    (the session waits for its user, REQ-042, with its label) or `ended` (no
+    live session has the name); the state follows the board's 5-second
+    refresh and is shown in text, not only by colour; a chip opens that
+    session's chat. An Owner filter lists "Every owner", every owner name on
+    the project's cards, and "No owner"; choosing one shows only those cards,
+    and the open lanes count the cards shown (the collapsed final lane keeps
+    the bridge's total count). Cards in a lane follow priority, then number.
+    Names and labels are text only (AC-25). (Amended for #19.)
 21. AC-21: Opening a card shows acceptance criteria, next step, blocker and the
     history oldest first.
 22. AC-22: A move made through MCP appears on an open board within 5 seconds
@@ -344,7 +355,7 @@ were read.
 | AC-16 | `tests/issues.rs` `sessions_track_issues_in_their_own_project` (no message), `issue_tools_through_mcp` (descriptions say "never user approval"; annotated AC-10, AC-11 only) |
 | AC-17 | `tests/issues.rs` `sessions_track_issues_in_their_own_project`, `the_user_moves_cards_on_the_admin_page` |
 | AC-18 | `qa/domains/issues.ts` `board` (the tab follows Projects, `aria-controls`, roving `tabindex`; arrow keys come from the shared tab code) |
-| AC-19..AC-23 | `tests/issues.rs` `the_user_moves_cards_on_the_admin_page`; `src/admin.rs` `allows_the_issues_tab_only`; `qa/domains/issues.ts` `board` (AC-19, AC-20: lanes in SDLC order with counts, cards, closed collapsed), `move` (AC-21, AC-23: the card's criteria and history, the Move menu's allowed targets, a move recorded as you), `refusals` (AC-23: the bridge's check text), `live` (AC-22: a session's move on the open board and card within 5 s) |
+| AC-19..AC-23 | `tests/issues.rs` `the_user_moves_cards_on_the_admin_page`; `src/admin.rs` `allows_the_issues_tab_only`; `qa/domains/issues.ts` `board` (AC-19, AC-20: lanes in SDLC order with counts, cards, closed collapsed), `assigned` (AC-20, #19: owner, reviewer and QA chips live, waiting and ended, the Owner filter, a chip opening the chat, cards inside their lane); `src/issues_tests.rs` REQ-043 AC-20 test (the board card names every assigned session), `move` (AC-21, AC-23: the card's criteria and history, the Move menu's allowed targets, a move recorded as you), `refusals` (AC-23: the bridge's check text), `live` (AC-22: a session's move on the open board and card within 5 s) |
 | AC-24 | `src/issues/store_tests.rs` `a_stale_version_is_a_conflict`; `tests/issues.rs` `the_user_moves_cards_on_the_admin_page` (HTTP 409); `qa/domains/issues.ts` `refusals` (the page keeps the typed note) |
 | AC-25 | `qa/domains/issues.ts` `board` (an `<img onerror>` and Markdown title shown as text) |
 | AC-26 | `src/phone/allow_tests.rs` `phone_has_no_issue_calls`; `tests/issues.rs` `the_user_moves_cards_on_the_admin_page` |

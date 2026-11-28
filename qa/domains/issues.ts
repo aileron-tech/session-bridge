@@ -44,6 +44,97 @@ async function openCard(ctx: Ctx, n: number) {
 export const issues: Domain = {
   name: "issues",
   actions: {
+    /** #19: a card names its owner, reviewer and QA owner as chips with
+     * their live state (live, waiting for your answer, ended); a chip opens
+     * that session's chat (an ended one opens nothing, REQ-038); a session
+     * of the same name in a twin folder is not taken for it; the owner
+     * filter narrows the board and its open lane counts. */
+    assigned: async (ctx) => {
+      const key = ctx.uid("isa");
+      const [dev, rev, qa] = [`${key}-dev`, ctx.uid("rev"), ctx.uid("qa")];
+      const s = await ctx.step("three sessions in one project", async () => {
+        const first = await ctx.bridge.addClaude(dev, key);
+        await ctx.bridge.addClaude(rev, key);
+        await ctx.bridge.addClaude(qa, key);
+        return first;
+      });
+      const [n, loose] = await ctx.step("an issue naming all three, and one with no owner", async () => {
+        const made = [];
+        for (const fields of [{ title: "Assigned", owner: dev, reviewer: rev, qa_owner: qa }, { title: "Nobody's" }, { title: "Done", owner: dev }]) {
+          const r = await ctx.bridge.rpc({ method: "create_issue", sender: s.session_id, criteria: ["It works"], ...fields });
+          ctx.expect(r.result === "issue_shown", `create_issue: ${JSON.stringify(r)}`);
+          made.push(r.issue.number as number);
+        }
+        // A closed one, for the collapsed lane's count.
+        const closed = await ctx.bridge.rpc({ method: "move_issue", sender: s.session_id, number: made[2], to: "closed", note: "not needed" });
+        ctx.expect(closed.result === "issue_shown", `move_issue: ${JSON.stringify(closed)}`);
+        return made;
+      });
+      const chip = (role: string) => `${card(n)} [data-qa="assignee:${role}"]`;
+      const state = (role: string) => ctx.page.evaluate((sel: string) => (document.querySelector(sel) as HTMLElement | null)?.dataset.state ?? null, chip(role));
+      await ctx.step("the card shows each as a live chip, without the project prefix", async () => {
+        await openBoard(ctx, s.cwd);
+        for (const [role, name] of [["O", "dev"], ["R", rev], ["QA", qa]]) {
+          ctx.expect((await ctx.page.text(`${chip(role)} .assignee__name`)) === name, `${role} shows ${await ctx.page.text(`${chip(role)} .assignee__name`)}`);
+          ctx.expect((await state(role)) === "live", `${role}: ${await state(role)}`);
+        }
+        const fits = await ctx.page.evaluate((sel: string) => {
+          const c = document.querySelector(sel)!.getBoundingClientRect();
+          const l = document.querySelector(sel)!.closest(".lane")!.getBoundingClientRect();
+          const chips = [...document.querySelectorAll(`${sel} .assignee`)].map((e) => e.getBoundingClientRect());
+          const names = [...document.querySelectorAll(`${sel} .assignee__name`)] as HTMLElement[];
+          return c.right <= l.right && c.left >= l.left && chips.every((r) => r.right <= c.right && r.width > 0) && names.every((e) => e.scrollWidth <= e.clientWidth + 1);
+        }, card(n));
+        ctx.expect(fits, "the card or its chips are wider than the lane, or a short name is cut");
+      });
+      await ctx.step("a session waiting for you and one that ended are marked", async () => {
+        ctx.bridge.setWaitingFor(rev, "Approve the plan");
+        ctx.bridge.endSession(qa);
+        await ctx.bridge.waitGone(qa);
+        await ctx.eventually("the reviewer waiting", async () => (await state("R")) === "asking", 20_000);
+        await ctx.eventually("the QA owner ended", async () => (await state("QA")) === "ended", 20_000);
+        await ctx.page.textContains(chip("R"), "waiting for your answer");
+        await ctx.page.textContains(chip("QA"), "ended");
+      });
+      await ctx.step("an ended chip opens nothing; a twin folder's session of that name keeps it ended", async () => {
+        const tag = await ctx.page.evaluate((sel: string) => document.querySelector(sel)?.tagName, chip("QA"));
+        ctx.expect(tag === "SPAN", `the ended chip is a ${tag}`);
+        await ctx.bridge.addClaude(qa, ctx.uid("twin"));
+        await ctx.page.evaluate(() => { (0, eval)("refreshSessions()"); });
+        await Bun.sleep(3_000);
+        ctx.expect((await state("QA")) === "ended", `a twin folder's ${qa} shows as ${await state("QA")}`);
+      });
+      await ctx.step("the owner filter narrows the board; open lanes count what they show, the closed lane keeps the total", async () => {
+        const counts = () => ctx.page.evaluate(() => ({
+          lane: document.querySelector('[data-qa="lane:defined"] .lane__count')?.textContent,
+          nav: document.querySelector('[data-qa="nav:issues:lane:defined"] .split__item-sub')?.textContent,
+          closed: document.querySelector('[data-qa="lane:closed"] .lane__count')?.textContent,
+          navClosed: document.querySelector('[data-qa="nav:issues:lane:closed"] .split__item-sub')?.textContent,
+        }));
+        const expectCounts = async (open: string, why: string) => {
+          const c = await counts();
+          ctx.expect(c.lane === open && c.nav === open && c.closed === "1" && c.navClosed === "1", `${why}: ${JSON.stringify(c)}`);
+        };
+        await expectCounts("2", "every owner");
+        await ctx.page.select('[data-qa="issues-owner"]', dev);
+        await ctx.page.hidden(card(loose));
+        await ctx.page.visible(card(n));
+        await expectCounts("1", `owner ${dev}`);
+        await ctx.page.select('[data-qa="issues-owner"]', ":none");
+        await ctx.page.hidden(card(n));
+        await ctx.page.visible(card(loose));
+        await expectCounts("1", "no owner");
+        await ctx.page.select('[data-qa="issues-owner"]', "");
+        await ctx.page.visible(card(n));
+        await expectCounts("2", "every owner again");
+      });
+      await ctx.step("a chip opens that session's chat", async () => {
+        await ctx.page.click(chip("O"));
+        await ctx.page.visible("#tab-chats");
+        await ctx.page.textContains("#thread-title", dev);
+      });
+    },
+
     /** AC-18..AC-20, AC-25: lanes in SDLC order with counts, cards with
      * #N, title, owner, requirement ids and a blocker mark, as text. */
     board: async (ctx) => {

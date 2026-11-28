@@ -3152,6 +3152,46 @@ function reqChip(folder, id) {
   return button;
 }
 
+// The sessions an issue names (#19): owner, reviewer and QA owner, each a
+// chip with its live state from the sessions the page polls; a click opens
+// its chat. A name no live session in the board's folder holds is marked
+// ended and opens nothing: an ended session's conversation is not shown
+// (REQ-038, renderChat).
+const ASSIGNED = [["owner", "O"], ["reviewer", "R"], ["qa_owner", "QA"]];
+const ASSIGNED_ROLE = { O: "Owner", R: "Reviewer", QA: "QA owner" };
+let boardOwner = ""; // "" everyone, NO_OWNER, or a session name
+const NO_OWNER = ":none";
+
+// The live session `name` in the board's folder, if any: by folder only, so
+// a twin project's session of the same name is not taken for it.
+function boardSession(name) {
+  return sessions.find((s) => s.name === name && !s.host && s.cwd === board?.project) ?? null;
+}
+
+function assigneeChip(role, name) {
+  const session = boardSession(name);
+  const state = !session ? "ended" : session.waiting_for ? "asking" : "live";
+  const said = { live: "live", asking: `waiting for your answer: ${session?.waiting_for}`, ended: "ended" }[state];
+  const chip = element(session ? "button" : "span", `assignee assignee--${state}`);
+  chip.dataset.qa = `assignee:${role}`;
+  chip.dataset.state = state;
+  chip.title = `${ASSIGNED_ROLE[role]} ${name}, ${said}${session ? ": open the chat" : ""}`;
+  // The project's prefix is the same on every chip of the board: dropped.
+  const project = board?.projects?.find((p) => p.folder === board.project)?.name;
+  const short = project && name.startsWith(`${project}-`) && name.length > project.length + 1 ? name.slice(project.length + 1) : name;
+  const letter = element("span", "assignee__role", role);
+  letter.setAttribute("aria-hidden", "true");
+  chip.append(letter, element("span", "visually-hidden", `${ASSIGNED_ROLE[role]} `), element("span", "assignee__name", short), element("span", "visually-hidden", `${short === name ? "" : ` (${name})`}, ${said}`));
+  if (session) {
+    chip.type = "button";
+    chip.addEventListener("click", () => {
+      showTab("chats");
+      select({ kind: "dm", address: session.session_id });
+    });
+  }
+  return chip;
+}
+
 function issueCard(card) {
   const item = element("li");
   const article = element("article", `issue${card.blocked ? " issue--blocked" : ""}`);
@@ -3172,7 +3212,15 @@ function issueCard(card) {
     meta.append(li);
   };
   if (card.blocked) add(badge(blockerText(card), "blocked"));
-  add(element("span", "issue__owner", card.owner ?? "no owner"));
+  const assigned = ASSIGNED.filter(([field]) => card[field]);
+  if (!card.owner) add(element("span", "issue__owner", "no owner"));
+  // Together, wrapping only when the lane is too narrow; the full name is
+  // in the tooltip and read out.
+  if (assigned.length) {
+    const li = element("li", "issue__assignees");
+    li.append(...assigned.map(([field, role]) => assigneeChip(role, card[field])));
+    meta.append(li);
+  }
   for (const id of card.requirements) add(reqChip(board.project, id));
   article.append(head, meta);
   item.append(article);
@@ -3200,7 +3248,10 @@ function laneSection(state, name, cards) {
 }
 
 function renderBoard(force = false) {
-  const key = JSON.stringify([board, closedOpen]);
+  // The chips follow the sessions' live states (#19).
+  const names = new Set((board?.cards ?? []).flatMap((c) => ASSIGNED.map(([field]) => c[field]).filter(Boolean)));
+  const live = [...names].map((name) => { const s = boardSession(name); return [name, s?.session_id, s?.waiting_for]; });
+  const key = JSON.stringify([board, closedOpen, boardOwner, live]);
   if (!force && key === shownBoard) return;
   shownBoard = key;
   const projects = board?.projects ?? [];
@@ -3214,7 +3265,9 @@ function renderBoard(force = false) {
   const states = boardStates();
   const finalIds = new Set(states.filter((s) => s.final).map((s) => s.id));
   const finalStates = states.filter((s) => s.final);
-  const open = board ? board.cards.filter((c) => !finalIds.has(c.state)) : [];
+  renderOwnerFilter();
+  const shown = (board?.cards ?? []).filter(ownerMatches);
+  const open = shown.filter((c) => !finalIds.has(c.state));
   $("issues-title").textContent = board ? `Issues in ${name}` : "Issues";
   $("issues-missing").hidden = !project?.missing;
   const none = !board || (board.cards.length === 0 && board.closed_count === 0);
@@ -3234,7 +3287,7 @@ function renderBoard(force = false) {
   summary.append(`${finalStates.length === 1 ? finalStates[0].label : "Finished"} `, element("span", "lane__count", String(board?.closed_count ?? 0)));
   closed.append(summary);
   if (closedOpen) {
-    const cards = (board?.cards ?? []).filter((c) => finalIds.has(c.state)).sort(order);
+    const cards = shown.filter((c) => finalIds.has(c.state)).sort(order);
     if (cards.length) {
       const list = element("ol", "lane__cards");
       list.append(...cards.map(issueCard));
@@ -3252,6 +3305,24 @@ function renderBoard(force = false) {
   // The folder this board shows (a stable hook for the qa/ tests).
   $("issues-board").dataset.project = board?.project ?? "";
   renderIssuesNav();
+}
+
+function ownerMatches(card) {
+  return !boardOwner || (boardOwner === NO_OWNER ? !card.owner : card.owner === boardOwner);
+}
+
+// The owner filter under the project picker (#19): everyone, each owner of
+// the board's cards, and no owner. A filtered-out owner falls back to
+// everyone.
+function renderOwnerFilter() {
+  const select = $("issues-owner");
+  const owners = [...new Set((board?.cards ?? []).map((c) => c.owner).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  if (boardOwner && boardOwner !== NO_OWNER && !owners.includes(boardOwner)) boardOwner = "";
+  const key = JSON.stringify([owners, boardOwner]);
+  if (select.dataset.key === key) return;
+  select.dataset.key = key;
+  select.replaceChildren(new Option("Every owner", ""), ...owners.map((o) => new Option(o, o)), new Option("No owner", NO_OWNER));
+  select.value = boardOwner;
 }
 
 function renderIssuesNav() {
@@ -3272,7 +3343,7 @@ function renderIssuesNav() {
       node?.focus();
     },
   });
-  const items = states.filter((s) => !s.final).map((s) => lane(`lane:${s.id}`, s.label, String(board.cards.filter((c) => c.state === s.id).length), () => $(`lane-title-${s.id}`)));
+  const items = states.filter((s) => !s.final).map((s) => lane(`lane:${s.id}`, s.label, String(board.cards.filter((c) => c.state === s.id && ownerMatches(c)).length), () => $(`lane-title-${s.id}`)));
   if (finalStates.length) {
     const label = finalStates.length === 1 ? finalStates[0].label : "Finished";
     items.push(lane(`lane:${finalStates.length === 1 ? finalStates[0].id : "final"}`, label, String(board.closed_count), () => $("lane-final").querySelector("summary")));
@@ -3980,6 +4051,10 @@ document.addEventListener("DOMContentLoaded", () => {
     $("wf-transitions").querySelector("tr:last-child select")?.focus();
   });
   $("issue-detail-close").addEventListener("click", () => $("issue-detail").close());
+  $("issues-owner").addEventListener("change", (event) => {
+    boardOwner = event.target.value;
+    renderBoard(true);
+  });
   $("issue-detail").addEventListener("close", () => {
     const number = openCard?.number;
     openCard = null;

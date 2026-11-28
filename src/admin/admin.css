@@ -672,3 +672,21 @@ body.app-full .chat { height: 100%; min-height: 0; grid-template-rows: minmax(0,
 .msg__edit-note { margin: 0; font-size: 12px; color: var(--warn); }
 .msg__editor-actions { display: flex; gap: 6px; }
 .msg__change-note { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+
+/* The sessions an issue names (#19): one compact chip each, its live state
+   as a dot (and in words for screen readers and the tooltip). */
+.board-filter { display: grid; gap: 2px; margin-top: 6px; font-size: 12px; color: var(--muted); }
+.assignee { all: unset; box-sizing: border-box; position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 4px; max-width: 100%; min-width: 2.5rem; padding: 0 6px 0 5px; border: 1px solid var(--line); border-radius: 999px; font-size: 11px; line-height: 18px; color: var(--ink); background: var(--panel); white-space: nowrap; }
+.assignee::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+.assignee--asking::before { background: var(--warn); }
+.assignee--asking { border-color: var(--warn-line); background: var(--warn-bg); }
+.assignee--ended::before { background: transparent; box-shadow: inset 0 0 0 1px var(--muted); }
+.assignee--ended .assignee__name { color: var(--muted); text-decoration: line-through; }
+.assignee__role { font-weight: 600; color: var(--muted); }
+.assignee__name { overflow: hidden; text-overflow: ellipsis; }
+button.assignee { cursor: pointer; }
+button.assignee:hover { border-color: var(--accent); }
+button.assignee:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* The lane's width bounds the card: a long name ends in an ellipsis, never widens it. */
+.lane__cards, .issue { grid-template-columns: minmax(0, 1fr); }
+.issue__assignees { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; max-width: 100%; }
