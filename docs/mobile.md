@@ -182,6 +182,12 @@ Pairing is the user's action on the laptop's admin page, as for laptops
    (one per LAN address when the laptop has several; the default route's
    first, so the user picks the one on the phone's network), and a
    "Download profile for AirDrop" button.
+   Both the install page and the admin page start with "First remove any
+   session-bridge phone app profile already installed: Settings > General >
+   VPN & Device Management, under Configuration Profiles, tap it, then Remove
+   Profile. Keep the one under Downloaded Profile.": an older profile's root
+   has the same name, so the user could trust it instead of the current one
+   in Certificate Trust Settings.
    The download is not trusted: during the iOS install the user compares the
    fingerprint iOS shows with the one on the laptop screen, then turns on
    full trust in Settings > General > About > Certificate Trust Settings.

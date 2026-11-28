@@ -245,7 +245,8 @@ fn profile_carries_the_certificate() {
 
 /* REQ-036: The install page links the profile for Safari, shows its address
 in a readonly field for other browsers (first for an iPhone browser other than
-Safari), escapes what it shows, and has no script and no fingerprint. */
+Safari), starts the Settings steps with removing older profiles, escapes what
+it shows, and has no script and no fingerprint. */
 #[test]
 fn install_page_offers_safari_and_the_profile_address() {
     let url = "http://192.168.1.23:47822/bridge.mobileconfig";
@@ -256,6 +257,17 @@ fn install_page_offers_safari_and_the_profile_address() {
     assert!(page.contains(r#"href="install.css""#));
     assert!(!page.contains("<script"));
     assert!(page.find("in-safari") < page.find("in-other"));
+    // Older profiles share the root's name: removing them comes first.
+    let delete = page
+        .find(concat!(
+            "<li>First remove any session-bridge phone app profile already installed: ",
+            "<span class=\"path\">Settings &gt; General &gt; VPN &amp; Device Management</span>, ",
+            "under <span class=\"path\">Configuration Profiles</span>, tap it, then ",
+            "<span class=\"path\">Remove Profile</span>. Keep the one under ",
+            "<span class=\"path\">Downloaded Profile</span>.</li>"
+        ))
+        .expect("the remove-older-profiles step");
+    assert!(Some(delete) < page.find("Profile Downloaded"));
     let other = install_page("sb-a.local", url, true);
     assert!(other.find("in-other") < other.find("in-safari"));
     let hostile = install_page("<b>", "http://x/\"><script>", false);

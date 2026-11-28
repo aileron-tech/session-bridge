@@ -5,6 +5,13 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ## Unreleased
 
+### Fixes
+
+- Phone access: the iPhone install steps, on the install page and on the
+  admin page, now start with removing older session-bridge phone app
+  profiles. They carry a certificate of the same name, which could be
+  trusted instead of the current one.
+
 ## 0.5.0 - 2026-11-28
 
 ### Changes

@@ -74,6 +74,7 @@ pub fn install_page(host: &str, profile_url: &str, other_first: bool) -> String 
   <section class="card" aria-labelledby="in-settings">
     <h2 id="in-settings">Then, in Settings</h2>
     <ol>
+      <li>First remove any session-bridge phone app profile already installed: <span class="path">Settings &gt; General &gt; VPN &amp; Device Management</span>, under <span class="path">Configuration Profiles</span>, tap it, then <span class="path">Remove Profile</span>. Keep the one under <span class="path">Downloaded Profile</span>.</li>
       <li>Tap <span class="path">Profile Downloaded</span> near the top (or <span class="path">General &gt; VPN &amp; Device Management</span>), then Install, and enter your passcode.</li>
       <li>Before the last Install, tap <span class="path">More Details</span> and the certificate. Compare the fingerprint iOS shows with the laptop screen (admin page, Peers, Phone access). Install only if they match.</li>
       <li>Go to <span class="path">General &gt; About &gt; Certificate Trust Settings</span> and turn on the certificate named <span class="path">session-bridge phone CA</span>. Tap Continue.</li>
