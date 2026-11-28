@@ -8,6 +8,14 @@ fn data() -> tempfile::TempDir {
     platform::ensure_private_dir(dir.path()).unwrap();
     dir
 }
+/// An absolute folder of this platform: Windows needs a drive.
+fn abs(path: &str) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(format!("C:{path}"))
+    } else {
+        PathBuf::from(path)
+    }
+}
 fn hash_of(path: &Path) -> Vec<u8> {
     Sha256::digest(fs::read(path).unwrap()).to_vec()
 }
@@ -18,21 +26,21 @@ with the same name gets the same slug and another hash, a long name is cut
 to 32, a name without a-z0-9 gives "project". */
 #[test]
 fn names_projects_by_slug_and_folder_hash() {
-    let id = project_id(Path::new("/a/My App")).unwrap();
+    let id = project_id(&abs("/a/My App")).unwrap();
     let (slug_part, hash) = id.rsplit_once('-').unwrap();
     assert_eq!(slug_part, "my-app");
     assert_eq!(hash.len(), 16);
     assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()));
-    assert_eq!(project_id(Path::new("/a/My App/")).unwrap(), id);
-    assert_eq!(project_id(Path::new("/a/./My App")).unwrap(), id);
-    assert_eq!(project_id(Path::new("//a//My App")).unwrap(), id);
-    let other = project_id(Path::new("/b/My App")).unwrap();
+    assert_eq!(project_id(&abs("/a/My App/")).unwrap(), id);
+    assert_eq!(project_id(&abs("/a/./My App")).unwrap(), id);
+    assert_eq!(project_id(&abs("//a//My App")).unwrap(), id);
+    let other = project_id(&abs("/b/My App")).unwrap();
     assert_ne!(other, id);
     assert!(other.starts_with("my-app-"));
     let long = format!("/w/{}", "abcdefghij".repeat(4));
     assert_eq!(slug(Path::new(&long)), "abcdefghij".repeat(4)[..32]);
     assert!(
-        project_id(Path::new("/w/...!!!"))
+        project_id(&abs("/w/...!!!"))
             .unwrap()
             .starts_with("project-")
     );
@@ -41,7 +49,7 @@ fn names_projects_by_slug_and_folder_hash() {
         project_id(Path::new("relative/dir")),
         Err(StoreError::Folder)
     );
-    assert_eq!(project_id(Path::new("/a/../b")), Err(StoreError::Folder));
+    assert_eq!(project_id(&abs("/a/../b")), Err(StoreError::Folder));
 }
 
 /* REQ-043: AC-9a: a symbolic link to a project folder is another project
@@ -63,11 +71,11 @@ writes nothing. */
 #[test]
 fn writes_the_marker_once_and_refuses_a_collision() {
     let data = data();
-    let folder = Path::new("/work/mono/");
+    let folder = &abs("/work/mono/");
     let dir = project_dir(data.path(), folder).unwrap();
     assert_eq!(dir, data.path().join(project_id(folder).unwrap()));
     let marker: Marker = crate::store::read_json(&dir.join(MARKER)).unwrap();
-    assert_eq!(marker.folder, Path::new("/work/mono"));
+    assert_eq!(marker.folder, abs("/work/mono"));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -83,7 +91,7 @@ fn writes_the_marker_once_and_refuses_a_collision() {
     assert_eq!(project_dir(data.path(), folder).unwrap(), dir);
     assert_eq!(
         known_projects(data.path()),
-        [(project_id(folder).unwrap(), PathBuf::from("/work/mono"))]
+        [(project_id(folder).unwrap(), abs("/work/mono"))]
     );
 
     crate::store::write_json(
