@@ -24,6 +24,34 @@ use uuid::Uuid;
 #[path = "routing/scoping.rs"]
 mod scoping;
 
+/// How long a wait in these tests may take on a loaded machine before it
+/// gives up (#14). An upper bound only: every wait ends as soon as its
+/// condition holds. `SB_TEST_LIMIT` (seconds) overrides it.
+fn limit() -> Duration {
+    std::env::var("SB_TEST_LIMIT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .map_or(Duration::from_secs(120), Duration::from_secs)
+}
+/// Polls `check` every 50 ms until it gives a value; panics with `what`
+/// once [`limit`] has passed.
+async fn eventually<T, F, Fut>(what: &str, mut check: F) -> T
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Option<T>>,
+{
+    let deadline = tokio::time::Instant::now() + limit();
+    loop {
+        if let Some(value) = check().await {
+            return value;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!("{what} (waited {:?})", limit());
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+
 struct Harness {
     home: tempfile::TempDir,
     control: PathBuf,
@@ -98,21 +126,28 @@ impl Harness {
             .stderr(Stdio::inherit())
             .spawn()
             .unwrap();
-        for _ in 0..100 {
-            if let Ok(mut stream) = transport::connect(&control).await {
-                transport::write_frame(&mut stream, &Request::Health)
+        // The socket exists before startup ends, and a read waits at most
+        // 10 s: a failed connect, write or read is retried until the daemon
+        // answers, exits, or `limit` passes (#14). Health changes nothing.
+        let deadline = tokio::time::Instant::now() + limit();
+        loop {
+            if let Ok(mut stream) = transport::connect(&control).await
+                && transport::write_frame(&mut stream, &Request::Health)
                     .await
-                    .unwrap();
-                let reply: Reply = transport::read_frame(&mut stream).await.unwrap();
+                    .is_ok()
+                && let Ok(reply) = transport::read_frame::<Reply>(&mut stream).await
+            {
                 assert!(matches!(reply, Reply::Health { .. }));
                 return child;
             }
             if let Some(status) = child.try_wait().unwrap() {
                 panic!("Daemon exited: {status}");
             }
+            if tokio::time::Instant::now() >= deadline {
+                panic!("Daemon did not start (waited {:?})", limit());
+            }
             sleep(Duration::from_millis(50)).await;
         }
-        panic!("Daemon did not start")
     }
     async fn rpc(&self, request: Request) -> Reply {
         let mut stream = transport::connect(&self.control).await.unwrap();
@@ -134,16 +169,16 @@ impl Harness {
         }
     }
     async fn wait_delivery(&self, id: Uuid, predicate: fn(&Delivery) -> bool) -> Delivery {
-        for _ in 0..100 {
+        eventually("Expected delivery status did not arrive", || async move {
             if let Reply::Status { messages, .. } = self.rpc(Request::Status).await
                 && let Some(message) = messages.iter().find(|m| m.message_id == id)
                 && predicate(&message.delivery)
             {
-                return message.delivery.clone();
+                return Some(message.delivery.clone());
             }
-            sleep(Duration::from_millis(50)).await;
-        }
-        panic!("Expected delivery status did not arrive")
+            None
+        })
+        .await
     }
 }
 fn bind(path: &Path) -> UnixListener {
@@ -156,16 +191,10 @@ async fn stop(child: &mut Child) {
     unsafe {
         libc::kill(child.id().unwrap() as i32, libc::SIGTERM);
     }
-    timeout(Duration::from_secs(45), child.wait())
-        .await
-        .unwrap()
-        .unwrap();
+    timeout(limit(), child.wait()).await.unwrap().unwrap();
 }
 async fn receive(listener: &UnixListener) -> PeerFrame {
-    let (mut stream, _) = timeout(Duration::from_secs(10), listener.accept())
-        .await
-        .unwrap()
-        .unwrap();
+    let (mut stream, _) = timeout(limit(), listener.accept()).await.unwrap().unwrap();
     transport::read_frame(&mut stream).await.unwrap()
 }
 
@@ -276,18 +305,17 @@ async fn pending_message_to_an_ended_session_is_refused() {
     let saved = fs::read(&record).unwrap();
     fs::remove_file(&record).unwrap();
     // Discovery and the retry tick both run every 3 s.
-    let mut refused = None;
-    for _ in 0..200 {
-        if let Reply::Status { messages, .. } = h.rpc(Request::Status).await
-            && let Some(m) = messages.iter().find(|m| m.message_id == receipt.message_id)
+    let (harness, id) = (&h, receipt.message_id);
+    let reason = eventually("the message was not refused", || async move {
+        if let Reply::Status { messages, .. } = harness.rpc(Request::Status).await
+            && let Some(m) = messages.iter().find(|m| m.message_id == id)
             && let Delivery::Refused { reason } = &m.delivery
         {
-            refused = Some(reason.clone());
-            break;
+            return Some(reason.clone());
         }
-        sleep(Duration::from_millis(50)).await;
-    }
-    let reason = refused.expect("the message was not refused");
+        None
+    })
+    .await;
     assert!(reason.contains("target has ended"), "{reason}");
     // The same session id returns: the refused message stays undelivered.
     fs::remove_file(&h.target_path).unwrap();
@@ -419,13 +447,10 @@ async fn unreadable_history_line_fails_the_start() {
     let file = data.join(store::HISTORY);
     fs::write(&file, &history).unwrap();
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
-    let output = timeout(
-        Duration::from_secs(20),
-        h.command(None).stderr(Stdio::piped()).output(),
-    )
-    .await
-    .expect("the daemon did not stop")
-    .unwrap();
+    let output = timeout(limit(), h.command(None).stderr(Stdio::piped()).output())
+        .await
+        .expect("the daemon did not stop")
+        .unwrap();
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("history.jsonl line 2"), "{stderr}");
@@ -503,7 +528,7 @@ async fn mcp_autoconnects_and_reconnects_to_the_queue() {
     }
     let mut tools = Vec::new();
     loop {
-        let line = timeout(Duration::from_secs(10), output.next_line())
+        let line = timeout(limit(), output.next_line())
             .await
             .unwrap()
             .unwrap()
@@ -544,7 +569,7 @@ async fn mcp_autoconnects_and_reconnects_to_the_queue() {
             .await
             .unwrap();
         loop {
-            let line = timeout(Duration::from_secs(10), output.next_line())
+            let line = timeout(limit(), output.next_line())
                 .await
                 .unwrap()
                 .unwrap()
@@ -561,10 +586,7 @@ async fn mcp_autoconnects_and_reconnects_to_the_queue() {
         }
     }
     drop(input);
-    timeout(Duration::from_secs(5), mcp.wait())
-        .await
-        .unwrap()
-        .unwrap();
+    timeout(limit(), mcp.wait()).await.unwrap().unwrap();
     stop(&mut daemon).await;
 }
 
@@ -595,7 +617,7 @@ async fn claude_identity_can_be_registered_after_mcp_startup() {
         .write_all(format!("{initialize}\n").as_bytes())
         .await
         .unwrap();
-    timeout(Duration::from_secs(10), output.next_line())
+    timeout(limit(), output.next_line())
         .await
         .unwrap()
         .unwrap()
@@ -608,7 +630,7 @@ async fn claude_identity_can_be_registered_after_mcp_startup() {
         .await
         .unwrap();
     loop {
-        let line = timeout(Duration::from_secs(10), output.next_line())
+        let line = timeout(limit(), output.next_line())
             .await
             .unwrap()
             .unwrap()
@@ -620,10 +642,7 @@ async fn claude_identity_can_be_registered_after_mcp_startup() {
         }
     }
     drop(input);
-    timeout(Duration::from_secs(5), mcp.wait())
-        .await
-        .unwrap()
-        .unwrap();
+    timeout(limit(), mcp.wait()).await.unwrap().unwrap();
     stop(&mut daemon).await;
 }
 
@@ -677,13 +696,11 @@ async fn a_waiting_claude_session_tells_the_sender() {
         }
     };
     let until = async |want: Option<&str>| {
-        for _ in 0..200 {
-            if waiting_for().await.as_deref() == want {
-                return;
-            }
-            sleep(Duration::from_millis(50)).await;
-        }
-        panic!("waiting_for never became {want:?}");
+        eventually(
+            &format!("waiting_for never became {want:?}"),
+            || async move { (waiting_for().await.as_deref() == want).then_some(()) },
+        )
+        .await
     };
 
     record(
@@ -745,7 +762,7 @@ async fn a_waiting_claude_session_tells_the_sender() {
             .unwrap();
     }
     let content = loop {
-        let line = timeout(Duration::from_secs(10), output.next_line())
+        let line = timeout(limit(), output.next_line())
             .await
             .unwrap()
             .unwrap()
@@ -775,10 +792,7 @@ async fn a_waiting_claude_session_tells_the_sender() {
         "{content}"
     );
     drop(input);
-    timeout(Duration::from_secs(5), mcp.wait())
-        .await
-        .unwrap()
-        .unwrap();
+    timeout(limit(), mcp.wait()).await.unwrap().unwrap();
 
     // A stray waitingFor on a session that is not waiting means nothing.
     record("busy", json!({"waitingFor": "permission"}));

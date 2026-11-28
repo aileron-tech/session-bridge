@@ -131,13 +131,11 @@ async fn native_codex_peer_routes_claude_messages_and_cleans_up() {
         .unwrap();
     let pid = helper.id().unwrap();
     let record_path = h.home.path().join(format!(".claude/sessions/{pid}.json"));
-    timeout(Duration::from_secs(5), async {
-        while !record_path.exists() {
-            sleep(Duration::from_millis(20)).await;
-        }
+    let path = &record_path;
+    eventually("the helper wrote its session record", || async move {
+        path.exists().then_some(())
     })
-    .await
-    .unwrap();
+    .await;
     let record: serde_json::Value =
         serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
     assert_eq!(record["pid"], pid);
