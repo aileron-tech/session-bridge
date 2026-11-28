@@ -6,6 +6,7 @@
   <title>session-bridge</title>
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/admin.css">
+  <script src="/workflow.js" defer></script>
   <script src="/admin.js" defer></script>
 </head>
 <body>
@@ -340,10 +341,67 @@
         <h2 class="panel__title" id="issues-title">Issues</h2>
         <span class="panel__note" id="issues-note" role="status"></span>
       </div>
-      <p class="panel__empty" id="issues-empty" hidden></p>
+      <p class="panel__empty" id="issues-empty" data-pane="board" hidden></p>
       <p class="issues__readonly" id="issues-missing" hidden>This project's folder no longer exists, so its issues are read-only.</p>
-      <div class="board" id="issues-board" role="region" aria-label="Issues by state" tabindex="0" hidden></div>
-      <p class="schedule-form__hint">Sessions create and move issues with their issue tools. Here you see a project's board and can move a card yourself, recorded as you. A move is checked as for a session; it commits, pushes and publishes nothing.</p>
+      <div class="board" id="issues-board" data-pane="board" role="region" aria-label="Issues by state" tabindex="0" hidden></div>
+      <p class="schedule-form__hint" data-pane="board">Sessions create and move issues with their issue tools. Here you see a project's board and can move a card yourself, recorded as you. A move is checked as for a session; it commits, pushes and publishes nothing.</p>
+      <section class="wf" id="wf" data-pane="workflow" data-qa="workflow" aria-labelledby="wf-title">
+        <div class="wf__head">
+          <h3 class="wf__title" id="wf-title">Workflow</h3>
+          <span class="wf__version" id="wf-version"></span>
+          <div class="wf__actions">
+            <button class="button button--quiet button--small" type="button" id="wf-save-svg" data-qa="wf-save-svg">Save as SVG</button>
+            <button class="button button--small" type="button" id="wf-edit" data-qa="wf-edit">Edit workflow</button>
+          </div>
+        </div>
+        <p class="schedule-form__hint" id="wf-intro">The states an issue moves through and what each move needs. Sessions follow it; only you change it, here.</p>
+        <div class="wf__body">
+          <figure class="wf__figure">
+            <div class="wf__graph" id="wf-graph" data-qa="wf-graph" role="region" aria-label="Workflow graph" tabindex="0"></div>
+            <figcaption class="wf__legend" id="wf-legend"></figcaption>
+          </figure>
+          <section class="wf__moves" aria-labelledby="wf-moves-title">
+            <h4 class="wf__subtitle" id="wf-moves-title">Moves</h4>
+            <ul class="wf__list" id="wf-list" data-qa="wf-list"></ul>
+          </section>
+        </div>
+        <p class="field__problem" id="wf-problem" role="status"></p>
+        <form class="wf-editor" id="wf-editor" data-qa="wf-editor" hidden novalidate>
+          <h4 class="wf__subtitle" id="wf-editor-title">Edit the workflow</h4>
+          <p class="schedule-form__hint">Changes are checked as you make them and saved together. A state's id never changes once saved (issues and history keep it); its label may.</p>
+          <div class="wf-editor__errors" id="wf-errors" data-qa="wf-errors" role="status" aria-live="polite"></div>
+          <fieldset class="wf-editor__set">
+            <legend>States</legend>
+            <div class="table-scroll" role="region" aria-label="States" tabindex="0">
+              <table class="wf-table">
+                <thead><tr><th>Id</th><th>Label</th><th>Start</th><th>Open</th><th>Final</th><th>Issues</th><th><span class="visually-hidden">Remove</span></th></tr></thead>
+                <tbody id="wf-states" data-qa="wf-states"></tbody>
+              </table>
+            </div>
+            <button class="button button--quiet button--small" type="button" id="wf-add-state" data-qa="wf-add-state">Add state</button>
+          </fieldset>
+          <fieldset class="wf-editor__set">
+            <legend>Transitions and their guards</legend>
+            <div class="table-scroll" role="region" aria-label="Transitions" tabindex="0">
+              <table class="wf-table">
+                <thead><tr><th>From</th><th>To</th><th>Note</th><th>Result</th><th>Needs</th><th>Roles</th><th><span class="visually-hidden">Remove</span></th></tr></thead>
+                <tbody id="wf-transitions" data-qa="wf-transitions"></tbody>
+              </table>
+            </div>
+            <button class="button button--quiet button--small" type="button" id="wf-add-transition" data-qa="wf-add-transition">Add transition</button>
+          </fieldset>
+          <fieldset class="wf-editor__set" id="wf-moving" data-qa="wf-moving" hidden>
+            <legend>Issues in removed states</legend>
+            <p class="schedule-form__hint">These states hold issues. Choose where each state's issues go; each issue gets a history entry.</p>
+            <div class="wf-moving__rows" id="wf-moving-rows"></div>
+          </fieldset>
+          <p class="field__problem" id="wf-save-problem" role="status" data-qa="wf-save-problem"></p>
+          <div class="schedule-form__actions">
+            <button class="button" type="submit" id="wf-save" data-qa="wf-save">Save workflow</button>
+            <button class="button button--quiet" type="button" id="wf-cancel" data-qa="wf-cancel">Cancel</button>
+          </div>
+        </form>
+      </section>
     </section>
     </div>
     </div>

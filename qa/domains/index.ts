@@ -11,5 +11,6 @@ import { run } from "./run";
 import { sessions } from "./sessions";
 import { usage } from "./usage";
 import { waiting } from "./waiting";
+import { workflow } from "./workflow";
 
-export const domains = [chats, sessions, waiting, asking, cron, roles, projects, issues, requirements, run, peers, usage, phones];
+export const domains = [chats, sessions, waiting, asking, cron, roles, projects, issues, workflow, requirements, run, peers, usage, phones];

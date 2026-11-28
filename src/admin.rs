@@ -27,6 +27,8 @@ const PAGE: &str = include_str!("admin/index.html");
 static PAGE_HTML: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| PAGE.replace("{{version}}", env!("CARGO_PKG_VERSION")));
 const SCRIPT: &str = include_str!("admin/admin.js");
+/// The workflow graph's pure layout (REQ-048), apart so its tests load it.
+const WORKFLOW_SCRIPT: &str = include_str!("admin/workflow.js");
 const STYLE: &str = include_str!("admin/admin.css");
 const ICON: &str = include_str!("admin/icon.svg");
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -59,6 +61,7 @@ pub fn start(control: Control) -> Result<Admin> {
     let app = Router::new()
         .route("/", get(page))
         .route("/admin.js", get(script))
+        .route("/workflow.js", get(workflow_script))
         .route("/admin.css", get(style))
         .route("/icon.svg", get(icon))
         .route("/api/call", post(call))
@@ -231,6 +234,14 @@ async fn page(State(page): State<Page>, headers: HeaderMap) -> Response {
         &headers,
         "text/html; charset=utf-8",
         PAGE_HTML.as_str(),
+    )
+}
+async fn workflow_script(State(page): State<Page>, headers: HeaderMap) -> Response {
+    asset(
+        &page,
+        &headers,
+        "text/javascript; charset=utf-8",
+        WORKFLOW_SCRIPT,
     )
 }
 async fn script(State(page): State<Page>, headers: HeaderMap) -> Response {

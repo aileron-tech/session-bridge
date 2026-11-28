@@ -2793,8 +2793,6 @@ document.addEventListener("DOMContentLoaded", () => {
 // Issues tab (REQ-043): one project's board, a lane per SDLC state, cards
 // that open a dialog with the criteria and history, and the user's own moves.
 // Everything an issue says is shown as text, never as markup (AC-25).
-const LANES = [["defined", "Defined"], ["in-progress", "In progress"], ["review", "Review"], ["fix", "Fix"], ["qa", "QA"], ["released", "Released"], ["closed", "Closed"]];
-const LANE_NAMES = Object.fromEntries(LANES);
 const BOARD_KEY = "session-bridge-board-project";
 let board = null;
 let boardBusy = false;
@@ -2970,7 +2968,11 @@ function renderBoard(force = false) {
   });
   const project = projects.find((p) => p.folder === board?.project);
   const name = project ? boardLabel(project, projects) : "";
-  const open = board ? board.cards.filter((c) => c.state !== "closed") : [];
+  // Final states (no move out, REQ-048) are collapsed together, as Closed was.
+  const states = boardStates();
+  const finalIds = new Set(states.filter((s) => s.final).map((s) => s.id));
+  const finalStates = states.filter((s) => s.final);
+  const open = board ? board.cards.filter((c) => !finalIds.has(c.state)) : [];
   $("issues-title").textContent = board ? `Issues in ${name}` : "Issues";
   $("issues-missing").hidden = !project?.missing;
   const none = !board || (board.cards.length === 0 && board.closed_count === 0);
@@ -2979,18 +2981,18 @@ function renderBoard(force = false) {
     ? `No issues in ${name} yet. Sessions create them with their create_issue tool.`
     : "No project on this laptop yet: a project appears once a session runs in it.";
   $("issues-board").hidden = none;
-  // Lanes in SDLC order, cards by priority, then number (AC-19, AC-20).
+  // Lanes in workflow order, cards by priority, then number (AC-19, AC-20).
   const order = (a, b) => a.priority - b.priority || a.number - b.number;
-  const lanes = LANES.filter(([state]) => state !== "closed").map(([state, label]) => laneSection(state, label, open.filter((c) => c.state === state).sort(order)));
+  const lanes = states.filter((s) => !s.final).map((s) => laneSection(s.id, s.label, open.filter((c) => c.state === s.id).sort(order)));
   const closed = element("details", "lane lane--closed");
-  closed.dataset.qa = "lane:closed";
-  closed.id = "lane-closed";
+  closed.dataset.qa = finalStates.length === 1 ? `lane:${finalStates[0].id}` : "lane:final";
+  closed.id = "lane-final";
   closed.open = closedOpen;
   const summary = element("summary", "lane__title");
-  summary.append("Closed ", element("span", "lane__count", String(board?.closed_count ?? 0)));
+  summary.append(`${finalStates.length === 1 ? finalStates[0].label : "Finished"} `, element("span", "lane__count", String(board?.closed_count ?? 0)));
   closed.append(summary);
   if (closedOpen) {
-    const cards = (board?.cards ?? []).filter((c) => c.state === "closed").sort(order);
+    const cards = (board?.cards ?? []).filter((c) => finalIds.has(c.state)).sort(order);
     if (cards.length) {
       const list = element("ol", "lane__cards");
       list.append(...cards.map(issueCard));
@@ -3015,18 +3017,27 @@ function renderIssuesNav() {
     renderNav("issues", []);
     return;
   }
-  const count = (state) => (state === "closed" ? board.closed_count : board.cards.filter((c) => c.state === state).length);
+  const states = boardStates();
+  const finalStates = states.filter((s) => s.final);
+  const lane = (key, label, sub, target) => ({
+    key,
+    label,
+    sub,
+    pane: "board",
+    open: () => {
+      const node = target();
+      node?.scrollIntoView({ block: "nearest", inline: "start" });
+      node?.focus();
+    },
+  });
+  const items = states.filter((s) => !s.final).map((s) => lane(`lane:${s.id}`, s.label, String(board.cards.filter((c) => c.state === s.id).length), () => $(`lane-title-${s.id}`)));
+  if (finalStates.length) {
+    const label = finalStates.length === 1 ? finalStates[0].label : "Finished";
+    items.push(lane(`lane:${finalStates.length === 1 ? finalStates[0].id : "final"}`, label, String(board.closed_count), () => $("lane-final").querySelector("summary")));
+  }
   renderNav("issues", [
-    { heading: "Lanes", items: LANES.map(([state, label]) => ({
-      key: `lane:${state}`,
-      label,
-      sub: String(count(state)),
-      open: () => {
-        const target = state === "closed" ? $("lane-closed").querySelector("summary") : $(`lane-title-${state}`);
-        target?.scrollIntoView({ block: "nearest", inline: "start" });
-        target?.focus();
-      },
-    })) },
+    { heading: "Lanes", items },
+    { heading: "Workflow", items: [{ key: "workflow", label: "Workflow", sub: wfReply ? (wfReply.default ? "default" : `version ${wfReply.version}`) : "states and moves", pane: "workflow", open: () => refreshWorkflow(true) }] },
   ]);
 }
 
@@ -3064,7 +3075,7 @@ function historyItem(change) {
   const time = element("time", "issue-history__time", when.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }));
   time.dateTime = when.toISOString();
   const what = change.kind === "move"
-    ? `moved it from ${LANE_NAMES[change.from] ?? change.from} to ${LANE_NAMES[change.to] ?? change.to}`
+    ? `moved it from ${stateLabel(change.from)} to ${stateLabel(change.to)}`
     : change.kind === "create" ? "created it" : "edited it";
   item.append(time, " ", element("strong", null, whoText(change.who)), ` ${what}`);
   if (change.result) item.append(`, result ${change.result === "pass" ? "PASS" : "NOT PASS"}`);
@@ -3082,7 +3093,7 @@ function cardReadOnly() {
 function renderIssueDialog() {
   const view = openCard.view;
   const missing = cardReadOnly();
-  $("issue-detail-state").textContent = `#${view.number} - ${LANE_NAMES[view.state] ?? view.state}${missing ? " - read-only" : ""}`;
+  $("issue-detail-state").textContent = `#${view.number} - ${stateLabel(view.state)}${missing ? " - read-only" : ""}`;
   $("issue-detail-title").textContent = view.title;
   const body = [];
   if (view.blocked) {
@@ -3127,37 +3138,56 @@ function renderIssueDialog() {
   renderMoveForm();
 }
 
-// The Move menu (AC-23): only the allowed targets; a target's fields as its
-// check needs them, the result fixed by the target.
-const MOVE_RESULT = { qa: "pass", released: "pass", fix: "not_pass" };
+// The Move menu (AC-23): only the allowed moves, each with what its guard
+// needs: the card's `moves` [{to, label, guard: [words]}] (REQ-048 AC-9).
+function cardMoves(view) {
+  return view.moves ?? [];
+}
+// What a move's guard words ask of the form: the result is fixed, evidence,
+// commit and a reason are fields; the rest (criteria, owner, roles) are
+// told, since the bridge checks them.
+function moveNeeds(move) {
+  const words = move.guard ?? [];
+  const result = words.includes("result PASS") ? "pass" : words.includes("result NOT PASS") ? "not_pass" : null;
+  return {
+    result,
+    evidence: words.includes("evidence"),
+    commit: words.includes("commit"),
+    reason: words.includes("reason"),
+    checked: words.filter((w) => !["result PASS", "result NOT PASS", "evidence", "commit", "reason"].includes(w)),
+  };
+}
 function renderMoveForm() {
   const view = openCard.view;
-  const targets = cardReadOnly() ? [] : view.allowed_targets;
-  $("issue-move").hidden = targets.length === 0;
-  $("issue-move-targets").replaceChildren(...targets.map((target) => {
-    const button = element("button", `button button--small${target === moveTarget ? "" : " button--quiet"}`, target === "closed" ? "Close..." : `Move to ${LANE_NAMES[target] ?? target}`);
+  const moves = cardReadOnly() ? [] : cardMoves(view);
+  $("issue-move").hidden = moves.length === 0;
+  $("issue-move-targets").replaceChildren(...moves.map((move) => {
+    const button = element("button", `button button--small${move.to === moveTarget ? "" : " button--quiet"}`, `Move to ${move.label}`);
     button.type = "button";
-    button.dataset.qa = `issue-move:${target}`;
-    button.setAttribute("aria-pressed", String(target === moveTarget));
-    button.addEventListener("click", () => chooseMove(target));
+    button.dataset.qa = `issue-move:${move.to}`;
+    button.setAttribute("aria-pressed", String(move.to === moveTarget));
+    button.addEventListener("click", () => chooseMove(move.to));
     return button;
   }));
-  if (moveTarget && !targets.includes(moveTarget)) {
-    $("issue-move-problem").textContent = `#${view.number} is now ${LANE_NAMES[view.state] ?? view.state}: it cannot move to ${LANE_NAMES[moveTarget] ?? moveTarget} from there.`;
+  if (moveTarget && !moves.some((m) => m.to === moveTarget)) {
+    $("issue-move-problem").textContent = `#${view.number} is now ${stateLabel(view.state)}: it cannot move to ${stateLabel(moveTarget)} from there.`;
     moveTarget = null;
   }
   $("issue-move-fields").hidden = !moveTarget;
 }
 
 function chooseMove(target) {
+  const move = cardMoves(openCard.view).find((m) => m.to === target);
+  if (!move) return;
   moveTarget = target;
-  const result = MOVE_RESULT[target];
-  $("issue-move-result").textContent = result ? `Result: ${result === "pass" ? "PASS" : "NOT PASS"}` : "";
-  $("issue-move-result").hidden = !result;
-  $("issue-move-note-name").textContent = target === "closed" ? "Reason" : target === "fix" ? "Findings" : "Note";
-  $("issue-move-evidence-label").hidden = !(target === "qa" || target === "released");
-  $("issue-move-commit-label").hidden = target !== "released";
-  $("issue-move-submit").textContent = target === "closed" ? "Close issue" : `Move to ${LANE_NAMES[target]}`;
+  const needs = moveNeeds(move);
+  const told = [needs.result ? `Result: ${needs.result === "pass" ? "PASS" : "NOT PASS"}` : "", needs.checked.length ? `Checked: ${needs.checked.join(", ")}` : ""].filter(Boolean).join(". ");
+  $("issue-move-result").textContent = told;
+  $("issue-move-result").hidden = !told;
+  $("issue-move-note-name").textContent = needs.reason ? "Reason" : needs.result === "not_pass" ? "Findings" : "Note";
+  $("issue-move-evidence-label").hidden = !needs.evidence;
+  $("issue-move-commit-label").hidden = !needs.commit;
+  $("issue-move-submit").textContent = `Move to ${move.label}`;
   $("issue-move-problem").textContent = "";
   renderMoveForm();
   $("issue-move-note").focus();
@@ -3183,13 +3213,14 @@ async function submitMove(event) {
     evidence: $("issue-move-evidence-label").hidden ? "" : $("issue-move-evidence").value.trim(),
     commit: $("issue-move-commit-label").hidden ? "" : $("issue-move-commit").value.trim(),
   };
-  if (MOVE_RESULT[target]) body.result = MOVE_RESULT[target];
+  const result = moveNeeds(cardMoves(openCard.view).find((m) => m.to === target) ?? {}).result;
+  if (result) body.result = result;
   try {
     const moved = (await call(body)).issue;
     openCard.view = moved;
     resetMoveForm();
     renderIssueDialog();
-    $("issues-note").textContent = `#${moved.number} moved to ${LANE_NAMES[moved.state] ?? moved.state}.`;
+    $("issues-note").textContent = `#${moved.number} moved to ${stateLabel(moved.state)}.`;
     refreshIssues(true);
   } catch (error) {
     if (error.status === 409) {
@@ -3210,7 +3241,502 @@ async function submitMove(event) {
   }
 }
 
+// The workflow (REQ-048): the board's lanes come from its states; the
+// Workflow pane draws it as an SVG graph from the pure layout in
+// /workflow.js, with the same moves as a list beside it.
+const SVG_NS = "http://www.w3.org/2000/svg";
+let wfReply = null;
+let wfBusy = false;
+let shownWorkflow = "";
+
+// The board's states in workflow order (REQ-048).
+function boardStates() {
+  return board?.states ?? [];
+}
+function stateLabel(id) {
+  // While editing, the draft's labels (a new or relabelled state) come first.
+  const drafted = wfDraft?.states.find((s) => s.id === id)?.label;
+  if (drafted) return drafted;
+  return boardStates().find((s) => s.id === id)?.label ?? wfReply?.workflow.states.find((s) => s.id === id)?.label ?? id;
+}
+
+async function refreshWorkflow(force = false) {
+  if (wfBusy || $("tab-issues").hidden || navSelection.issues !== "workflow") return;
+  const folder = board?.project ?? boardFolder();
+  if (!folder) return;
+  wfBusy = true;
+  try {
+    wfReply = await call({ method: "workflow", project: folder });
+    $("wf-problem").textContent = "";
+    renderWorkflowPane(force);
+  } catch (error) {
+    $("wf-problem").textContent = `The workflow could not be read: ${error.message}`;
+  } finally {
+    wfBusy = false;
+  }
+}
+
+function svgNode(name, attributes = {}, text) {
+  const node = document.createElementNS(SVG_NS, name);
+  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, String(value));
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+// The graph as an SVG element; `problems` marks states and transitions an
+// error names ({ states: Set, transitions: Set }). Every label is a text
+// node (AC-11).
+function drawWorkflow(workflow, problems = { states: new Set(), transitions: new Set() }) {
+  const drawn = Workflow.layout(workflow);
+  const svg = svgNode("svg", { xmlns: SVG_NS, viewBox: `0 0 ${drawn.width} ${drawn.height}`, width: drawn.width, height: drawn.height, role: "img", "aria-labelledby": "wf-svg-title wf-svg-desc", class: "wf-svg" });
+  svg.append(
+    svgNode("title", { id: "wf-svg-title" }, "Issue workflow"),
+    svgNode("desc", { id: "wf-svg-desc" }, `${workflow.states.length} states and ${workflow.transitions.length} transitions; the list of moves names each.`),
+  );
+  const defs = svgNode("defs");
+  const marker = svgNode("marker", { id: "wf-arrow", viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse" });
+  marker.append(svgNode("path", { d: "M0,0 L10,5 L0,10 z", class: "wf-arrow" }));
+  defs.append(marker);
+  svg.append(defs);
+  const edges = svgNode("g", { class: "wf-edges" });
+  const labels = svgNode("g", { class: "wf-labels" });
+  for (const e of drawn.edges) {
+    const kind = `wf-edge${e.back ? " wf-edge--back" : ""}${e.any ? " wf-edge--any" : ""}${problems.transitions.has(e.index) ? " wf-edge--error" : ""}`;
+    const path = svgNode("path", { d: e.d, class: kind, "marker-end": "url(#wf-arrow)", "data-transition": e.index });
+    path.append(svgNode("title", {}, `${e.from === Workflow.ANY_OPEN ? "any open state" : stateLabel(e.from)} to ${stateLabel(e.to)}${e.label ? `: ${e.label}` : ""}`));
+    edges.append(path);
+    if (e.label) labels.append(svgNode("text", { x: e.lx, y: e.ly, class: "wf-label", "text-anchor": "middle" }, e.label));
+  }
+  const nodes = svgNode("g", { class: "wf-nodes" });
+  for (const n of drawn.nodes) {
+    const kind = ["wf-node", n.start && "wf-node--start", n.final && "wf-node--final", !n.open && "wf-node--closed", n.pseudo && "wf-node--any", problems.states.has(n.id) && "wf-node--error"].filter(Boolean).join(" ");
+    const group = svgNode("g", { class: kind, "data-state": n.id });
+    group.append(svgNode("title", {}, n.pseudo ? "Any open state" : `${n.label} (${n.id})`));
+    group.append(svgNode("rect", { x: n.x, y: n.y, width: n.w, height: n.h, rx: 8 }));
+    if (n.final) group.append(svgNode("rect", { x: n.x + 3, y: n.y + 3, width: n.w - 6, height: n.h - 6, rx: 6, class: "wf-node__inner" }));
+    if (n.start) group.append(svgNode("text", { x: n.x + 8, y: n.y - 6, class: "wf-tag" }, "start"));
+    const label = n.lines;
+    const text = svgNode("text", { x: n.x + n.w / 2, y: n.y + n.h / 2, class: "wf-node__label", "text-anchor": "middle", "dominant-baseline": "middle" });
+    label.forEach((line, k) => text.append(svgNode("tspan", { x: n.x + n.w / 2, dy: k === 0 ? (label.length > 1 ? "-0.6em" : 0) : "1.2em" }, line)));
+    group.append(text);
+    nodes.append(group);
+  }
+  svg.append(edges, nodes, labels);
+  return svg;
+}
+
+// The same moves as text: "Review to QA: PASS, evidence, not owner".
+function workflowList(workflow) {
+  return workflow.transitions.map((t, index) => {
+    const item = element("li", "wf__move");
+    item.dataset.transition = String(index);
+    const from = t.from === Workflow.ANY_OPEN ? "Any open state" : stateLabel(t.from);
+    const words = Workflow.guardWords(t.guard);
+    item.append(element("span", "wf__pair", `${from} to ${stateLabel(t.to)}`));
+    item.append(words.length ? `: ${words.join(", ")}` : ": a note");
+    return item;
+  });
+}
+
+function renderWorkflowPane(force = false) {
+  if (!wfReply) return;
+  const key = JSON.stringify([wfReply, board?.project]);
+  if (!force && key === shownWorkflow) return;
+  shownWorkflow = key;
+  const project = board?.projects.find((p) => p.folder === board.project);
+  $("wf-title").textContent = project ? `Workflow of ${boardLabel(project, board.projects)}` : "Workflow";
+  $("wf-version").textContent = wfReply.default ? "the default (REQ-043's steps)" : `version ${wfReply.version}`;
+  $("wf-edit").hidden = !!project?.missing || !!wfDraft;
+  // While editing, the graph and the list show the draft (renderDraft).
+  if (wfDraft) return;
+  // A stored workflow that no longer validates (the bridge logs it too):
+  // its errors at their place, as the editor shows them.
+  const stored = { errors: wfReply.errors ?? [], warnings: wfReply.warnings ?? [] };
+  $("wf-graph").replaceChildren(drawWorkflow(wfReply.workflow, problemsOf(stored)));
+  $("wf-list").replaceChildren(...workflowList(wfReply.workflow));
+  for (const item of $("wf-list").querySelectorAll("li")) {
+    item.toggleAttribute("data-error", stored.errors.some((e) => e.transition === Number(item.dataset.transition)));
+  }
+  $("wf-problem").textContent = stored.errors.length
+    ? `This saved workflow has problems: ${stored.errors.map((e) => e.text).join("; ")}. Edit it to fix them.`
+    : stored.warnings.length ? `Note: ${stored.warnings.map((w) => w.text).join("; ")}` : "";
+  $("wf-legend").textContent = "Thick border: where new issues start. Double border: final, no move out. Grey: not open (left out of the sessions' default list). Dashed: any open state. Arrows over the top: a move back.";
+}
+
+// The editor (REQ-048 AC-12, AC-13): a draft of the workflow, checked by
+// the bridge (workflow_check) after each change; errors show in the list, at
+// their row and on the graph; issues in removed states are mapped on the
+// page before the save.
+let wfDraft = null;
+let wfBase = null; // { version, ids: Set of saved state ids }
+let wfCheck = { errors: [], warnings: [], moving: {} };
+let wfMoves = {};
+let wfTimer = null;
+let wfAsked = 0;
+let wfNewKeys = 0;
+
+// A new state's transitions point at its draft-local key, not at its id,
+// so typing an id that passes through an existing one ("fix" on the way to
+// "fixed") never moves that state's transitions (review of #12).
+function endpoint(state) {
+  return state._key ?? state.id;
+}
+// The draft as the bridge and the graph take it: keys replaced by ids.
+function draftOut() {
+  const ids = new Map(wfDraft.states.filter((s) => s._key).map((s) => [s._key, s.id]));
+  const id = (end) => (ids.has(end) ? ids.get(end) : end);
+  return {
+    states: wfDraft.states.map(({ id, label, start, open }) => ({ id, label, start, open })),
+    transitions: wfDraft.transitions.map((t) => ({ from: id(t.from), to: id(t.to), guard: t.guard })),
+  };
+}
+const GUARD_FLAGS = [["criteria", "criteria"], ["owner", "owner"], ["not_owner", "not owner"], ["evidence", "evidence"], ["commit", "commit"]];
+
+function blankGuard() {
+  return { note_label: "note", result: null, evidence: false, commit: false, criteria: false, owner: false, not_owner: false, roles: [] };
+}
+
+function startEditing() {
+  if (!wfReply) return;
+  wfDraft = JSON.parse(JSON.stringify(wfReply.workflow));
+  wfBase = { version: wfReply.version, ids: new Set(wfReply.workflow.states.map((s) => s.id)) };
+  wfMoves = {};
+  wfCheck = { errors: [], warnings: [], moving: {} };
+  $("wf-editor").hidden = false;
+  $("wf-edit").hidden = true;
+  $("wf-save-problem").textContent = "";
+  renderDraft();
+  checkDraft();
+  $("wf-editor-title").scrollIntoView({ block: "nearest" });
+  $("wf-states").querySelector("input")?.focus();
+}
+
+function stopEditing() {
+  wfDraft = null;
+  wfBase = null;
+  $("wf-editor").hidden = true;
+  renderWorkflowPane(true);
+  $("wf-edit").focus();
+}
+
+// A change to the draft: redraw, then ask the bridge (debounced).
+function changed(redrawRows = false) {
+  if (redrawRows) renderDraftRows();
+  renderDraftGraph();
+  clearTimeout(wfTimer);
+  wfTimer = setTimeout(checkDraft, 300);
+}
+
+async function checkDraft() {
+  if (!wfDraft) return;
+  const ask = ++wfAsked;
+  try {
+    const reply = await call({ method: "workflow_check", project: board.project, workflow: draftOut(), moves: wfMoves });
+    if (ask !== wfAsked || !wfDraft) return;
+    wfCheck = { errors: reply.errors ?? [], warnings: reply.warnings ?? [], moving: reply.moving ?? {} };
+  } catch (error) {
+    if (ask !== wfAsked) return;
+    wfCheck = { errors: [{ text: error.message }], warnings: [], moving: {} };
+  }
+  renderChecks();
+}
+
+function problemsOf(check) {
+  return {
+    states: new Set(check.errors.filter((e) => e.state).map((e) => e.state)),
+    transitions: new Set(check.errors.filter((e) => Number.isInteger(e.transition)).map((e) => e.transition)),
+  };
+}
+
+function renderDraftGraph() {
+  const out = draftOut();
+  $("wf-graph").replaceChildren(drawWorkflow(out, problemsOf(wfCheck)));
+  $("wf-list").replaceChildren(...workflowList(out));
+}
+
+function renderDraft() {
+  renderDraftRows();
+  renderDraftGraph();
+  renderChecks();
+}
+
+function stateOptions(select, value, withAny) {
+  const options = wfDraft.states.map((s) => new Option(s.label ? `${s.label} (${s.id || "new"})` : s.id || "(new state)", endpoint(s)));
+  if (withAny) options.unshift(new Option("Any open state", Workflow.ANY_OPEN));
+  select.replaceChildren(...options);
+  select.value = value;
+}
+
+function labelled(control, text) {
+  control.setAttribute("aria-label", text);
+  return control;
+}
+
+function cellWith(...nodes) {
+  const td = document.createElement("td");
+  td.append(...nodes);
+  return td;
+}
+
+function renderDraftRows() {
+  const final = Workflow.finals(draftOut());
+  const counts = wfReply?.counts ?? {};
+  $("wf-states").replaceChildren(...wfDraft.states.map((state, index) => {
+    const row = document.createElement("tr");
+    row.dataset.state = state.id;
+    row.dataset.qa = `wf-state:${index}`;
+    // A saved state's id is fixed; only a state added in this draft (it has
+    // a draft-local key) takes a typed id, also after a 409 reload.
+    const id = labelled(document.createElement("input"), `Id of state ${index + 1}`);
+    id.value = state.id;
+    id.readOnly = !state._key;
+    id.dataset.qa = "wf-state-id";
+    id.spellcheck = false;
+    id.autocomplete = "off";
+    id.addEventListener("input", () => {
+      // Only this state changes: its transitions follow its key.
+      state.id = id.value.trim();
+      row.dataset.state = state.id;
+      changed();
+    });
+    id.addEventListener("change", () => renderDraftRows());
+    const label = labelled(document.createElement("input"), `Label of ${state.id || `state ${index + 1}`}`);
+    label.value = state.label;
+    label.maxLength = 40;
+    label.dataset.qa = "wf-state-label";
+    label.addEventListener("input", () => {
+      state.label = label.value;
+      changed();
+    });
+    const start = labelled(document.createElement("input"), `${state.label || state.id} is the start`);
+    start.type = "radio";
+    start.name = "wf-start";
+    start.checked = !!state.start;
+    start.addEventListener("change", () => {
+      for (const s of wfDraft.states) s.start = s === state;
+      changed(true);
+    });
+    const open = labelled(document.createElement("input"), `${state.label || state.id} is open`);
+    open.type = "checkbox";
+    open.checked = !!state.open;
+    open.addEventListener("change", () => {
+      state.open = open.checked;
+      changed(true);
+    });
+    const remove = element("button", "button button--quiet button--small", "Remove");
+    remove.type = "button";
+    remove.dataset.qa = "wf-state-remove";
+    remove.setAttribute("aria-label", `Remove ${state.label || state.id || "this state"}`);
+    remove.addEventListener("click", () => {
+      const end = endpoint(state);
+      wfDraft.states.splice(index, 1);
+      wfDraft.transitions = wfDraft.transitions.filter((t) => t.from !== end && t.to !== end);
+      changed(true);
+    });
+    const problem = element("span", "wf-row__problem");
+    problem.dataset.qa = "wf-row-problem";
+    row.append(
+      cellWith(id),
+      cellWith(label, problem),
+      cellWith(start),
+      cellWith(open),
+      cellWith(element("span", "wf-row__final", final.has(state.id) ? "final" : "")),
+      cellWith(String(counts[state.id] ?? 0)),
+      cellWith(remove),
+    );
+    return row;
+  }));
+  $("wf-transitions").replaceChildren(...wfDraft.transitions.map((transition, index) => {
+    const row = document.createElement("tr");
+    row.dataset.transition = String(index);
+    row.dataset.qa = `wf-transition:${index}`;
+    const guard = transition.guard ?? (transition.guard = blankGuard());
+    const name = `transition ${index + 1}`;
+    const from = labelled(document.createElement("select"), `From, ${name}`);
+    stateOptions(from, transition.from, true);
+    from.addEventListener("change", () => {
+      transition.from = from.value;
+      changed(true);
+    });
+    const to = labelled(document.createElement("select"), `To, ${name}`);
+    stateOptions(to, transition.to, false);
+    to.addEventListener("change", () => {
+      transition.to = to.value;
+      changed(true);
+    });
+    const note = labelled(document.createElement("select"), `Note asked as, ${name}`);
+    note.append(new Option("note", "note"), new Option("reason", "reason"));
+    note.value = guard.note_label ?? "note";
+    note.addEventListener("change", () => {
+      guard.note_label = note.value;
+      changed();
+    });
+    const result = labelled(document.createElement("select"), `Result, ${name}`);
+    result.append(new Option("none", ""), new Option("PASS", "pass"), new Option("NOT PASS", "not_pass"));
+    result.value = guard.result ?? "";
+    result.addEventListener("change", () => {
+      guard.result = result.value || null;
+      changed();
+    });
+    const needs = element("span", "wf-needs");
+    for (const [key, text] of GUARD_FLAGS) {
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = !!guard[key];
+      box.dataset.qa = `wf-guard-${key}`;
+      box.addEventListener("change", () => {
+        guard[key] = box.checked;
+        changed();
+      });
+      const wrap = element("label", "wf-needs__item");
+      wrap.append(box, ` ${text}`);
+      needs.append(wrap);
+    }
+    const roles = labelled(document.createElement("input"), `Roles allowed, ${name}`);
+    roles.value = (guard.roles ?? []).join(", ");
+    roles.placeholder = "any session";
+    roles.spellcheck = false;
+    roles.addEventListener("input", () => {
+      guard.roles = roles.value.split(",").map((r) => r.trim()).filter(Boolean);
+      changed();
+    });
+    const remove = element("button", "button button--quiet button--small", "Remove");
+    remove.type = "button";
+    remove.dataset.qa = "wf-transition-remove";
+    remove.setAttribute("aria-label", `Remove ${name}`);
+    remove.addEventListener("click", () => {
+      wfDraft.transitions.splice(index, 1);
+      changed(true);
+    });
+    const problem = element("span", "wf-row__problem");
+    problem.dataset.qa = "wf-row-problem";
+    row.append(cellWith(from), cellWith(to, problem), cellWith(note), cellWith(result), cellWith(needs), cellWith(roles), cellWith(remove));
+    return row;
+  }));
+}
+
+// Errors (and warnings) at their place: the list, the row, the graph.
+function renderChecks() {
+  const { errors, warnings, moving } = wfCheck;
+  const list = element("ul", "wf-editor__list");
+  for (const e of errors) list.append(element("li", "wf-editor__error", e.text));
+  for (const w of warnings) list.append(element("li", "wf-editor__warning", `Note: ${w.text}`));
+  $("wf-errors").replaceChildren(...(errors.length || warnings.length ? [list] : [element("p", "wf-editor__ok", "No problems: the workflow can be saved.")]));
+  for (const row of $("wf-states").querySelectorAll("tr")) {
+    const mine = errors.filter((e) => e.state && e.state === row.dataset.state).map((e) => e.text);
+    row.toggleAttribute("data-error", mine.length > 0);
+    row.querySelector(".wf-row__problem").textContent = mine.join("; ");
+  }
+  for (const row of $("wf-transitions").querySelectorAll("tr")) {
+    const mine = errors.filter((e) => e.transition === Number(row.dataset.transition)).map((e) => e.text);
+    row.toggleAttribute("data-error", mine.length > 0);
+    row.querySelector(".wf-row__problem").textContent = mine.join("; ");
+  }
+  for (const item of $("wf-list").querySelectorAll("li")) {
+    item.toggleAttribute("data-error", errors.some((e) => e.transition === Number(item.dataset.transition)));
+  }
+  renderDraftGraph();
+  // Removed states that hold issues (AC-13): where their issues go. Taken
+  // from the saved workflow's counts and the draft (so they show at once),
+  // and from the check's `moving`.
+  const removed = removedWithIssues(moving);
+  $("wf-moving").hidden = removed.length === 0;
+  $("wf-moving-rows").replaceChildren(...removed.map(([id, count]) => {
+    const row = element("label", "wf-moving__row");
+    row.dataset.qa = `wf-moving:${id}`;
+    const select = document.createElement("select");
+    select.dataset.qa = "wf-moving-to";
+    select.append(new Option("Choose a state", ""), ...wfDraft.states.filter((s) => s.id).map((s) => new Option(s.label || s.id, s.id)));
+    select.value = wfMoves[id] ?? "";
+    select.addEventListener("change", () => {
+      if (select.value) wfMoves[id] = select.value;
+      else delete wfMoves[id];
+      // The bridge checks the mapping too.
+      clearTimeout(wfTimer);
+      wfTimer = setTimeout(checkDraft, 150);
+    });
+    row.append(`${count} ${count === 1 ? "issue" : "issues"} in ${stateLabel(id)} move to `, select);
+    return row;
+  }));
+  for (const id of Object.keys(wfMoves)) if (!removed.some(([r]) => r === id)) delete wfMoves[id];
+  $("wf-save").disabled = false;
+}
+
+// [id, count] of each saved state the draft removes that holds issues.
+function removedWithIssues(moving = wfCheck.moving) {
+  const kept = new Set(wfDraft.states.map((s) => s.id));
+  const counts = { ...(wfReply?.counts ?? {}), ...moving };
+  return Object.entries(counts).filter(([id, n]) => n > 0 && !kept.has(id) && wfBase.ids.has(id));
+}
+
+async function saveWorkflow(event) {
+  event.preventDefault();
+  if (!wfDraft) return;
+  const unmapped = removedWithIssues().filter(([id]) => !wfMoves[id]);
+  if (unmapped.length) {
+    $("wf-save-problem").textContent = `Choose where the issues of ${unmapped.map(([id]) => stateLabel(id)).join(", ")} go.`;
+    $("wf-moving-rows").querySelector("select")?.focus();
+    return;
+  }
+  try {
+    wfReply = await call({ method: "user_save_workflow", project: board.project, version: wfBase.version, workflow: draftOut(), moves: wfMoves });
+    $("issues-note").textContent = `Workflow saved (version ${wfReply.version}).`;
+    stopEditing();
+    refreshIssues(true);
+  } catch (error) {
+    if (error.status === 409) {
+      // Changed meanwhile: keep the edits, take the new version, say so.
+      try {
+        const current = await call({ method: "workflow", project: board.project });
+        wfBase = { version: current.version, ids: new Set(current.workflow.states.map((s) => s.id)) };
+        wfReply = current;
+        $("wf-save-problem").textContent = `The workflow changed meanwhile (now version ${current.version}). Your edits are kept; save again to replace it.`;
+        // The other save may hold issues in states this draft lacks: show
+        // their mapping now and check the draft against the new version.
+        renderDraftRows();
+        renderChecks();
+        checkDraft();
+      } catch (reload) {
+        $("wf-save-problem").textContent = `${error.message}. ${reload.message}`;
+      }
+    } else {
+      $("wf-save-problem").textContent = `Not saved: ${error.message}`;
+    }
+  }
+}
+
+// "Save as SVG" (AC-14): the drawing with its colours written into it, so
+// the file looks the same outside the page.
+const WF_SVG_STYLE = ".wf-node rect{fill:#fff;stroke:#5f6b76;stroke-width:1.5}.wf-node--start rect{stroke:#1f6feb;stroke-width:3}.wf-node--closed rect{fill:#eef1f4}.wf-node--any rect{stroke-dasharray:5 4;fill:#fff}.wf-node__inner{fill:none}.wf-node__label,.wf-tag{font:13px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;fill:#1d2125}.wf-tag{font-size:11px;fill:#5f6b76}.wf-edge{fill:none;stroke:#5f6b76;stroke-width:1.5}.wf-edge--back{stroke-dasharray:6 4}.wf-arrow{fill:#5f6b76}.wf-label{font:11px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;fill:#1d2125;paint-order:stroke;stroke:#fff;stroke-width:4px;stroke-linejoin:round}";
+function saveWorkflowSvg() {
+  const svg = $("wf-graph").querySelector("svg");
+  if (!svg) return;
+  const copy = svg.cloneNode(true);
+  copy.insertBefore(svgNode("style", {}, WF_SVG_STYLE), copy.firstChild);
+  const text = `<?xml version="1.0" encoding="UTF-8"?>\n${new XMLSerializer().serializeToString(copy)}`;
+  const url = URL.createObjectURL(new Blob([text], { type: "image/svg+xml" }));
+  const name = (board?.projects.find((p) => p.folder === board.project)?.name ?? "project").replace(/[^A-Za-z0-9._-]/g, "-");
+  Object.assign(document.createElement("a"), { href: url, download: `workflow-${name}.svg` }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  $("wf-problem").textContent = "";
+}
+
 document.addEventListener("DOMContentLoaded", () => {
+  $("wf-save-svg").addEventListener("click", saveWorkflowSvg);
+  $("wf-edit").addEventListener("click", startEditing);
+  $("wf-cancel").addEventListener("click", stopEditing);
+  $("wf-editor").addEventListener("submit", saveWorkflow);
+  $("wf-add-state").addEventListener("click", () => {
+    wfDraft.states.push({ _key: `~new${++wfNewKeys}`, id: "", label: "", start: false, open: true });
+    changed(true);
+    $("wf-states").querySelector("tr:last-child input")?.focus();
+  });
+  $("wf-add-transition").addEventListener("click", () => {
+    const first = wfDraft.states[0] ? endpoint(wfDraft.states[0]) : "";
+    wfDraft.transitions.push({ from: first, to: first, guard: blankGuard() });
+    changed(true);
+    $("wf-transitions").querySelector("tr:last-child select")?.focus();
+  });
   $("issue-detail-close").addEventListener("click", () => $("issue-detail").close());
   $("issue-detail").addEventListener("close", () => {
     const number = openCard?.number;
@@ -3225,6 +3751,7 @@ document.addEventListener("DOMContentLoaded", () => {
     renderMoveForm();
   });
   setInterval(() => refreshIssues(), 2000);
+  setInterval(() => refreshWorkflow(), 5000);
 });
 
 // Phone access (Peers tab): the HTTPS listener for the phone app, its
