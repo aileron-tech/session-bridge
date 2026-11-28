@@ -31,8 +31,30 @@ drag-and-drop.
 ## Storage
 
 Per project in the data folder: `<data folder>/<project-id>/issues.db` and
-`project.json` (the folder). The project id is defined in the REQ-043 register
-entry; requirements (REQ-044) use the same folder (`requirements.db`).
+`project.json` (the folder). Requirements (REQ-044) use the same folder
+(`requirements.db`).
+
+Project id: `<slug>-<hash16>`.
+
+- hash16: the first 16 lowercase hex digits of the SHA-256 of the project
+  folder's UTF-8 bytes, the folder spelled one way as REQ-040 spells a star
+  (absolute, no repeated or trailing separators, no `.` parts, `..`
+  refused; symbolic links not resolved, as REQ-014 matches folders).
+- slug: the folder's last component lowercased, every character outside
+  `a-z` and `0-9` turned into `-`, runs collapsed, `-` trimmed, cut to 32
+  characters, `project` when empty; for people only, never parsed. So the
+  same folder always gets the same id, and two folders of the same name get
+  different ids.
+- Each id folder holds `project.json` (`{"folder": "<folder>"}`, written
+  atomically and owner-only before the first issue). When it names another
+  folder, every issue and requirement call for the folder is refused with
+  "project id collision: <id> belongs to <other folder>" and nothing is
+  written.
+- A moved or renamed folder is a new project with a new id and starts empty
+  (#1 again). The old id folder is never changed, deleted or merged; the
+  Issues tab lists it read-only as "<name> (folder missing: <old folder>)"
+  while that folder does not exist, and a folder recreated at the old path
+  gets its issues back.
 
 - SQLite with FTS5, built into the bridge on macOS, Windows and Linux; never
   the system `sqlite3` program (Windows has none).
