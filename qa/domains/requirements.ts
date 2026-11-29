@@ -175,10 +175,10 @@ export const requirements: Domain = {
         await p.create("Sessions message each other"),
         await p.create("Logs rotate daily", { status: "approved" }),
       ]);
-      const issue = await ctx.step("an issue linked to the first", async () => {
+      const [issue, spare] = await ctx.step("an issue linked to the first, and one more", async () => {
         const n = await p.issue("Messaging");
         await p.update(high, { add_issues: [n] });
-        return n;
+        return [n, await p.issue("Delivery")];
       });
       const histories = async () => JSON.stringify([
         (await ctx.pageOk({ method: "requirement", project: p.folder, id: high })).requirement.history,
@@ -202,6 +202,9 @@ export const requirements: Domain = {
         await ctx.page.click('[data-qa="nav:requirements:all"]');
         await ctx.page.click(row(high));
         await ctx.eventually("the real one", async () => ((await shown()).req?.startsWith(high) && (await ctx.page.text("#req-detail-text")) === "Sessions message each other") || null);
+        // Back to the list for the next step: the detail replaces it on this tab.
+        await ctx.page.click('[data-qa="req-detail-close"]');
+        await ctx.eventually("the list again", async () => ((await shown()).req === null) || null);
       });
       const start = await ctx.step("a filter and a selection: both in the address", async () => {
         await ctx.page.select("#req-level", "high");
@@ -290,6 +293,9 @@ export const requirements: Domain = {
         await ctx.page.select("#req-status", "");
         await ctx.page.select("#req-level", "");
         await ctx.page.visible(row(other));
+        // Let the tab's own refresh and poll pass first: a forced redraw of
+        // the tree (pre-existing, it restores no focus) is not what this checks.
+        await new Promise((r) => setTimeout(r, 2500));
         const before = await hash();
         const length = await ctx.page.evaluate(() => history.length);
         await ctx.page.click(row(other));
@@ -298,6 +304,26 @@ export const requirements: Domain = {
         await ctx.eventually("back on the list's own entry", async () => ((await hash()) === before) || null);
         const after = await ctx.page.evaluate(() => history.length);
         ctx.expect(after === length + 1, `the opened entry stays forward, no duplicate: ${length} -> ${after}`);
+        // This Close went through history.back(): past a poll, no refresh redrew the list under the focus it gave back.
+        await new Promise((r) => setTimeout(r, 2500));
+        const back = await ctx.page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset.qa ?? document.activeElement?.tagName);
+        ctx.expect(back === `req:${other}`, `focus stays on the row after Close by Back: ${back}`);
+        // Two items open one after the other, where that can happen: the
+        // Issues board, whose detail sits beside the cards. Close then closes;
+        // it is no Back onto the first card.
+        await ctx.page.click('.tabs__tab[data-tab="issues"]');
+        await ctx.page.visible(`#issue-open-${spare}`);
+        if ((await shown()).issue !== null) {
+          await ctx.page.click('[data-qa="issue-detail-close"]');
+          await ctx.eventually("no card open", async () => ((await shown()).issue === null) || null);
+        }
+        const board = await hash();
+        await ctx.page.click(`#issue-open-${issue}`);
+        await ctx.eventually("the first card", async () => ((await shown()).issue === "Messaging") || null);
+        await ctx.page.click(`#issue-open-${spare}`);
+        await ctx.eventually("the second card", async () => ((await shown()).issue === "Delivery") || null);
+        await ctx.page.click('[data-qa="issue-detail-close"]');
+        await ctx.eventually("closed, on the board", async () => ((await shown()).issue === null && (await hash()) === board) || null);
       });
       await ctx.step("AC-7: following links changed no issue or requirement", async () => {
         ctx.expect((await histories()) === before, "a history changed");
