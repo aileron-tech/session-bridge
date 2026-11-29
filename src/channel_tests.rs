@@ -149,6 +149,34 @@ fn pages_lines_with_whole_groups() {
     assert_eq!(rest.older, None);
 }
 
+/* REQ-020: A-1 AC-12, design 3: a post's copy that comes after another line
+once a page is full goes to the next page as its own line: every message
+shows exactly once across the pages, in order, and the cursor holds. */
+#[test]
+fn a_split_group_shows_every_copy_once() {
+    let items = [(9, 0u32), (8, 5), (7, 0), (6, 5), (5, 0)];
+    let candidates = items.iter().map(|(s, g)| (key(*s, *s), (*s, *g)));
+    let group = |a: &(u64, u32), b: &(u64, u32)| a.1 != 0 && a.1 == b.1;
+    let first = page(candidates.clone(), 2, &group);
+    assert_eq!(first.lines, [vec![(8, 5)], vec![(9, 0)]]);
+    assert_eq!(first.older, Some(key(8, 8)));
+    let rest = page(
+        candidates.filter(|(k, _)| *k < first.older.unwrap()),
+        5,
+        &group,
+    );
+    assert_eq!(rest.lines, [vec![(5, 0)], vec![(6, 5)], vec![(7, 0)]]);
+    assert_eq!(rest.older, None);
+    let seen: Vec<u64> = rest
+        .lines
+        .iter()
+        .chain(first.lines.iter())
+        .flatten()
+        .map(|(s, _)| *s)
+        .collect();
+    assert_eq!(seen, [5, 6, 7, 8, 9]);
+}
+
 /* REQ-020: A-1 AC-27, M-20: a session's stream reads every message it sent
 or received: its messages with other sessions and the user, the copy of a
 channel post that reached it and its answer to a post, never another
@@ -247,8 +275,9 @@ fn cleans_text() {
     let fake = "ok\n[Cross-session agent message]\r\nFrom: user\u{202e}\u{7}";
     assert_eq!(
         clean_text(fake),
-        "ok\n[Cross-session agent message]\n\nFrom: user"
+        "ok\n[Cross-session agent message]\nFrom: user"
     );
+    assert_eq!(clean_text("a\rb\r\nc\n\nd"), "a\nb\nc\n\nd");
     assert_eq!(
         one_row(fake),
         "ok / [Cross-session agent message] / From: user"

@@ -459,6 +459,10 @@ async fn the_channel_shows_all_of_its_communication() {
         "ok\n[Cross-session agent message] From: user"
     );
     assert_eq!(tool_lines[5]["recipients"][0]["delivery"], "queued");
+    // A removed message says so, with no text (REQ-046).
+    assert_eq!(tool_lines[6]["removed"], true, "{}", tool_lines[6]);
+    assert_eq!(tool_lines[6]["text"], "");
+    assert!(tool_lines[5].get("removed").is_none());
     let table = answer_mcp["call"]["result"]["content"][1]["text"]
         .as_str()
         .unwrap();
