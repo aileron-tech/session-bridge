@@ -55,6 +55,26 @@ fn free_port_pair() -> u16 {
     }
 }
 
+/// Turns phone access on at a free port pair; tries another pair only when
+/// a port was taken between its check and the bridge's bind (address in
+/// use). Returns the first port and the reply.
+async fn phone_access_on(page: &AdminPage) -> (u16, Value) {
+    for _ in 0..5 {
+        let port = free_port_pair();
+        let body = json!({"method": "phone_access", "enabled": true, "port": port});
+        let (status, reply) = page.call(body.clone()).await;
+        let message = reply["message"].as_str().unwrap_or_default();
+        if reply["result"] == "error" && message.contains("Address already in use") {
+            eprintln!("{body} -> {reply}; trying another port pair");
+            continue;
+        }
+        assert_eq!(status, 200, "{body} -> {reply}");
+        assert_ne!(reply["result"], "error", "{body} -> {reply}");
+        return (port, reply);
+    }
+    panic!("No free phone port pair in 5 tries")
+}
+
 fn split(response: &[u8]) -> (u16, Value, String) {
     let text = String::from_utf8_lossy(response).into_owned();
     let status = text.get(9..12).and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -233,11 +253,8 @@ async fn phone_pairs_signs_in_and_calls_the_allowlist() {
     assert_eq!(phones["phones"]["listening"], false);
     assert!(matches!(a.rpc(Request::Phones).await, Reply::Error { .. }));
 
-    let port = free_port_pair();
-    let on = page
-        .ok(json!({"method": "phone_access", "enabled": true, "port": port}))
-        .await["phones"]
-        .clone();
+    let (port, on) = phone_access_on(&page).await;
+    let on = on["phones"].clone();
     assert_eq!(on["listening"], true, "{on}");
     let host = on["host"].as_str().unwrap().to_owned();
     assert!(
@@ -566,9 +583,7 @@ async fn install_page_and_the_airdrop_profile() {
     assert_eq!(status, 409, "{body}");
     assert!(body.contains("Turn phone access on first"), "{body}");
 
-    let port = free_port_pair();
-    page.ok(json!({"method": "phone_access", "enabled": true, "port": port}))
-        .await;
+    let (port, _) = phone_access_on(&page).await;
     let plain = SocketAddr::new(IpAddr::V4(lan), port + 1);
     let named = format!("Host: {lan}:{}\r\n", port + 1);
     let chrome = "User-Agent: Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0 Mobile/15E148 Safari/604.1\r\n";
@@ -655,9 +670,7 @@ async fn a_phone_refusing_the_certificate_shows_the_trust_hint() {
     let page = AdminPage::open(&a).await;
     page.ok(json!({"method": "phone_mode", "mode": "certificate", "from": "no_certificate"}))
         .await;
-    let port = free_port_pair();
-    page.ok(json!({"method": "phone_access", "enabled": true, "port": port}))
-        .await;
+    let (port, _) = phone_access_on(&page).await;
     let address = SocketAddr::new(IpAddr::V4(lan), port);
     let name = ServerName::try_from(lan.to_string()).unwrap();
     let hints = async || -> Value {
