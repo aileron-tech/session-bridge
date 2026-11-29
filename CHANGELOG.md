@@ -5,6 +5,8 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ## Unreleased
 
+## 0.6.1 - 2026-11-29
+
 ### Changes
 
 - Issues tab: each card shows its owner, reviewer and QA owner as chips
