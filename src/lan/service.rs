@@ -973,6 +973,9 @@ fn from_peer(mut session: Session, host: &str) -> Session {
     session.host = Some(host.to_owned());
     // Restarts are offered on the session's own laptop only (REQ-049).
     session.restart = None;
+    // Its issue is derived again from this laptop's issues (REQ-043 A-2 W-6).
+    session.working_on = None;
+    session.no_issue = false;
     session.waiting_for = session
         .waiting_for
         .as_deref()

@@ -27,7 +27,7 @@ pub struct TeamRow {
     pub last: Option<LastMessage>,
     /// What the session waits for from the user (REQ-042), if it does.
     pub waiting_for: Option<String>,
-    /// The first open issue it owns, `#N <title>` (REQ-043), for a template.
+    /// Its current issue, `#N <title>` (REQ-043 A-2 W-1), for a template.
     pub working_on: Option<String>,
 }
 

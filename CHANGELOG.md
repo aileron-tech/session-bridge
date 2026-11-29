@@ -40,6 +40,18 @@ User-facing changes to session-bridge. Newest first. Each version lists
   accept. The default workflow has no such rules; `show_issue` and the
   board list each move's rules. A workflow can also mark the state that
   releases put issues into; the default marks `released`.
+- Every session shows what it works on: `list_sessions` gives each
+  session's current issue from the project's board (`working_on`: number,
+  title, state, the field naming it, how many others it holds, and the
+  project goal) or `no_issue` when a working session holds none (root and
+  project-manager sessions are exempt). A session works on one issue at a
+  time: a change that would give it a second issue it is responsible for
+  now (owner in in-progress or fix, reviewer in review, QA owner in qa),
+  by a session or by you on the board, is refused naming the issue it
+  already holds. A workflow state can be marked `wip: false` so issues
+  parked there do not count. You can give each project a goal of up to 200
+  characters on the admin page; sessions see it in `list_sessions`, and a
+  session the bridge starts gets it, labelled, in its first prompt.
 
 ## 0.6.3 - 2026-11-29
 

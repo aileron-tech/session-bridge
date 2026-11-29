@@ -15,7 +15,7 @@ use anyhow::{Context, Result};
 use std::{
     collections::{BTreeMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
-    path::{Path, PathBuf},
+    path::Path,
     sync::{LazyLock, Mutex},
 };
 use uuid::Uuid;
@@ -283,7 +283,7 @@ impl Control {
         let members: Vec<Member> = self
             .members(&sessions.iter().map(|s| (*s).clone()).collect::<Vec<_>>())
             .await;
-        let mut rows: Vec<TeamRow> = sessions
+        let rows: Vec<TeamRow> = sessions
             .iter()
             .map(|s| TeamRow {
                 name: s.name.clone(),
@@ -297,7 +297,12 @@ impl Control {
                 usage: usage.get(&s.session_id).cloned(),
                 last: last_message(&s.session_id, messages),
                 waiting_for: s.waiting_for.clone(),
-                working_on: None,
+                // The listing's current issue (REQ-043 A-2 W-3, D-B3): one
+                // derivation for list_sessions and the snapshot (AC-45).
+                working_on: s
+                    .working_on
+                    .as_ref()
+                    .map(|w| format!("#{} {}", w.number, w.title)),
             })
             .collect();
         let now = now()?;
@@ -323,15 +328,6 @@ impl Control {
                 return Ok(team::attach(message, project, &rows, now, MESSAGE_LIMIT));
             }
         };
-        let folders: Vec<PathBuf> = sessions
-            .iter()
-            .filter(|s| s.host.is_none() && !s.cwd.as_os_str().is_empty())
-            .map(|s| s.cwd.clone())
-            .collect();
-        let owned = self.working_on(&folders).await;
-        for row in &mut rows {
-            row.working_on = owned.get(&row.name).cloned();
-        }
         let short = crate::spawn::short_name(project, &*self.spawn_settings.lock().await);
         let names = team::template::Names {
             project,
@@ -344,53 +340,6 @@ impl Control {
                 Ok(team::attach(message, project, &rows, now, MESSAGE_LIMIT))
             }
         }
-    }
-
-    /// The first open issue each owner holds, in board order, `#N <title>`,
-    /// from the issue stores of `folders` (REQ-043, A-1 D-3); the first
-    /// folder that names an owner wins. A store that cannot be read is
-    /// logged and skipped: the kickoff is sent either way.
-    async fn working_on(&self, folders: &[PathBuf]) -> BTreeMap<String, String> {
-        let mut owned = BTreeMap::new();
-        let mut seen = Vec::new();
-        for folder in folders {
-            if seen.contains(folder) {
-                continue;
-            }
-            seen.push(folder.clone());
-            let read = self
-                .with_store(folder, false, |store| {
-                    let workflow = store.workflow().map_err(|e| anyhow::anyhow!("{e}"))?;
-                    let all = store.all().map_err(|e| anyhow::anyhow!("{e}"))?;
-                    Ok(crate::issues::board::list(
-                        &workflow,
-                        &all,
-                        &crate::issues::board::Filter::default(),
-                    )
-                    .into_iter()
-                    .filter_map(|(issue, _)| {
-                        issue
-                            .owner
-                            .clone()
-                            .map(|o| (o, format!("#{} {}", issue.number, issue.title)))
-                    })
-                    .collect::<Vec<_>>())
-                })
-                .await;
-            match read {
-                Ok(Some(list)) => {
-                    for (owner, issue) in list {
-                        owned.entry(owner).or_insert(issue);
-                    }
-                }
-                Ok(None) => {}
-                Err(e) => eprintln!(
-                    "Team snapshot without issues of {}: {e:#}",
-                    folder.display()
-                ),
-            }
-        }
-        owned
     }
 }
 

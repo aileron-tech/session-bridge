@@ -19,6 +19,7 @@ use crate::{
         view::{
             Board, BoardProject, Card, IssueRow, IssueView, ReleaseRow, RosterEntry, StateView,
         },
+        working,
     },
     project_store::{self, StoreError},
     protocol::{Reply, Request},
@@ -562,6 +563,22 @@ impl Control {
                     Err(message) => Reply::Conflict { message },
                 })
             }
+            Request::UserSetProjectGoal { project, goal } => {
+                let folder = project_store::spell(&project)?;
+                anyhow::ensure!(
+                    folder.is_dir(),
+                    "{} no longer exists; its issues are read-only",
+                    folder.display()
+                );
+                let at = now()?;
+                let goal = self
+                    .with_store(&folder, goal.is_some(), |store| {
+                        store.set_goal(goal.as_deref(), at).map_err(refusal)
+                    })
+                    .await?
+                    .flatten();
+                Ok(Reply::ProjectGoal { goal })
+            }
             other => anyhow::bail!("Not an issue call: {other:?}"),
         }
     }
@@ -580,6 +597,114 @@ impl Control {
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(Roster::new(sessions))
+    }
+
+    /// Sets each listed session's current issue from this laptop's issues
+    /// (REQ-043 A-2 W-1, W-3, W-4, W-6): a local session's by its folder, a
+    /// paired laptop's by its project name when exactly one folder here has
+    /// that name. A live local session holding none that does not
+    /// coordinate is marked `no_issue`. A project whose store cannot be
+    /// read is logged and left unmarked; the listing never fails for it.
+    pub(super) async fn mark_working(&self, sessions: &mut [Session]) {
+        let mut local: Vec<PathBuf> = sessions
+            .iter()
+            .filter(|s| s.host.is_none())
+            .filter_map(|s| project_store::spell(&s.cwd).ok())
+            .collect();
+        // Only a paired laptop's session needs the projects kept here.
+        if sessions.iter().any(|s| s.host.is_some()) {
+            local.extend(
+                project_store::known_projects(&self.data)
+                    .into_iter()
+                    .map(|(_, f)| f),
+            );
+        }
+        local.sort();
+        local.dedup();
+        let folder_of = |s: &Session| -> Option<PathBuf> {
+            if s.agent == Provider::User || s.is_subagent() {
+                return None;
+            }
+            match &s.host {
+                None => project_store::spell(&s.cwd).ok(),
+                Some(_) => {
+                    let mut named = local
+                        .iter()
+                        .filter(|f| crate::discovery::project_name(f) == s.project);
+                    match (named.next(), named.next()) {
+                        (Some(one), None) => Some(one.clone()),
+                        _ => None,
+                    }
+                }
+            }
+        };
+        let folders: Vec<Option<PathBuf>> = sessions.iter().map(folder_of).collect();
+        let mut wanted: Vec<&PathBuf> = folders.iter().flatten().collect();
+        wanted.sort();
+        wanted.dedup();
+        let mut read = BTreeMap::new();
+        for folder in wanted {
+            let issues = self
+                .with_store(folder, false, |store| {
+                    Ok((
+                        store.workflow().map_err(refusal)?,
+                        store.all().map_err(refusal)?,
+                        store.goal().map_err(refusal)?,
+                    ))
+                })
+                .await;
+            match issues {
+                Ok(found) => {
+                    read.insert(
+                        folder.clone(),
+                        found.unwrap_or_else(|| (default_workflow(), Vec::new(), None)),
+                    );
+                }
+                Err(e) => eprintln!("Working-on of {} is not shown: {e:#}", folder.display()),
+            }
+        }
+        let book = self.roles.lock().await;
+        for (session, folder) in sessions.iter_mut().zip(&folders) {
+            let Some((workflow, all, goal)) = folder.as_ref().and_then(|f| read.get(f)) else {
+                continue;
+            };
+            session.working_on = working::working_on(workflow, all, &session.name, goal.as_deref());
+            let live_here = session.host.is_none() && session.pid != 0;
+            let coordinates = match self.acting_role(&book, session) {
+                Ok(role) => working::is_exempt(role),
+                Err(e) => {
+                    eprintln!("The role of {} is not known: {e:#}", session.name);
+                    false
+                }
+            };
+            session.no_issue = live_here && session.working_on.is_none() && !coordinates;
+        }
+    }
+
+    /// The goals a session started in `cwd` reads first (REQ-043 A-2 W-11):
+    /// the project's, and its current release's. A store that cannot be
+    /// read is logged, and the session starts without them.
+    pub(super) async fn start_goals(&self, cwd: &Path) -> (Option<String>, Option<working::Goal>) {
+        let read = match project_store::spell(cwd) {
+            Ok(folder) => {
+                self.with_store(&folder, false, |store| {
+                    let all = store.all().map_err(refusal)?;
+                    Ok((
+                        store.goal().map_err(refusal)?,
+                        working::current_release_goal(&all),
+                    ))
+                })
+                .await
+            }
+            Err(e) => Err(e.into()),
+        };
+        match read {
+            Ok(goals) => goals.unwrap_or_default(),
+            Err(e) => {
+                eprintln!("Goals of {} are not given: {e:#}", cwd.display());
+                (None, None)
+            }
+        }
     }
 
     /// The names of the roles, for a workflow's role warnings (V-6).
@@ -625,15 +750,16 @@ impl Control {
             let live = self.live.borrow().clone();
             self.roster(&live, &folder).await?
         };
-        let (workflow, all) = self
+        let (workflow, all, goal) = self
             .with_store(&folder, false, |store| {
                 Ok((
                     store.workflow().map_err(refusal)?,
                     store.all().map_err(refusal)?,
+                    store.goal().map_err(refusal)?,
                 ))
             })
             .await?
-            .unwrap_or_else(|| (default_workflow(), Vec::new()));
+            .unwrap_or_else(|| (default_workflow(), Vec::new(), None));
         let state_of = |n: u32| board::state_of(&all, n);
         let filter = Filter {
             include_closed,
@@ -667,6 +793,7 @@ impl Control {
                 states: StateView::all(&workflow),
                 roster: RosterEntry::all(&roster),
                 releases: ReleaseRow::all(&workflow, &all, include_closed),
+                goal,
             },
         })
     }
