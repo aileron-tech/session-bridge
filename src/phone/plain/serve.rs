@@ -74,7 +74,7 @@ pub fn policy() -> String {
     use sha2::Digest;
     let hash = data_encoding::BASE64.encode(&sha2::Sha256::digest(IMPORT_MAP.as_bytes()));
     format!(
-        "default-src 'none'; script-src 'self' 'sha256-{hash}'; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'"
+        "default-src 'none'; script-src 'self' 'sha256-{hash}'; style-src 'self'; img-src 'self' blob:; manifest-src 'self'; connect-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'"
     )
 }
 
