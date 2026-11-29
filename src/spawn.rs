@@ -14,6 +14,7 @@ pub mod cli;
 pub mod launch;
 pub mod process;
 pub mod service;
+pub mod stop;
 
 use choice::{RunChoice, Setting, choice_flags, strip_setting};
 
@@ -275,8 +276,8 @@ pub enum SpawnError {
     RootRole,
     #[error("A root session starts and closes sessions in its own project only")]
     OtherProject,
-    #[error("Only the user closes a root session")]
-    CloseRoot,
+    #[error(transparent)]
+    HoldsRoot(#[from] stop::HoldsRoot),
     #[error("#{0} already has {1} live sessions; close one first")]
     TooMany(String, usize),
     #[error(
@@ -404,10 +405,17 @@ pub fn may_spawn(caller: Caller, project: &str, role: &str, live: usize) -> Resu
     }
 }
 
-/// May `caller` close a session of `project` that holds `role`?
-pub fn may_close(caller: Caller, project: &str, role: Option<&str>) -> Result<(), SpawnError> {
+/// May `caller` close a session of `project`, which [`stop::stoppable`]
+/// answered for as `target`? A session that holds root is refused first, for
+/// every caller (REQ-057); then only the caller's authority is checked.
+pub fn may_close(
+    caller: Caller,
+    project: &str,
+    target: Result<stop::Stoppable, stop::HoldsRoot>,
+) -> Result<stop::Stoppable, SpawnError> {
+    let target = target?;
     match caller {
-        Caller::User => Ok(()),
+        Caller::User => Ok(target),
         Caller::Session {
             role: own,
             project: own_project,
@@ -418,10 +426,7 @@ pub fn may_close(caller: Caller, project: &str, role: Option<&str>) -> Result<()
             if own_project != project {
                 return Err(SpawnError::OtherProject);
             }
-            if is_root(role) {
-                return Err(SpawnError::CloseRoot);
-            }
-            Ok(())
+            Ok(target)
         }
     }
 }
