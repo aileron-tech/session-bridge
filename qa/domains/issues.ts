@@ -127,6 +127,21 @@ export const issues: Domain = {
         await ctx.eventually("Review in its row", async () => (await ctx.page.text(`[data-qa="row:${cart}"]`)).includes("Review"), 8_000);
         ctx.expect((await ctx.page.evaluate(() => (document.activeElement as HTMLElement).dataset?.key)) === String(cart), "the focus left the row");
       });
+      await ctx.step("AC-38: Close of a row opened from the List steps back to the List's own entry, no duplicate", async () => {
+        const hash = () => ctx.page.evaluate(() => location.hash);
+        // Let the List's own refresh and poll pass first.
+        await new Promise((r) => setTimeout(r, 2500));
+        const before = await hash();
+        const length = await ctx.page.evaluate(() => history.length);
+        await ctx.page.click(`[data-qa="row:${nobody}"]`);
+        await ctx.page.textContains('[data-qa="issue-detail"]', "Address form loses the postcode");
+        ctx.expect((await hash()) !== before, "opening a row wrote no entry");
+        await ctx.page.click('[data-qa="issue-detail-close"]');
+        await ctx.eventually("back on the List's own entry", async () => ((await hash()) === before) || null);
+        await ctx.page.hidden('[data-qa="issue-detail"]');
+        const after = await ctx.page.evaluate(() => history.length);
+        ctx.expect(after === length + 1, `the opened entry stays forward, no duplicate: ${length} -> ${after}`);
+      });
       await ctx.step("the state filter is one key: on the Board it says it applies to the List, and Clear removes it", async () => {
         await ctx.page.click('[data-qa="filter:state"] input[value="closed"]');
         await ctx.eventually("the closed one", async () => JSON.stringify(await rows()) === JSON.stringify([closed]));
