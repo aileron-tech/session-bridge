@@ -180,13 +180,17 @@ pub fn parse_codex_record(raw: &str, pid: u32) -> Result<Session> {
 }
 
 /// Whether a listed session can be restarted (REQ-049): `{"ok": true}` or
-/// `{"refused": "<why>"}`.
+/// `{"refused": "<why>"}`; for the session that holds root (REQ-057)
+/// `{"holds_root": true, "refused": "<the one text>"}`, so the page offers
+/// neither Close nor Restart.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RestartView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ok: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holds_root: Option<bool>,
 }
 
 /// The longest waiting label, in characters (REQ-042).

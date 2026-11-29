@@ -483,34 +483,30 @@ impl Control {
             },
             _ => Caller::User,
         };
-        // A session that really holds root is protected; one that only took
-        // a root session's name is not.
-        let target_root = {
+        // A session that really holds root is never closed (REQ-057); one
+        // that only took a root session's name is not protected.
+        let target_stop = {
             let names = self
                 .names
                 .lock()
                 .map_err(|_| anyhow::anyhow!("Session names are unavailable"))?;
-            spawn::holds_root(&book, &names, &target.session_id, &target.name)
+            spawn::stop::stoppable(&book, &names, target)
         };
-        spawn::may_close(
-            who,
-            &target.cwd.to_string_lossy(),
-            target_root.then_some(spawn::ROOT),
-        )?;
+        let proof = spawn::may_close(who, &target.cwd.to_string_lossy(), target_stop)?;
         // One process may carry several sessions (a shared Codex app server):
         // ending it would end them all.
         anyhow::ensure!(
-            target.pid > 1 && sessions.iter().filter(|s| s.pid == target.pid).count() == 1,
+            proof.pid() > 1 && sessions.iter().filter(|s| s.pid == proof.pid()).count() == 1,
             "{} shares its process with other sessions; close it in its terminal",
             target.name
         );
-        let line = process::command_line(target.pid).await?;
+        let line = process::command_line(proof.pid()).await?;
         anyhow::ensure!(
             !line.contains("app-server"),
             "{} runs in the shared Codex app server; close it in its terminal",
             target.name
         );
-        process::terminate(target.pid).await?;
+        process::terminate(proof).await?;
         Ok(Reply::Closed {
             name: target.name.clone(),
         })
