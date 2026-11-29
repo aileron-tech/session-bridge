@@ -156,7 +156,14 @@ impl Spawner for StandIn {
 }
 
 async fn run_planned(os: Os, terminal: Terminal, launch: &Launch) -> Result<()> {
-    let planned = terminal_command(os, terminal, &launch.argv, &launch.title)
+    // The user's login shell runs the launch on macOS (#40): SHELL, else
+    // the account's shell, else zsh (the macOS default).
+    let shell = std::env::var("SHELL")
+        .ok()
+        .filter(|s| s.starts_with('/'))
+        .or_else(crate::platform::account_shell)
+        .unwrap_or_else(|| "/bin/zsh".into());
+    let planned = terminal_command(os, terminal, &launch.argv, &launch.title, &shell)
         .context("No terminal for this system")?;
     run_with(&planned, &super::SERVICE_ENV).await
 }

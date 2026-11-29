@@ -331,3 +331,8 @@ mod tests {
         );
     }
 }
+
+/// No login shell runs a launch on Windows (#40).
+pub fn account_shell() -> Option<String> {
+    None
+}

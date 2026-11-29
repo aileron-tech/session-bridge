@@ -344,6 +344,20 @@ pub fn shell_word(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
+/// `s` inside double quotes for a POSIX shell: `"`, `\`, `$` and `` ` ``
+/// escaped.
+pub fn double_quoted(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        if matches!(c, '"' | '\\' | '$' | '`') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('"');
+    out
+}
+
 /// `s` as an AppleScript string literal.
 pub fn applescript_string(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', r"\\").replace('"', "\\\""))
@@ -391,12 +405,15 @@ pub fn launch_argv(exe: &Path, token: uuid::Uuid, state: Option<&Path>) -> Vec<S
 
 /// Runs `argv` (from [`launch_argv`]) under the title or session name
 /// `title` (a started session's name: letters, digits, '.', '_', '-');
-/// `None` where no terminal is supported.
+/// `None` where no terminal is supported. On macOS the launch runs in the
+/// user's `shell` (login and interactive, so it has their PATH), and is
+/// never typed into a shell that is still starting (#40).
 pub fn terminal_command(
     os: Os,
     terminal: Terminal,
     argv: &[String],
     title: &str,
+    shell: &str,
 ) -> Option<Command> {
     let line = argv
         .iter()
@@ -411,19 +428,25 @@ pub fn terminal_command(
         Os::MacOs => {
             let line = format!("exec {line}");
             let script = match terminal {
+                // Terminal has no command form: the window opens on an empty
+                // script and the line is sent once the shell has printed and
+                // waits at its prompt (not busy), never while it starts.
                 Terminal::Terminal => format!(
-                    "tell application \"Terminal\"\nactivate\nset t to do script {}\nset custom title of t to {}\nend tell",
-                    applescript_string(&line),
-                    applescript_string(title)
-                ),
-                // A new tab in the front window, or a window when none is open.
-                Terminal::Iterm => format!(
-                    // The tab is kept in `t` as it is created, so the launch line is
-                    // typed into that tab even if the user switches tabs meanwhile.
-                    "tell application \"iTerm\"\nactivate\nif (count of windows) = 0 then\nset t to current tab of (create window with default profile)\nelse\ntell current window to set t to (create tab with default profile)\nend if\ntell current session of t\nset name to {}\nwrite text {}\nend tell\nend tell",
+                    "tell application \"Terminal\"\nactivate\nset t to do script \"\"\nset custom title of t to {}\nrepeat 100 times\nif (contents of t) is not \"\" and not (busy of t) then exit repeat\ndelay 0.1\nend repeat\ndelay 0.3\ndo script {} in t\nend tell",
                     applescript_string(title),
                     applescript_string(&line)
                 ),
+                // A new tab in the front window, or a window when none is
+                // open, created with the command itself: iTerm runs it with
+                // no prompt, so nothing is typed into a starting shell.
+                Terminal::Iterm => {
+                    let command = format!("{} -lic {}", shell_word(shell), double_quoted(&line));
+                    format!(
+                        "tell application \"iTerm\"\nactivate\nset c to {}\nif (count of windows) = 0 then\nset t to current tab of (create window with default profile command c)\nelse\ntell current window to set t to (create tab with default profile command c)\nend if\ntell current session of t\nset name to {}\nend tell\nend tell",
+                        applescript_string(&command),
+                        applescript_string(title)
+                    )
+                }
             };
             Some(command("/usr/bin/osascript", vec!["-e".into(), script]))
         }

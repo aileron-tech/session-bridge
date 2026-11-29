@@ -171,3 +171,29 @@ impl Terminate {
         self.0.recv().await;
     }
 }
+
+/// The account's login shell from the user database (`getpwuid_r`), when
+/// it is an absolute path (#40).
+pub fn account_shell() -> Option<String> {
+    // SAFETY: getpwuid_r writes only into `pwd` and `buf`, both owned here
+    // and large enough; `pw_shell` points into `buf`, read before it drops.
+    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut buf = vec![0 as libc::c_char; 16 * 1024];
+    let mut found: *mut libc::passwd = std::ptr::null_mut();
+    let rc = unsafe {
+        libc::getpwuid_r(
+            libc::getuid(),
+            &mut pwd,
+            buf.as_mut_ptr(),
+            buf.len(),
+            &mut found,
+        )
+    };
+    if rc != 0 || found.is_null() || pwd.pw_shell.is_null() {
+        return None;
+    }
+    let shell = unsafe { std::ffi::CStr::from_ptr(pwd.pw_shell) }
+        .to_string_lossy()
+        .into_owned();
+    shell.starts_with('/').then_some(shell)
+}

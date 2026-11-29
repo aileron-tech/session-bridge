@@ -5,6 +5,15 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ## Unreleased
 
+### Fixes
+
+- Sessions started from the bridge open reliably in iTerm2: the start
+  command no longer races the new tab's shell startup (which could fail
+  with "command not found"); it runs in your login shell, so your PATH
+  applies. If your shell's startup files ask a question (an update prompt,
+  say), answer it in the new tab. Terminal waits for the shell before
+  starting the session.
+
 ## 0.6.2 - 2026-11-29
 
 ### Changes

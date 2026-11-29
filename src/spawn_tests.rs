@@ -123,6 +123,52 @@ fn starts_agents_without_permission_flags() {
     }
 }
 
+/* REQ-028: #40: on macOS the launch line is never typed into a shell that
+is still starting. iTerm creates the tab with the command (the user's login,
+interactive shell runs `exec <launch>` from -c, quoted twice: for the shell
+and for AppleScript); Terminal sends the line only once the shell waits at
+its prompt. */
+#[test]
+fn never_types_the_launch_into_a_starting_shell() {
+    let token = uuid::Uuid::nil();
+    let argv = launch_argv(Path::new("/Users/a b/it's/session-bridge"), token, None);
+    let iterm = terminal_command(
+        Os::MacOs,
+        Terminal::Iterm,
+        &argv,
+        "mono-qa-1",
+        "/opt/my shell/zsh",
+    )
+    .unwrap();
+    let script = &iterm.args[1];
+    assert!(!script.contains("write text"), "{script}");
+    let line = format!("exec '/Users/a b/it'\\''s/session-bridge' 'launch' '{token}'");
+    let command = format!("'/opt/my shell/zsh' -lic {}", double_quoted(&line));
+    assert!(
+        script.contains(&format!("set c to {}\n", applescript_string(&command))),
+        "{script}"
+    );
+    assert_eq!(
+        double_quoted("a \"b\" $HOME `x` \\"),
+        "\"a \\\"b\\\" \\$HOME \\`x\\` \\\\\""
+    );
+    let terminal = terminal_command(
+        Os::MacOs,
+        Terminal::Terminal,
+        &argv,
+        "mono-qa-1",
+        "/bin/zsh",
+    )
+    .unwrap();
+    let script = &terminal.args[1];
+    let wait = script.find("not (busy of t) then exit repeat").unwrap();
+    let send = script.find("do script \"exec ").unwrap();
+    assert!(
+        script.starts_with("tell application \"Terminal\"\nactivate\nset t to do script \"\"\n")
+    );
+    assert!(wait < send, "{script}");
+}
+
 /* REQ-028: Every system runs only this executable with `launch <token>`
 (and a separate bridge's state directory); names and paths are quoted for
 the shell, AppleScript and cmd. */
@@ -138,38 +184,45 @@ fn opens_terminals_with_the_launch_command_only() {
     let with_state = launch_argv(&exe, token, Some(Path::new("/tmp/s")));
     assert_eq!(with_state[3], "/tmp/s");
     let line = format!("'/Users/a b/it'\\''s/session-bridge' 'launch' '{token}'");
-    let mac = terminal_command(Os::MacOs, Terminal::Terminal, &argv, "mono-qa-1").unwrap();
+    let mac = terminal_command(
+        Os::MacOs,
+        Terminal::Terminal,
+        &argv,
+        "mono-qa-1",
+        "/bin/zsh",
+    )
+    .unwrap();
     assert_eq!(mac.program, "/usr/bin/osascript");
     assert_eq!(
         mac.args[1],
         format!(
-            "tell application \"Terminal\"\nactivate\nset t to do script \"exec {}\"\nset custom title of t to \"mono-qa-1\"\nend tell",
+            "tell application \"Terminal\"\nactivate\nset t to do script \"\"\nset custom title of t to \"mono-qa-1\"\nrepeat 100 times\nif (contents of t) is not \"\" and not (busy of t) then exit repeat\ndelay 0.1\nend repeat\ndelay 0.3\ndo script \"exec {}\" in t\nend tell",
             line.replace('\\', "\\\\")
         )
     );
-    let iterm = terminal_command(Os::MacOs, Terminal::Iterm, &argv, "t").unwrap();
+    let iterm = terminal_command(Os::MacOs, Terminal::Iterm, &argv, "t", "/bin/zsh").unwrap();
     assert!(iterm.args[1].starts_with("tell application \"iTerm\""));
-    // The launch goes into the tab just created, not whichever is current.
+    // The tab is created with the command; the session is named in that tab.
     assert!(
-        iterm.args[1].contains("tell current window to set t to (create tab with default profile)")
+        iterm.args[1].contains(
+            "tell current window to set t to (create tab with default profile command c)"
+        )
     );
-    assert!(iterm.args[1].contains("tell current session of t"));
-    assert!(!iterm.args[1].contains("tell current session of w"));
+    assert!(iterm.args[1].contains("tell current session of t\nset name to \"t\""));
     assert!(iterm.args[1].contains(&format!("'launch' '{token}'")));
     // A tab in the front window; a window only when none is open.
     assert!(
         iterm.args[1].contains(
-            "else\ntell current window to set t to (create tab with default profile)\nend if"
+            "else\ntell current window to set t to (create tab with default profile command c)\nend if"
         ),
         "{}",
         iterm.args[1]
     );
-    assert!(
-        iterm.args[1].contains(
-            "if (count of windows) = 0 then\nset t to current tab of (create window with default profile)"
-        )
-    );
-    let windows = terminal_command(Os::Windows, Terminal::Terminal, &argv, "t").unwrap();
+    assert!(iterm.args[1].contains(
+        "if (count of windows) = 0 then\nset t to current tab of (create window with default profile command c)"
+    ));
+    let windows =
+        terminal_command(Os::Windows, Terminal::Terminal, &argv, "t", "/bin/zsh").unwrap();
     assert_eq!(windows.program, "cmd.exe");
     assert_eq!(
         windows.args,
@@ -187,24 +240,44 @@ fn opens_terminals_with_the_launch_command_only() {
         Terminal::Terminal,
         &argv,
         "a.b-r-1",
+        "/bin/zsh",
     )
     .unwrap();
     assert_eq!(dotted.args[3], "a_b-r-1");
-    let tmux = terminal_command(Os::Linux(Detached::Tmux), Terminal::Terminal, &argv, "t").unwrap();
+    let tmux = terminal_command(
+        Os::Linux(Detached::Tmux),
+        Terminal::Terminal,
+        &argv,
+        "t",
+        "/bin/zsh",
+    )
+    .unwrap();
     assert_eq!(tmux.args, ["new-session", "-d", "-s", "t", line.as_str()]);
-    let screen =
-        terminal_command(Os::Linux(Detached::Screen), Terminal::Terminal, &argv, "t").unwrap();
+    let screen = terminal_command(
+        Os::Linux(Detached::Screen),
+        Terminal::Terminal,
+        &argv,
+        "t",
+        "/bin/zsh",
+    )
+    .unwrap();
     assert_eq!(screen.args[..2], ["-dmS", "t"]);
     assert_eq!(screen.args[2..], argv[..]);
-    let script =
-        terminal_command(Os::Linux(Detached::Script), Terminal::Terminal, &argv, "t").unwrap();
+    let script = terminal_command(
+        Os::Linux(Detached::Script),
+        Terminal::Terminal,
+        &argv,
+        "t",
+        "/bin/zsh",
+    )
+    .unwrap();
     assert_eq!(script.program, "setsid");
     assert_eq!(
         script.args,
         ["-f", "script", "-qfc", line.as_str(), "/dev/null"]
     );
     assert_eq!(
-        terminal_command(Os::Other, Terminal::Terminal, &argv, "t"),
+        terminal_command(Os::Other, Terminal::Terminal, &argv, "t", "/bin/zsh"),
         None
     );
 }
@@ -802,7 +875,8 @@ fn the_terminal_command_carries_no_model_or_effort() {
         Os::Linux(Detached::Script),
     ] {
         for terminal in [Terminal::Terminal, Terminal::Iterm] {
-            let Some(command) = terminal_command(os, terminal, &argv, "mono-qa-1") else {
+            let Some(command) = terminal_command(os, terminal, &argv, "mono-qa-1", "/bin/zsh")
+            else {
                 continue;
             };
             let text = format!("{} {}", command.program, command.args.join(" "));
