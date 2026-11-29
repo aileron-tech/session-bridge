@@ -23,6 +23,28 @@ jobs:
         run: cargo test --locked --test messaging --test peer_auth -- --test-threads=1
       - name: LAN discovery, pairing and admin tests
         run: cargo test --locked --test lan --test lan_messaging --test admin_messaging --test shell_daemon --test update --test remote --test spawn --test usage --test codex_wake
+      # #87 diagnostic only, never merged: the requirements suite three ways.
+      - name: "#87 a) requirements, default threads"
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        env:
+          RUST_BACKTRACE: "1"
+        run: nproc 2>/dev/null || sysctl -n hw.ncpu; time cargo test --locked --test requirements -- --nocapture
+      - name: "#87 b) requirements, one thread"
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        env:
+          RUST_BACKTRACE: "1"
+        run: time cargo test --locked --test requirements -- --test-threads=1 --nocapture
+      - name: "#87 c) the lock test alone, 10 times"
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        env:
+          RUST_BACKTRACE: "1"
+        run: |
+          status=0
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            echo "T87 alone run $i"
+            cargo test --locked --test requirements -- --exact a_locked_issue_store_is_reported_step_by_step --nocapture || status=1
+          done
+          exit $status
   ui:
     # The admin page end to end (qa/, headless Chrome, a test bridge with
     # stand-in agents). Observe mode: it reports but does not block yet; the
