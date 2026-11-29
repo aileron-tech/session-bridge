@@ -85,6 +85,14 @@ fn phone_has_no_issue_calls() {
     }
 }
 
+/* REQ-043: A-1: the Issues tab's List call is the admin page's only:
+the phone cannot read it. */
+#[test]
+fn phone_has_no_issue_rows() {
+    let refused = json!({"method": "issue_rows", "project": "/w/shop", "query": "cart", "state": ["qa"], "owner": "-", "page": 1});
+    assert!(!phone_allowed(&request(refused.clone())), "{refused}");
+}
+
 /* REQ-048: AC-8: the phone cannot read, check or save a workflow. */
 #[test]
 fn phone_has_no_workflow_calls() {
