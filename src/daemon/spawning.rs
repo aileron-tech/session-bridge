@@ -492,21 +492,21 @@ impl Control {
                 .map_err(|_| anyhow::anyhow!("Session names are unavailable"))?;
             spawn::stop::stoppable(&book, &names, target)
         };
-        let stop = spawn::may_close(who, &target.cwd.to_string_lossy(), target_stop)?;
+        let proof = spawn::may_close(who, &target.cwd.to_string_lossy(), target_stop)?;
         // One process may carry several sessions (a shared Codex app server):
         // ending it would end them all.
         anyhow::ensure!(
-            target.pid > 1 && sessions.iter().filter(|s| s.pid == target.pid).count() == 1,
+            proof.pid() > 1 && sessions.iter().filter(|s| s.pid == proof.pid()).count() == 1,
             "{} shares its process with other sessions; close it in its terminal",
             target.name
         );
-        let line = process::command_line(target.pid).await?;
+        let line = process::command_line(proof.pid()).await?;
         anyhow::ensure!(
             !line.contains("app-server"),
             "{} runs in the shared Codex app server; close it in its terminal",
             target.name
         );
-        process::terminate(stop.pid()).await?;
+        process::terminate(proof).await?;
         Ok(Reply::Closed {
             name: target.name.clone(),
         })
