@@ -27,7 +27,14 @@ pub fn phone_allowed(request: &Request) -> bool {
         | Request::Schedules
         | Request::SaveSchedule { .. }
         | Request::DeleteSchedule { .. }
-        | Request::Roles => true,
+        | Request::Roles
+        // Images go with the user's sends (REQ-051 U-4).
+        | Request::AttachmentBegin { .. }
+        | Request::AttachmentChunk { .. }
+        | Request::AttachmentFinish { .. }
+        | Request::AttachmentCancel { .. }
+        | Request::AttachmentThumb { .. }
+        | Request::AttachmentRead { .. } => true,
         Request::Health
         | Request::Send { .. }
         | Request::Status
@@ -93,7 +100,33 @@ pub fn phone_allowed(request: &Request) -> bool {
         | Request::PhoneUnpair { .. }
         | Request::PhoneMode { .. }
         | Request::PhoneSendAsUser { .. }
+        // Stored images are managed on the admin page (R-2).
+        | Request::AttachmentsUsage
+        | Request::AttachmentsDeleteAll
         | Request::OpenRolesFolder => false,
+    }
+}
+
+/// Whether a phone call asks `phone_info` (REQ-051), which the phone
+/// server answers itself: it is not a control request.
+pub fn is_phone_info(body: &serde_json::Value) -> bool {
+    body.get("method").and_then(serde_json::Value::as_str) == Some("phone_info")
+}
+/// The answer to `phone_info`.
+pub fn phone_info(send_as_user: bool) -> serde_json::Value {
+    serde_json::json!({"result": "phone_info", "send_as_user": send_as_user})
+}
+/// A plain direct message as the user, to ask an allowlist whether this
+/// phone may send as the user.
+pub fn user_send_probe() -> Request {
+    Request::UserSend {
+        session_id: String::new(),
+        message: String::new(),
+        channel: None,
+        scheduled: false,
+        team_report: false,
+        attachments: Vec::new(),
+        attached: Vec::new(),
     }
 }
 

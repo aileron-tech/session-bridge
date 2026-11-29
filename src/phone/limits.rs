@@ -23,6 +23,12 @@ pub const SENDS: Rate = Rate {
     burst: 20.0,
     per_second: 20.0 / 60.0,
 };
+/// Image chunks of one phone, up and down (REQ-051): about 1 MiB/s, apart
+/// from `CALLS`, so an upload and the page's polling never starve each other.
+pub const TRANSFER: Rate = Rate {
+    burst: 32.0,
+    per_second: 32.0,
+};
 /// Schedule and role changes of one phone.
 pub const WRITES: Rate = Rate {
     burst: 10.0,
@@ -114,17 +120,20 @@ impl Failures {
     }
 }
 
-/// Which bucket a phone call draws from besides `CALLS`.
+/// Which bucket a phone call draws from besides `CALLS`; a `Transfer`
+/// draws from its own bucket only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     Read,
     Send,
     Write,
+    Transfer,
 }
 pub fn kind(request: &crate::protocol::Request) -> Kind {
     use crate::protocol::Request;
     match request {
         Request::UserSend { .. } | Request::ChannelSend { .. } => Kind::Send,
+        Request::AttachmentChunk { .. } | Request::AttachmentRead { .. } => Kind::Transfer,
         Request::SaveSchedule { .. }
         | Request::DeleteSchedule { .. }
         | Request::SaveRole { .. }
@@ -133,10 +142,21 @@ pub fn kind(request: &crate::protocol::Request) -> Kind {
         _ => Kind::Read,
     }
 }
+/// The buckets a call of `kind` draws from, in order; the first spent one
+/// refuses it.
+pub fn buckets(kind: Kind) -> &'static [Kind] {
+    match kind {
+        Kind::Read => &[Kind::Read],
+        Kind::Send => &[Kind::Read, Kind::Send],
+        Kind::Write => &[Kind::Read, Kind::Write],
+        Kind::Transfer => &[Kind::Transfer],
+    }
+}
 pub fn rate(kind: Kind) -> Rate {
     match kind {
         Kind::Read => CALLS,
         Kind::Send => SENDS,
         Kind::Write => WRITES,
+        Kind::Transfer => TRANSFER,
     }
 }

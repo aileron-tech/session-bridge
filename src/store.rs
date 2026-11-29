@@ -35,6 +35,16 @@ pub struct Envelope {
     /// the message can be taken out of that queue to edit it (REQ-046).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_item: Option<String>,
+    /// The user's images (REQ-051): their reference lines follow the text
+    /// on delivery; the text itself never holds them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<crate::attachments::Attached>,
+}
+impl Envelope {
+    /// The text an agent receives: the user's text, then a line per image.
+    pub fn delivered_text(&self) -> String {
+        crate::attachments::delivered_text(&self.message, &self.attachments)
+    }
 }
 /// A text the user replaced, and when.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -429,6 +439,7 @@ mod tests {
             edited: false,
             previous: Vec::new(),
             codex_item: None,
+            attachments: Vec::new(),
         };
         store.save(&e).unwrap();
         drop(store);
@@ -456,6 +467,7 @@ mod tests {
             edited: false,
             previous: Vec::new(),
             codex_item: None,
+            attachments: Vec::new(),
         }
     }
     /* REQ-039: History is one JSONL file, appended per save; the last line of
@@ -794,6 +806,7 @@ mod tests {
                 edited: false,
                 previous: Vec::new(),
                 codex_item: None,
+                attachments: Vec::new(),
             })
             .collect();
         for envelope in &sent {
