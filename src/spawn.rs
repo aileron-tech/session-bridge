@@ -523,22 +523,30 @@ pub fn terminal_command(
     match os {
         Os::MacOs => {
             let line = format!("exec {line}");
+            // Neither script activates the terminal app: a start never takes
+            // the user's focus (#91).
             let script = match terminal {
                 // Terminal has no command form: the window opens on an empty
                 // script and the line is sent once the shell has printed and
                 // waits at its prompt (not busy), never while it starts.
                 Terminal::Terminal => format!(
-                    "tell application \"Terminal\"\nactivate\nset t to do script \"\"\nset custom title of t to {}\nrepeat 100 times\nif (contents of t) is not \"\" and not (busy of t) then exit repeat\ndelay 0.1\nend repeat\ndelay 0.3\ndo script {} in t\nend tell",
+                    "tell application \"Terminal\"\nset t to do script \"\"\nset custom title of t to {}\nrepeat 100 times\nif (contents of t) is not \"\" and not (busy of t) then exit repeat\ndelay 0.1\nend repeat\ndelay 0.3\ndo script {} in t\nend tell",
                     applescript_string(title),
                     applescript_string(&line)
                 ),
                 // A new tab in the front window, or a window when none is
                 // open, created with the command itself: iTerm runs it with
                 // no prompt, so nothing is typed into a starting shell.
+                // `create tab` never activates iTerm but always selects the
+                // new tab, so the tab the user was on is selected again; a
+                // tab closed in between must not fail the launch, hence the
+                // `try`. Every `create window` activates iTerm (iTerm2
+                // sources/iTermNewWindowCommand.m:42-56, canActivate:YES), so
+                // with no window open iTerm comes to the front (#92).
                 Terminal::Iterm => {
                     let command = format!("{} -lic {}", shell_word(shell), double_quoted(&line));
                     format!(
-                        "tell application \"iTerm\"\nactivate\nset c to {}\nif (count of windows) = 0 then\nset t to current tab of (create window with default profile command c)\nelse\ntell current window to set t to (create tab with default profile command c)\nend if\ntell current session of t\nset name to {}\nend tell\nend tell",
+                        "tell application \"iTerm\"\nset c to {}\nif (count of windows) = 0 then\nset t to current tab of (create window with default profile command c)\nelse\ntell current window\nset p to current tab\nset t to (create tab with default profile command c)\ntry\ntell p to select\nend try\nend tell\nend if\ntell current session of t\nset name to {}\nend tell\nend tell",
                         applescript_string(&command),
                         applescript_string(title)
                     )

@@ -163,10 +163,35 @@ fn never_types_the_launch_into_a_starting_shell() {
     let script = &terminal.args[1];
     let wait = script.find("not (busy of t) then exit repeat").unwrap();
     let send = script.find("do script \"exec ").unwrap();
-    assert!(
-        script.starts_with("tell application \"Terminal\"\nactivate\nset t to do script \"\"\n")
-    );
+    assert!(script.starts_with("tell application \"Terminal\"\nset t to do script \"\"\n"));
     assert!(wait < send, "{script}");
+}
+
+/* REQ-028: #91: a start opens its window or tab without taking the user's
+focus: neither macOS script activates the terminal app, and iTerm selects
+again the tab that was current before the new tab, where a closed tab does
+not fail the launch. */
+#[test]
+fn starts_terminals_without_taking_focus() {
+    let argv = launch_argv(Path::new("/x/session-bridge"), uuid::Uuid::nil(), None);
+    for terminal in [Terminal::Terminal, Terminal::Iterm] {
+        let script = &terminal_command(Os::MacOs, terminal, &argv, "t", "/bin/zsh")
+            .unwrap()
+            .args[1];
+        assert!(!script.contains("activate"), "{script}");
+    }
+    let iterm = terminal_command(Os::MacOs, Terminal::Iterm, &argv, "t", "/bin/zsh").unwrap();
+    let script = &iterm.args[1];
+    let remember = script.find("set p to current tab\n").unwrap();
+    let create = script
+        .find("set t to (create tab with default profile command c)\n")
+        .unwrap();
+    let reselect = script.find("try\ntell p to select\nend try\n").unwrap();
+    let name = script.find("set name to \"t\"").unwrap();
+    assert!(
+        remember < create && create < reselect && reselect < name,
+        "{script}"
+    );
 }
 
 /* REQ-028: Every system runs only this executable with `launch <token>`
@@ -196,24 +221,22 @@ fn opens_terminals_with_the_launch_command_only() {
     assert_eq!(
         mac.args[1],
         format!(
-            "tell application \"Terminal\"\nactivate\nset t to do script \"\"\nset custom title of t to \"mono-qa-1\"\nrepeat 100 times\nif (contents of t) is not \"\" and not (busy of t) then exit repeat\ndelay 0.1\nend repeat\ndelay 0.3\ndo script \"exec {}\" in t\nend tell",
+            "tell application \"Terminal\"\nset t to do script \"\"\nset custom title of t to \"mono-qa-1\"\nrepeat 100 times\nif (contents of t) is not \"\" and not (busy of t) then exit repeat\ndelay 0.1\nend repeat\ndelay 0.3\ndo script \"exec {}\" in t\nend tell",
             line.replace('\\', "\\\\")
         )
     );
     let iterm = terminal_command(Os::MacOs, Terminal::Iterm, &argv, "t", "/bin/zsh").unwrap();
     assert!(iterm.args[1].starts_with("tell application \"iTerm\""));
     // The tab is created with the command; the session is named in that tab.
-    assert!(
-        iterm.args[1].contains(
-            "tell current window to set t to (create tab with default profile command c)"
-        )
-    );
+    assert!(iterm.args[1].contains(
+        "tell current window\nset p to current tab\nset t to (create tab with default profile command c)\n"
+    ));
     assert!(iterm.args[1].contains("tell current session of t\nset name to \"t\""));
     assert!(iterm.args[1].contains(&format!("'launch' '{token}'")));
     // A tab in the front window; a window only when none is open.
     assert!(
         iterm.args[1].contains(
-            "else\ntell current window to set t to (create tab with default profile command c)\nend if"
+            "else\ntell current window\nset p to current tab\nset t to (create tab with default profile command c)\ntry\ntell p to select\nend try\nend tell\nend if"
         ),
         "{}",
         iterm.args[1]
