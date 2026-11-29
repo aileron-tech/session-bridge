@@ -398,7 +398,7 @@ impl Control {
                 if let Reply::IssueShown { issue } = &mut reply {
                     issue.requirement_links = self
                         .requirement_links(&folder, &issue.issue.requirements)
-                        .await?;
+                        .await;
                 }
                 Ok(reply)
             }
@@ -680,22 +680,28 @@ impl Control {
     /// The requirements `ids` names, as the issue's cross-reference shows
     /// them: status and the text's first line from the project's
     /// requirements, nothing more for an id they do not hold.
-    async fn requirement_links(
-        &self,
-        folder: &Path,
-        ids: &[String],
-    ) -> Result<Vec<RequirementLink>> {
+    async fn requirement_links(&self, folder: &Path, ids: &[String]) -> Vec<RequirementLink> {
         if ids.is_empty() {
-            return Ok(Vec::new());
+            return Vec::new();
         }
-        let known = self
+        // A refused requirements store keeps the card readable: the links
+        // stay, bare, without status and text.
+        let known = match self
             .with_requirements(folder, false, |store| {
                 store.all().map_err(|e| anyhow::anyhow!("{e}"))
             })
-            .await?
-            .unwrap_or_default();
-        Ok(ids
-            .iter()
+            .await
+        {
+            Ok(known) => known.unwrap_or_default(),
+            Err(error) => {
+                eprintln!(
+                    "Requirements of {} are not shown on its issues: {error}",
+                    folder.display()
+                );
+                Vec::new()
+            }
+        };
+        ids.iter()
             .map(|id| {
                 let found = known.iter().find(|r| r.id.to_string() == *id);
                 RequirementLink {
@@ -705,7 +711,7 @@ impl Control {
                     title: found.map(|r| first_line(&r.text)),
                 }
             })
-            .collect())
+            .collect()
     }
 
     async fn show(&self, folder: &Path, number: u32) -> Result<Reply> {

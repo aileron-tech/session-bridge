@@ -625,6 +625,35 @@ async fn the_admin_page_lists_and_searches_issue_rows() {
     s.node.stop().await;
 }
 
+/* REQ-043: A-1 AC-38: a refused requirements store (a damaged
+requirements.db) keeps the issue's card readable: the admin page's issue
+call answers with the linked ids, bare, without status or text, and does
+not fail. */
+#[tokio::test]
+async fn a_refused_requirements_store_keeps_the_card_with_bare_links() {
+    let mut s = setup().await;
+    shown(
+        s.node
+            .rpc(create(&s.dev, "Cart total is wrong", Some(DEV)))
+            .await,
+    );
+    let id = session_bridge::project_store::project_id(&s.folder).unwrap();
+    let file = s.node.data().join(id).join("requirements.db");
+    fs::write(&file, b"not a database. ".repeat(256)).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let page = AdminPage::open(&s.node).await;
+    let card = page
+        .ok(json!({"method": "issue", "project": s.folder, "number": 1}))
+        .await;
+    assert_eq!(card["issue"]["number"], 1, "{card}");
+    assert_eq!(
+        card["issue"]["requirement_links"],
+        json!([{"id": "REQ-043", "label": "REQ-043"}]),
+        "{card}"
+    );
+    s.node.stop().await;
+}
+
 /* REQ-043: A-1 AC-34, AC-36, AC-37, AC-40: with REQ-052's release cards, a
 List row shows the version of the release its issue is linked to, the card
 itself is not a row, and the release filter and column use that version. */

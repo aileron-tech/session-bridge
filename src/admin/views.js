@@ -364,11 +364,17 @@
   }
 
   /** A list view (C-4): sortable headers (aria-sort), one tab stop over the
-   * rows, Up/Down, Enter opens; a re-render keeps scroll and the focused row. */
+   * rows, Up/Down, Enter opens; a re-render keeps scroll and the focus: the
+   * same row, the same control in it (by data-qa), or the same header. */
   function table(node, spec) {
     const scroller = node;
     const scrollTop = scroller.scrollTop;
-    const hadFocus = scroller.contains(root.document.activeElement) && root.document.activeElement.dataset ? root.document.activeElement.dataset.key : null;
+    const active = root.document.activeElement;
+    const inside = active && active !== scroller && scroller.contains(active) ? active : null;
+    const focusRow = inside ? inside.closest("tr[data-key]") : null;
+    const hadFocus = focusRow ? focusRow.dataset.key : null;
+    const focusControl = focusRow && inside !== focusRow && inside.dataset.qa ? inside.dataset.qa : null;
+    const focusHead = inside && !focusRow && inside.dataset.col ? inside.dataset.col : null;
     const focusKey = spec.focus !== undefined && spec.focus !== null ? String(spec.focus) : hadFocus;
     const tableNode = el("table", "view-table");
     const head = el("tr");
@@ -380,6 +386,7 @@
         th.setAttribute("aria-sort", sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : "none");
         const button = el("button", "view-table__sort", column.label);
         button.type = "button";
+        button.dataset.col = column.key;
         button.addEventListener("click", () => spec.onSort({ col: column.key, dir: sorted === "asc" ? "desc" : "asc" }));
         th.append(button);
       } else {
@@ -422,7 +429,14 @@
     tableNode.append(thead, body);
     scroller.replaceChildren(tableNode);
     scroller.scrollTop = scrollTop;
-    if (hadFocus && focused) focused.focus({ preventScroll: true });
+    const sortButton = focusHead ? [...thead.querySelectorAll("button[data-col]")].find((b) => b.dataset.col === focusHead) : null;
+    // A control that is gone (an ended session's chip is no button) leaves the row.
+    const control = focusControl && focused && focused.dataset.key === hadFocus
+      ? [...focused.querySelectorAll("[data-qa]")].find((c) => c.dataset.qa === focusControl && c.tabIndex >= 0)
+      : null;
+    if (sortButton) sortButton.focus({ preventScroll: true });
+    else if (control) control.focus({ preventScroll: true });
+    else if (hadFocus && focused) focused.focus({ preventScroll: true });
     return tableNode;
   }
 
