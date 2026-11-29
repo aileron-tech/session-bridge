@@ -291,13 +291,18 @@ export const requirements: Domain = {
         await ctx.page.select("#req-level", "");
         await ctx.page.visible(row(other));
         const before = await hash();
-        const length = await ctx.page.evaluate(() => history.length);
         await ctx.page.click(row(other));
         await ctx.eventually("the row's detail", async () => ((await shown()).req?.startsWith(other)) || null);
+        const opened = await hash();
         await ctx.page.click('[data-qa="req-detail-close"]');
         await ctx.eventually("back on the list's own entry", async () => ((await hash()) === before) || null);
-        const after = await ctx.page.evaluate(() => history.length);
-        ctx.expect(after === length + 1, `the opened entry stays forward, no duplicate: ${length} -> ${after}`);
+        // history.length stops at the browser's cap (50 in Chrome) in a long run,
+        // so step to the entries themselves: the opened one is still forward
+        // (Close went back; a pushed or replaced entry would have dropped it).
+        await ctx.page.evaluate(() => history.forward());
+        await ctx.eventually("the opened entry stays forward, no duplicate", async () => ((await hash()) === opened) || null);
+        await ctx.page.evaluate(() => history.back());
+        await ctx.eventually("the list's entry again", async () => ((await hash()) === before && (await shown()).req === null) || null);
       });
       await ctx.step("AC-7: following links changed no issue or requirement", async () => {
         ctx.expect((await histories()) === before, "a history changed");
