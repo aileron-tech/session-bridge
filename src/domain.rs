@@ -111,9 +111,27 @@ pub fn recover_delivery(delivery: &Delivery) -> Delivery {
 /// What becomes of a message for a local session that is no longer live: the
 /// session ended (its process exited, it was closed, or its id was replaced),
 /// so the message is refused and never delivered if the id returns (REQ-038).
-pub fn to_ended_session(name: &str) -> Delivery {
+/// The live sessions that hold its name now are named, as information only:
+/// in id order, at most 3 (REQ-038 A-1).
+pub fn to_ended_session(name: &str, successors: &[String]) -> Delivery {
+    let mut ids = successors.to_vec();
+    ids.sort();
+    ids.dedup();
+    let named = match ids.len() {
+        0 => String::new(),
+        1 => format!(". A live session has that name now: {}.", ids[0]),
+        n => {
+            let shown = ids[..n.min(3)].join(", ");
+            let more = if n > 3 {
+                format!(" and {} more", n - 3)
+            } else {
+                String::new()
+            };
+            format!(". Live sessions have that name now: {shown}{more}.")
+        }
+    };
     Delivery::Refused {
-        reason: format!("{name} has ended; not delivered"),
+        reason: format!("{name} has ended; not delivered{named}"),
     }
 }
 
@@ -179,10 +197,36 @@ mod tests {
     #[test]
     fn refuses_messages_for_ended_sessions() {
         assert_eq!(
-            to_ended_session("target"),
+            to_ended_session("target", &[]),
             Delivery::Refused {
                 reason: "target has ended; not delivered".into()
             }
         );
+    }
+    /* REQ-038: A-1 AC-1: the refusal names the live sessions holding the
+    ended session's name: one, several in id order, at most 3 and the rest
+    counted; it never asks for a resend. */
+    #[test]
+    fn names_the_live_successors_of_an_ended_session() {
+        let reason = |ids: &[&str]| match to_ended_session(
+            "dev",
+            &ids.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        ) {
+            Delivery::Refused { reason } => reason,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            reason(&["claude:b"]),
+            "dev has ended; not delivered. A live session has that name now: claude:b."
+        );
+        assert_eq!(
+            reason(&["codex:c", "claude:b", "claude:b"]),
+            "dev has ended; not delivered. Live sessions have that name now: claude:b, codex:c."
+        );
+        assert_eq!(
+            reason(&["d", "a", "c", "b"]),
+            "dev has ended; not delivered. Live sessions have that name now: a, b, c and 1 more."
+        );
+        assert!(!reason(&["a"]).to_lowercase().contains("resend"));
     }
 }

@@ -329,6 +329,100 @@ async fn pending_message_to_an_ended_session_is_refused() {
     stop(&mut child).await;
 }
 
+/* REQ-038: A-1 AC-2..AC-5: a message for an ended session whose name a new
+live session of the same project holds is refused naming the new session's
+id; the new session receives nothing; a session with that name in another
+project is not named; a send to the ended id gets the same reason, shown in
+the receipt, the status and list_sessions' receipts. */
+#[tokio::test]
+async fn an_ended_session_names_its_live_successor() {
+    let mut h = Harness::new();
+    let mut child = h.start().await;
+    drop(h.target.take());
+    let receipt = h.send("For the old target").await;
+    assert!(matches!(receipt.delivery, Delivery::Pending { .. }));
+    let records = h.home.path().join(".claude/sessions");
+    fs::remove_file(records.join("target.json")).unwrap();
+    let inbox = h.home.path().join("inboxes");
+    let record = |file: &str, id: Uuid, cwd: &str, socket: &Path| {
+        fs::write(
+            records.join(file),
+            serde_json::to_vec(&json!({"pid":std::process::id(),"sessionId":id,"cwd":cwd,
+                "messagingSocketPath":socket,"name":"target","status":"idle","kind":"interactive"}))
+            .unwrap(),
+        )
+        .unwrap();
+    };
+    let successor = Uuid::new_v4();
+    let successor_inbox = bind(&inbox.join("successor.sock"));
+    record(
+        "successor.json",
+        successor,
+        "/work/mono",
+        &inbox.join("successor.sock"),
+    );
+    let _elsewhere = bind(&inbox.join("elsewhere.sock"));
+    record(
+        "elsewhere.json",
+        Uuid::new_v4(),
+        "/work/other",
+        &inbox.join("elsewhere.sock"),
+    );
+    let expected = format!(
+        "target has ended; not delivered. A live session has that name now: claude:{successor}."
+    );
+    let (harness, id) = (&h, receipt.message_id);
+    let reason = eventually("the message was not refused", || async move {
+        if let Reply::Status { messages, .. } = harness.rpc(Request::Status).await
+            && let Some(m) = messages.iter().find(|m| m.message_id == id)
+            && let Delivery::Refused { reason } = &m.delivery
+        {
+            return Some(reason.clone());
+        }
+        None
+    })
+    .await;
+    assert_eq!(reason, expected);
+    // A send to the ended id: the same reason in its receipt (AC-4).
+    let again = h.send("Again for the old target").await;
+    assert_eq!(
+        again.delivery,
+        Delivery::Refused {
+            reason: expected.clone()
+        }
+    );
+    match h
+        .rpc(Request::List {
+            sender: Some(h.sender_id.clone()),
+            project: None,
+        })
+        .await
+    {
+        Reply::Sessions {
+            recent_messages, ..
+        } => {
+            let listed = recent_messages
+                .iter()
+                .find(|r| r.message_id == again.message_id)
+                .expect("receipt listed");
+            assert_eq!(
+                listed.delivery,
+                Delivery::Refused {
+                    reason: expected.clone()
+                }
+            );
+        }
+        other => panic!("Unexpected reply {other:?}"),
+    }
+    // Nothing is redirected to the successor.
+    assert!(
+        timeout(Duration::from_secs(4), successor_inbox.accept())
+            .await
+            .is_err()
+    );
+    stop(&mut child).await;
+}
+
 /* REQ-039: The first start of the installed bridge copies the config from the
 old state folder into ~/.session-bridge and starts an empty history: the message
 still pending there is not carried over or sent; the old folder is left as it

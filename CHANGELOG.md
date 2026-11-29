@@ -7,6 +7,10 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Changes
 
+- A message refused because its session ended now names the live session
+  of the same project that holds that name, if any ("A live session has
+  that name now: <id>."), so the sender knows whom to address; nothing is
+  resent.
 - Kickoff team table from your template: when
   `~/.session-bridge/report-templates/team-snapshot.md` is valid, the
   table follows it, with each session's name, role, agent, state and the

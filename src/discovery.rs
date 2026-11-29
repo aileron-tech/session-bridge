@@ -223,6 +223,38 @@ pub async fn discover(sources: &Sources) -> Result<Vec<Session>> {
 /// together (REQ-015 A-1 N3).
 pub const CODEX_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// The live local sessions that hold the name of the ended session
+/// `ended_id` (its last known record `ended`), within `scope`: the
+/// message's saved project, or else the ended session's own folder
+/// (REQ-038 A-1, D-1). A session without a name of its own (its name is
+/// its id) has none. Pure.
+pub fn successors(
+    ended_id: &str,
+    ended: Option<&Session>,
+    scope: Option<&str>,
+    live: &[Session],
+) -> Vec<String> {
+    let Some(ended) = ended else {
+        return Vec::new();
+    };
+    let bare = ended_id.split_once(':').map_or(ended_id, |(_, id)| id);
+    if ended.name.is_empty() || ended.name == ended_id || ended.name == bare {
+        return Vec::new();
+    }
+    let mut ids: Vec<String> = live
+        .iter()
+        .filter(|s| s.host.is_none() && s.agent != Provider::User)
+        .filter(|s| s.session_id != ended_id && s.name == ended.name)
+        .filter(|s| match scope {
+            Some(project) => s.matches_project(project),
+            None => s.cwd == ended.cwd,
+        })
+        .map(|s| s.session_id.clone())
+        .collect();
+    ids.sort();
+    ids
+}
+
 /// Windows has no native session discovery yet: the Claude named-pipe inbox
 /// and the Codex handle scan are not implemented there.
 #[cfg(not(unix))]
@@ -597,6 +629,47 @@ mod tests {
         assert_eq!(session.label(), "fixer (mono)");
         session.host = Some("laptop-b".into());
         assert_eq!(session.label(), "fixer (mono) on laptop-b");
+    }
+    /* REQ-038: A-1 AC-3, R-4: the successors of an ended session are the
+    live local sessions with its name in the message's scope (its saved
+    project, else the ended session's folder), never itself, a session in
+    another project or on a paired laptop; a session named by its id has none. */
+    #[test]
+    fn finds_live_successors_by_name_in_scope() {
+        let session = |id: &str, name: &str, cwd: &str| Session {
+            session_id: format!("claude:{id}"),
+            agent: Provider::Claude,
+            project: project_name(Path::new(cwd)),
+            cwd: cwd.into(),
+            name: name.into(),
+            status: "idle".into(),
+            kind: "interactive".into(),
+            host: None,
+            waiting_for: None,
+            restart: None,
+            pid: 1,
+            socket: None,
+        };
+        let ended = session("old", "dev", "/work/mono");
+        let live = vec![
+            session("b-new", "dev", "/work/mono"),
+            session("a-new", "dev", "/work/mono"),
+            session("other", "dev", "/work/elsewhere"),
+            session("qa", "qa", "/work/mono"),
+            Session {
+                host: Some("laptop-b".into()),
+                ..session("remote", "dev", "/work/mono")
+            },
+            session("old", "dev", "/work/mono"),
+        ];
+        let found = |scope| successors("claude:old", Some(&ended), scope, &live);
+        assert_eq!(found(Some("mono")), ["claude:a-new", "claude:b-new"]);
+        assert_eq!(found(None), ["claude:a-new", "claude:b-new"]);
+        assert_eq!(found(Some("/work/elsewhere")), ["claude:other"]);
+        assert!(found(Some("nothing")).is_empty());
+        assert!(successors("claude:old", None, Some("mono"), &live).is_empty());
+        let unnamed = session("old", "old", "/work/mono");
+        assert!(successors("claude:old", Some(&unnamed), Some("mono"), &live).is_empty());
     }
     /* REQ-020: Each project channel has a stable user address of its own,
     named after the channel and reachable from that project. */
