@@ -55,6 +55,8 @@ pub fn phone_allowed(request: &Request) -> bool {
         | Request::RemoveWaiting { .. }
         // Editing messages is the admin page's (REQ-046 AC-11).
         | Request::EditMessages { .. }
+        | Request::RestartPreview { .. }
+        | Request::UserRestart { .. }
         | Request::ProjectMaster { .. }
         | Request::ProjectStar { .. }
         // Issues are not on the phone (REQ-043 AC-26).

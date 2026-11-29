@@ -47,6 +47,7 @@ async fn launch(config: &Config, token: uuid::Uuid) -> Result<()> {
         name,
         prompt,
         run_args,
+        resume,
     } = reply
     else {
         anyhow::bail!("{}", serde_json::to_string(&reply)?);
@@ -57,16 +58,20 @@ async fn launch(config: &Config, token: uuid::Uuid) -> Result<()> {
             .unwrap_or_else(|| PathBuf::from("claude")),
         Agent::Codex => config.codex.clone(),
     };
-    session_bridge::spawn::process::become_agent(
-        &program,
-        &[
+    // A restart resumes the same conversation (REQ-049).
+    let argv = match &resume {
+        Some(resume) => session_bridge::spawn::launch::resume_argv(
+            &resume.resume,
+            &run_args,
+            resume.prompt.as_deref(),
+        ),
+        None => [
             run_args,
             session_bridge::spawn::agent_args(agent, &name, &prompt),
         ]
         .concat(),
-        &cwd,
-        &name,
-    )
+    };
+    session_bridge::spawn::process::become_agent(&program, &argv, &cwd, &name)
 }
 fn config(home: &Path) -> Result<Config> {
     // A bridge run from a shell may use a state directory of its own, beside

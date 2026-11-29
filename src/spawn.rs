@@ -11,6 +11,7 @@ use thiserror::Error;
 
 pub mod choice;
 pub mod cli;
+pub mod launch;
 pub mod process;
 pub mod service;
 
@@ -742,7 +743,8 @@ pub fn run_args(
     Ok(args)
 }
 
-fn display_word(word: &str) -> String {
+/// A word as the Run tab shows it: plain when safe, else shell-quoted.
+pub fn display_word(word: &str) -> String {
     if !word.is_empty()
         && word
             .chars()
@@ -905,6 +907,9 @@ pub struct SessionNames {
     /// Launched processes not yet seen as a session, by process id.
     #[serde(skip)]
     pub pids: BTreeMap<u32, Launched>,
+    /// Launch records of sessions just bound, for `launches.json` (REQ-049).
+    #[serde(skip)]
+    pub bound_records: Vec<(String, launch::LaunchRecord)>,
 }
 
 /// A launched process waiting to be seen as its session.
@@ -913,6 +918,8 @@ pub struct Launched {
     pub name: String,
     /// When it claimed its launch (Unix seconds).
     pub claimed_at: u64,
+    /// What it was started with, kept once its session is seen (REQ-049).
+    pub record: Option<Box<launch::LaunchRecord>>,
 }
 
 /// How long a session under a launched process (not the process itself) may
@@ -940,6 +947,10 @@ impl SessionNames {
                     if self.pids.get(&pid).is_some_and(|l| depth == 0 || fresh(l))
                         && let Some(launched) = self.pids.remove(&pid)
                     {
+                        if let Some(record) = launched.record {
+                            self.bound_records
+                                .push((session.session_id.clone(), *record));
+                        }
                         self.sessions
                             .insert(session.session_id.clone(), launched.name);
                         bound = true;

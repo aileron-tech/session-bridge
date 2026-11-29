@@ -971,6 +971,8 @@ impl Lan {
 /// its waiting label applied again (REQ-042). Pure.
 fn from_peer(mut session: Session, host: &str) -> Session {
     session.host = Some(host.to_owned());
+    // Restarts are offered on the session's own laptop only (REQ-049).
+    session.restart = None;
     session.waiting_for = session
         .waiting_for
         .as_deref()

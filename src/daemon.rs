@@ -38,6 +38,7 @@ mod editing;
 mod issues;
 mod kickoff;
 mod requirements;
+mod restart;
 mod spawning;
 mod trace;
 mod usage;
@@ -114,6 +115,15 @@ enum Event {
     /// Each names the queued item it is about; it applies only while that
     /// item is still the message's own (REQ-046: an edit queues a new one).
     CodexOutcomes(Vec<(Uuid, Option<String>, Delivery)>),
+    /// A session is being restarted until `until` (Unix seconds), or no
+    /// longer (`None`) (REQ-049).
+    Restarting {
+        session_id: String,
+        name: String,
+        /// The process being ended.
+        pid: u32,
+        until: Option<u64>,
+    },
     /// An edit of the user's messages (REQ-046), in one or two passes.
     Edit {
         op: crate::edit::Op,
@@ -165,6 +175,9 @@ pub struct Control {
     pending: Arc<AsyncMutex<BTreeMap<Uuid, spawning::Pending>>>,
     /// Names of started sessions, shared with the event loop.
     names: Arc<std::sync::Mutex<SessionNames>>,
+    /// What each session the bridge started was started with (REQ-049),
+    /// saved in `launches.json`.
+    launches: Arc<std::sync::Mutex<crate::spawn::launch::Launches>>,
     /// The spawn service for the terminal the user chose (REQ-028).
     spawners: Arc<dyn Fn(Terminal) -> Result<Box<dyn Spawner>> + Send + Sync>,
     /// The state directory a launch names: set for a bridge run on its own.
@@ -250,6 +263,8 @@ impl Control {
                 | Request::ProjectStar { .. }
                 | Request::RemoveWaiting { .. }
                 | Request::EditMessages { .. }
+                | Request::RestartPreview { .. }
+                | Request::UserRestart { .. }
                 | Request::ImportAliases
                 | Request::Phones
                 | Request::PhoneAccess { .. }
@@ -648,6 +663,50 @@ impl Control {
             }
             Request::EditMessages { op, items, text } => {
                 self.edit_messages(op, items, text).await?
+            }
+            Request::RestartPreview {
+                session_id,
+                role,
+                model,
+                effort,
+                flags,
+                resend,
+                prompt,
+            } => {
+                self.restart_preview(
+                    session_id,
+                    restart::Overrides {
+                        role,
+                        model,
+                        effort,
+                        flags,
+                        resend,
+                        prompt,
+                    },
+                )
+                .await?
+            }
+            Request::UserRestart {
+                session_id,
+                pid,
+                role,
+                model,
+                effort,
+                flags,
+                resend,
+                prompt,
+            } => {
+                self.user_restart(restart::Restart {
+                    session_id,
+                    pid,
+                    role,
+                    model,
+                    effort,
+                    flags,
+                    resend,
+                    prompt,
+                })
+                .await?
             }
             Request::ProjectMaster { project, name } => self.set_master(project, name).await?,
             Request::ProjectStar { dir, starred } => self.set_star(dir, starred).await?,
@@ -1087,6 +1146,15 @@ struct Bridge {
     /// empty live list says nothing about who ended, so no message is
     /// refused as sent to an ended session (REQ-038).
     discovered: bool,
+    /// Launch records, shared with `Control` (REQ-049).
+    launches: Arc<std::sync::Mutex<crate::spawn::launch::Launches>>,
+    /// Sessions being restarted, by id: their name and until when (Unix
+    /// seconds) they are away rather than ended (REQ-049 M-1).
+    /// The process it had: until a new one is listed, it is not back.
+    restarting: BTreeMap<String, (String, u64, u32)>,
+    /// Restarts that did not come back within their window, by id: the
+    /// name and when the window ended; listed for a while (REQ-049 M-2).
+    restart_failed: BTreeMap<String, (String, u64)>,
 }
 /// How long a starting daemon retries its lock (REQ-050): a client's check
 /// of the lock holds it for a moment, which must not stop the start it is
@@ -1173,6 +1241,20 @@ pub async fn run(config: Config) -> Result<()> {
     if let Err(e) = lan.start_saved().await {
         eprintln!("Networking did not start; local messaging continues: {e:#}");
     }
+    // An unreadable launches.json never blocks the bridge: restarts are
+    // then not offered (REQ-049).
+    let launches = Arc::new(std::sync::Mutex::new(
+        if config.data.join(LAUNCHES).exists() {
+            store::read_json::<crate::spawn::launch::Launches>(&config.data.join(LAUNCHES))
+                .map(|l| l.pruned(now().unwrap_or(0)))
+                .unwrap_or_else(|e| {
+                    eprintln!("Unreadable {LAUNCHES}; restarts are not offered: {e:#}");
+                    crate::spawn::launch::Launches::default()
+                })
+        } else {
+            crate::spawn::launch::Launches::default()
+        },
+    ));
     let names = Arc::new(std::sync::Mutex::new(
         if config.data.join("names.json").exists() {
             store::read_json(&config.data.join("names.json"))?
@@ -1284,6 +1366,7 @@ pub async fn run(config: Config) -> Result<()> {
         spawn_file: config.data.join("spawn.json"),
         pending: Arc::default(),
         names: names.clone(),
+        launches: launches.clone(),
         spawners: {
             let stand_in = config.terminal.clone();
             Arc::new(move |terminal| service::for_this_system(stand_in.as_deref(), terminal))
@@ -1365,6 +1448,9 @@ pub async fn run(config: Config) -> Result<()> {
         codex_waiting: BTreeMap::new(),
         taking_from_codex: BTreeSet::new(),
         discovered: false,
+        launches,
+        restarting: BTreeMap::new(),
+        restart_failed: BTreeMap::new(),
     };
     // A failed first discovery (a Codex scan timing out under load) does not
     // stop the start: as in the loop, it is logged, the bridge starts with
@@ -1471,6 +1557,10 @@ pub async fn run(config: Config) -> Result<()> {
                         eprintln!("Message {id}: {e:#}");
                     }
                 },
+                Event::Restarting{session_id,name,pid,until}=>match until {
+                    Some(until)=>{bridge.restart_failed.remove(&session_id);bridge.restarting.insert(session_id,(name,until,pid));},
+                    None=>{bridge.restarting.remove(&session_id);},
+                },
                 Event::Edit{op,items,text,codex,reply}=>{
                     if reply.send(bridge.edit(op,items,text,codex).await).is_err(){eprintln!("Page left before the edit's answer");}
                 },
@@ -1534,11 +1624,14 @@ fn codex_outcome_applies(current: Option<&str>, about: Option<&str>, edited: boo
         (Some(_), None) => true,
     }
 }
+/// The launch records' file in the data folder (REQ-049).
+const LAUNCHES: &str = "launches.json";
 /// A session as `sessions.json` remembers it: without what it waits for,
 /// which holds only while it is live (REQ-042).
 fn remembered(session: &Session) -> Session {
     Session {
         waiting_for: None,
+        restart: None,
         ..session.clone()
     }
 }
@@ -1587,6 +1680,29 @@ impl Bridge {
         store::write_json(&self.config.data.join("sessions.json"), &self.known)?;
         self.live = live.into_iter().filter(|s| !s.is_subagent()).collect();
         overlay_codex_waiting(&mut self.live, &self.codex_waiting);
+        // A restarted session that is back, or whose window ended, is no
+        // longer restarting; from then on REQ-038 applies (REQ-049 M-2).
+        let now = now()?;
+        let live: BTreeSet<(&str, u32)> = self
+            .live
+            .iter()
+            .map(|s| (s.session_id.as_str(), s.pid))
+            .collect();
+        let failed = &mut self.restart_failed;
+        self.restarting.retain(|id, (name, until, old)| {
+            // Back once listed under a process other than the one ended.
+            let back = live.iter().any(|(s, pid)| *s == id.as_str() && pid != old);
+            if !back && *until <= now {
+                eprintln!("{name} did not come back from its restart within its window");
+                failed.insert(id.clone(), (name.clone(), now));
+            }
+            !back && *until > now
+        });
+        // The page is told for a while, or until the session is live again.
+        self.restart_failed.retain(|id, (_, at)| {
+            !live.iter().any(|(s, _)| *s == id.as_str())
+                && now < *at + crate::spawn::launch::FAILED_SHOWN_SECS
+        });
         self.refuse_paused_for_ended()?;
         self.live_sessions.send_replace(self.live.clone());
         let remembered = crate::projects::remembered(self.known.values());
@@ -1618,8 +1734,25 @@ impl Bridge {
             .map_err(|_| anyhow::anyhow!("Session names are unavailable"))?;
         // A launched process that ended before it became a session is dropped.
         names.pids.retain(|pid, _| discovery::is_alive(*pid));
-        if names.apply(live, &parents, now()?) {
+        let now = now()?;
+        if names.apply(live, &parents, now) {
             store::write_json(&self.config.data.join("names.json"), &*names)?;
+        }
+        // Launch records (REQ-049): kept once a start is seen under its
+        // id; live sessions' last use refreshed hourly; 30 days after.
+        let bound = std::mem::take(&mut names.bound_records);
+        drop(names);
+        let ids: Vec<String> = live.iter().map(|s| s.session_id.clone()).collect();
+        let mut launches = self
+            .launches
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Launch records are unavailable"))?;
+        let mut next = launches.seen(&ids, now).unwrap_or_else(|| launches.clone());
+        let changed = !bound.is_empty() || next != *launches;
+        next.sessions.extend(bound);
+        if changed {
+            store::write_json(&self.config.data.join(LAUNCHES), &next)?;
+            *launches = next;
         }
         Ok(())
     }
@@ -1672,12 +1805,77 @@ impl Bridge {
             .collect();
         recent_messages.sort_by_key(|m| std::cmp::Reverse(m.created_at));
         recent_messages.truncate(10);
+        // A session being restarted is listed as restarting while it is
+        // away (REQ-049 P-2).
+        let away = self.restarting.keys().filter_map(|id| {
+            (!self.live.iter().any(|s| &s.session_id == id))
+                .then(|| self.known.get(id))
+                .flatten()
+                .map(|s| Session {
+                    status: "restarting".into(),
+                    pid: 0,
+                    socket: None,
+                    waiting_for: None,
+                    restart: None,
+                    ..s.clone()
+                })
+        });
+        // A restart that did not come back is listed so, in the session's
+        // place, for a while (REQ-049 M-2); listing only, never a target.
+        let failed = self.restart_failed.keys().filter_map(|id| {
+            (!self.live.iter().any(|s| &s.session_id == id))
+                .then(|| self.known.get(id))
+                .flatten()
+                .map(|s| Session {
+                    status: crate::spawn::launch::DID_NOT_COME_BACK.into(),
+                    pid: 0,
+                    socket: None,
+                    waiting_for: None,
+                    restart: None,
+                    ..s.clone()
+                })
+        });
+        // Whether each can be restarted (REQ-049 P-1), cheaply: its launch
+        // record and whether its process is its own.
+        let records: BTreeSet<String> = self
+            .launches
+            .lock()
+            .map(|l| l.sessions.keys().cloned().collect())
+            .unwrap_or_default();
+        let listed = self.live.iter().map(|s| {
+            let shared = s.pid <= 1 || self.live.iter().filter(|o| o.pid == s.pid).count() > 1;
+            let view = match crate::spawn::launch::listed_restart(
+                &s.name,
+                records.contains(&s.session_id),
+                shared,
+            ) {
+                Ok(()) => discovery::RestartView {
+                    ok: Some(true),
+                    refused: None,
+                },
+                Err(why) => discovery::RestartView {
+                    ok: None,
+                    refused: Some(why.to_string()),
+                },
+            };
+            match self.restarting.get(&s.session_id) {
+                // Its old process may still be listed until discovery runs.
+                Some(_) => Session {
+                    status: "restarting".into(),
+                    restart: None,
+                    ..s.clone()
+                },
+                None => Session {
+                    restart: Some(view),
+                    ..s.clone()
+                },
+            }
+        });
         let reply = Reply::Sessions {
-            sessions: self
-                .live
-                .iter()
+            sessions: listed
+                .chain(away)
+                .chain(failed)
                 .filter(|s| project.as_ref().is_none_or(|p| s.matches_project(p)))
-                .cloned()
                 .collect(),
             recent_messages,
             unavailable_hosts: Vec::new(),
@@ -1815,6 +2013,7 @@ impl Bridge {
                 kind: "session".into(),
                 host: Some(from.label.to_string()),
                 waiting_for: None,
+                restart: None,
                 pid: 0,
                 socket: None,
             },
@@ -2063,7 +2262,9 @@ impl Bridge {
             | Request::PhoneUnpair { .. }
             | Request::PhoneMode { .. }
             | Request::PhoneSendAsUser { .. }
-            | Request::EditMessages { .. } => {
+            | Request::EditMessages { .. }
+            | Request::RestartPreview { .. }
+            | Request::UserRestart { .. } => {
                 anyhow::bail!("Handled outside the message loop")
             }
             // The user removes a waiting message (REQ-035): it is marked
@@ -2251,7 +2452,8 @@ impl Bridge {
                 let known = self.known.get(&recipient);
                 let local = known.is_none_or(|s| s.host.is_none());
                 let live = self.live.iter().any(|s| s.session_id == recipient);
-                (local && !live).then(|| {
+                let away = self.restarting.contains_key(&recipient);
+                (local && !live && !away).then(|| {
                     (
                         m.message_id,
                         known.map_or_else(|| recipient.clone(), |s| s.name.clone()),
@@ -2297,6 +2499,14 @@ impl Bridge {
                     }
                 },
             );
+        }
+        // A session being restarted is away, not ended (REQ-049 M-1): its
+        // messages wait for it, also while its old process is still listed.
+        if let Some((name, until, _)) = self.restarting.get(&message.recipient.to_string())
+            && crate::spawn::launch::restarting(Some(*until), now()?)
+        {
+            let reason = format!("{name} is restarting");
+            return self.set_delivery(id, Delivery::Pending { reason });
         }
         let Some(target) = self
             .live

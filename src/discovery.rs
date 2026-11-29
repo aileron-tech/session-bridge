@@ -25,6 +25,10 @@ pub struct Session {
     /// tell (REQ-042).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_for: Option<String>,
+    /// For a local session: whether the user can restart it, or why not
+    /// (REQ-049), from its launch record, host and process only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart: Option<RestartView>,
     #[serde(skip)]
     pub pid: u32,
     #[serde(skip)]
@@ -46,6 +50,7 @@ impl Session {
             kind: "user".into(),
             host: None,
             waiting_for: None,
+            restart: None,
             pid: 0,
             socket: None,
         }
@@ -142,9 +147,20 @@ pub fn parse_codex_record(raw: &str, pid: u32) -> Result<Session> {
         kind: kind.into(),
         host: None,
         waiting_for: None,
+        restart: None,
         pid,
         socket: None,
     })
+}
+
+/// Whether a listed session can be restarted (REQ-049): `{"ok": true}` or
+/// `{"refused": "<why>"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestartView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ok: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 /// The longest waiting label, in characters (REQ-042).

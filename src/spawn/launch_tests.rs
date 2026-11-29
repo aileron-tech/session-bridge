@@ -1,0 +1,191 @@
+use super::*;
+use proptest::prelude::*;
+
+fn words(list: &[&str]) -> Vec<String> {
+    list.iter().map(|w| (*w).to_owned()).collect()
+}
+
+/* REQ-049: AC-1: a Claude resume is the run arguments, `--resume <id>`
+and `-n <name>`, with the prompt only when it is re-sent; a Codex resume is
+`resume`, the run arguments in `codex resume`'s spelling (no --yolo), the
+thread, and the prompt only when re-sent; every value is its own argument. */
+#[test]
+fn builds_resume_arguments_for_both_agents() {
+    let id = Uuid::nil();
+    let claude = Resume::Claude {
+        session: id,
+        name: "mono-qa-1".into(),
+    };
+    let run = words(&["--disallowedTools", "AskUserQuestion", "--model", "opus"]);
+    assert_eq!(
+        resume_argv(&claude, &run, None),
+        words(&[
+            "--disallowedTools",
+            "AskUserQuestion",
+            "--model",
+            "opus",
+            "--resume",
+            &id.to_string(),
+            "-n",
+            "mono-qa-1"
+        ])
+    );
+    let prompt = "Check it again; 'quoted' \"too\"";
+    assert_eq!(
+        resume_argv(&claude, &run, Some(prompt)).last().unwrap(),
+        prompt
+    );
+    let codex = Resume::Codex { thread: id };
+    let run = words(&["--remote", "unix://", "--yolo", "-m", "gpt-5"]);
+    assert_eq!(
+        resume_argv(&codex, &run, None),
+        words(&[
+            "resume",
+            "--remote",
+            "unix://",
+            "--dangerously-bypass-approvals-and-sandbox",
+            "-m",
+            "gpt-5",
+            &id.to_string()
+        ])
+    );
+    let with = resume_argv(&codex, &run, Some("again"));
+    assert_eq!(with.last().unwrap(), "again");
+    assert_eq!(with[with.len() - 2], id.to_string());
+}
+
+/* REQ-049: L-1: records are dropped 30 days after their session was last
+seen; a live session's last_seen is refreshed at most hourly. */
+#[test]
+fn keeps_records_for_30_days_and_refreshes_hourly() {
+    let record = |seen| LaunchRecord {
+        agent: Agent::Claude,
+        role: "qa".into(),
+        model: None,
+        effort: None,
+        by_user: true,
+        flags: String::new(),
+        cwd: "/w/mono".into(),
+        name: "mono-qa-1".into(),
+        prompt: "go".into(),
+        last_seen: seen,
+    };
+    let launches = Launches {
+        sessions: [
+            ("claude:a".to_owned(), record(1000)),
+            ("claude:b".to_owned(), record(0)),
+        ]
+        .into(),
+    };
+    let later = KEEP_SECONDS + 10;
+    assert_eq!(launches.pruned(later).sessions.len(), 1);
+    let refreshed = launches.seen(&["claude:a".into()], later).unwrap();
+    assert_eq!(refreshed.sessions["claude:a"].last_seen, later);
+    assert!(!refreshed.sessions.contains_key("claude:b"));
+    assert_eq!(
+        refreshed.seen(&["claude:a".into()], later + 10),
+        None,
+        "not again within the hour"
+    );
+    assert!(
+        refreshed
+            .seen(&["claude:a".into()], later + SEEN_EVERY)
+            .is_some()
+    );
+}
+
+/* REQ-049: P-1: the no-launch-record reason says exactly why. */
+#[test]
+fn says_why_a_session_cannot_restart() {
+    assert_eq!(
+        RestartRefusal::NoRecord.to_string(),
+        "No launch record: this session was started before restarts existed, or not by the bridge, so its start arguments are not known."
+    );
+    assert_eq!(
+        RestartRefusal::Paired {
+            name: "x".into(),
+            host: "laptop-b".into()
+        }
+        .to_string(),
+        "x is on laptop-b; restart it there"
+    );
+}
+
+proptest! {
+    /* REQ-049: AC-3: a session that is not live is restarting exactly
+    within its window: its messages wait before the deadline and it has
+    ended (REQ-038) from the deadline on. */
+    #[test]
+    fn the_restarting_window_ends_at_its_deadline(start in 0u64..1_000_000, after in 0u64..400) {
+        let until = start + RESTART_WINDOW_SECS;
+        let now = start + after;
+        prop_assert_eq!(restarting(Some(until), now), after < RESTART_WINDOW_SECS);
+        prop_assert!(!restarting(None, now));
+    }
+}
+
+/* REQ-049: P-1: a listing offers a restart for a session with a launch
+record in a process of its own, and says why not otherwise. */
+#[test]
+fn lists_whether_a_session_can_restart() {
+    assert_eq!(listed_restart("a", true, false), Ok(()));
+    assert_eq!(
+        listed_restart("a", false, false),
+        Err(RestartRefusal::NoRecord)
+    );
+    assert_eq!(
+        listed_restart("a", true, true),
+        Err(RestartRefusal::SharedProcess("a".into()))
+    );
+}
+
+/* REQ-049: R-6 (review finding 2): a restart's model and effort are the
+dialog's when given ("" is no pick: the new role's default, else the
+agent's); left alone, the record's value only when it was picked at the
+start, so a value the old role's defaults gave yields to the new role's. */
+#[test]
+fn a_restart_keeps_only_picks_made_at_the_start() {
+    use crate::spawn::choice::{self, RoleDefaults, Source};
+    let picked = |value: &str, source| Chosen {
+        value: value.into(),
+        source,
+    };
+    let from_role = picked("old-model", Source::Role);
+    let from_spawn = picked("own-model", Source::Spawn);
+    assert_eq!(restart_pick(None, Some(&from_role)), None);
+    assert_eq!(
+        restart_pick(None, Some(&from_spawn)),
+        Some("own-model".into())
+    );
+    assert_eq!(restart_pick(None, None), None);
+    assert_eq!(restart_pick(Some(String::new()), Some(&from_spawn)), None);
+    assert_eq!(
+        restart_pick(Some("given".into()), Some(&from_role)),
+        Some("given".into())
+    );
+
+    // Restarted with another role: its default, from the role.
+    let reviewer =
+        RoleDefaults::parse(None, (Some("new-model"), Some("low")), (None, None)).unwrap();
+    let model = restart_pick(None, Some(&from_role));
+    let effort = restart_pick(None, Some(&picked("high", Source::Role)));
+    let choice = choice::resolve(
+        Some(Agent::Claude),
+        model.as_deref(),
+        effort.as_deref(),
+        &reviewer,
+    )
+    .unwrap();
+    let (model, effort) = Chosen::of(&choice);
+    assert_eq!(model, Some(picked("new-model", Source::Role)));
+    assert_eq!(effort, Some(picked("low", Source::Role)));
+    // An explicit model stays the start's own pick.
+    let choice = choice::resolve(
+        Some(Agent::Claude),
+        restart_pick(Some("mine".into()), Some(&from_role)).as_deref(),
+        None,
+        &reviewer,
+    )
+    .unwrap();
+    assert_eq!(Chosen::of(&choice).0, Some(picked("mine", Source::Spawn)));
+}

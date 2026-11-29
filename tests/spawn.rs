@@ -4,7 +4,7 @@
 //! session record; a Codex rollout file held open).
 #![cfg(unix)]
 use session_bridge::{
-    discovery::Session,
+    discovery::{self, Session},
     protocol::{Reply, Request},
     spawn::{Agent, choice::Source},
 };
@@ -18,10 +18,17 @@ const TERMINAL: &str = "#!/bin/sh\n# Stand-in terminal: <title> <command...>, ru
 
 const CLAUDE: &str = r#"#!/usr/bin/env python3
 # Stand-in Claude: claude -n <name> <prompt>; records itself as a live session.
-import json, os, sys, time, uuid
-# claude [flags] -n <name> <prompt>; the flags are recorded for the test.
+import json, os, signal, sys, time, uuid
+# claude [flags] [--resume <id>] -n <name> [<prompt>]; the flags are recorded
+# for the test. A resume keeps the session id; a *-stubborn-* session
+# ignores SIGTERM (REQ-049).
 args = sys.argv[1:]
-name, prompt = args[args.index("-n") + 1], args[-1]
+at = args.index("-n")
+name = args[at + 1]
+prompt = args[at + 2] if len(args) > at + 2 else ""
+session = args[args.index("--resume") + 1] if "--resume" in args else str(uuid.uuid4())
+if "-stubborn-" in name:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 # Like Claude: CLAUDE_CONFIG_DIR, else ~/.claude. Record whether it was set:
 # a launch drops it when it only names the default folder.
 home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.environ["HOME"], ".claude")
@@ -33,7 +40,7 @@ with open(os.path.join(home, "prompts", name + ".txt"), "w") as f:
     f.write(prompt)
 with open(os.path.join(home, "prompts", name + ".args"), "w") as f:
     f.write(json.dumps(args[: args.index("-n")]))
-record = {"pid": os.getpid(), "sessionId": str(uuid.uuid4()), "cwd": os.getcwd(),
+record = {"pid": os.getpid(), "sessionId": session, "cwd": os.getcwd(),
           "messagingSocketPath": inbox, "name": name, "status": "idle", "kind": "interactive"}
 with open(os.path.join(home, "sessions", f"{os.getpid()}.json"), "w") as f:
     json.dump(record, f)
@@ -49,11 +56,19 @@ if len(sys.argv) > 1 and sys.argv[1] == "queue":
     sys.exit(0)
 # Like Codex: CODEX_HOME, else ~/.codex.
 home = os.environ.get("CODEX_HOME") or os.path.join(os.environ["HOME"], ".codex")
-with open(os.path.join(home, "prompts.txt"), "a") as f:
-    f.write(sys.argv[-1] + "\n")
+# `codex resume [flags] <thread> [<prompt>]` continues that thread (REQ-049).
+thread = str(uuid.uuid4())
+if len(sys.argv) > 1 and sys.argv[1] == "resume":
+    ids = [a for a in sys.argv[2:] if len(a) == 36 and a.count("-") == 4]
+    thread = ids[0]
+    with open(os.path.join(home, "resumes.txt"), "a") as f:
+        f.write(json.dumps(sys.argv[1:]) + "\n")
+else:
+    with open(os.path.join(home, "prompts.txt"), "a") as f:
+        f.write(sys.argv[-1] + "\n")
 path = os.path.join(home, "sessions", f"rollout-{os.getpid()}.jsonl")
 rollout = open(path, "w")
-rollout.write(json.dumps({"type": "session_meta", "payload": {"id": str(uuid.uuid4()), "cwd": os.getcwd(), "source": "cli"}}) + "\n")
+rollout.write(json.dumps({"type": "session_meta", "payload": {"id": thread, "cwd": os.getcwd(), "source": "cli"}}) + "\n")
 rollout.flush()
 while True:
     time.sleep(1)
@@ -1050,4 +1065,476 @@ async fn role_defaults_choose_the_agent_model_and_effort() {
         roles["defaults"]["qa"]["claude"]["model"], "opus",
         "{roles}"
     );
+}
+
+/* REQ-049: AC-2, AC-4..AC-6, AC-8..AC-10: the user restarts a Claude and a
+Codex session the bridge started: the same session id and name, the role
+as chosen, the launch record updated, the prompt passed only when re-sent;
+a stale process id is a conflict, a session that ignores SIGTERM is left as
+it was, the control socket is refused, and a session without a launch
+record says why. */
+#[tokio::test]
+async fn the_user_restarts_a_started_session() {
+    let mut node = Node::new("rs", None);
+    let home = node.home.path().to_path_buf();
+    let (tools, logs, work) = (
+        home.join("tools"),
+        home.join("logs"),
+        home.join("work").join("mono"),
+    );
+    for dir in [
+        &tools,
+        &logs,
+        &work,
+        &home.join(".claude/prompts"),
+        &home.join(".codex/sessions"),
+    ] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    node.env.extend([
+        (
+            "SESSION_BRIDGE_TERMINAL".into(),
+            script(&tools.join("terminal"), TERMINAL),
+        ),
+        (
+            "SESSION_BRIDGE_CLAUDE_BIN".into(),
+            script(&tools.join("claude"), CLAUDE),
+        ),
+        (
+            "SESSION_BRIDGE_CODEX_BIN".into(),
+            script(&tools.join("codex"), CODEX),
+        ),
+        ("SB_TEST_LOGS".into(), logs.display().to_string()),
+    ]);
+    fs::set_permissions(home.join(".claude"), fs::Permissions::from_mode(0o700)).unwrap();
+    let _cleanup = Cleanup(tools.clone());
+    node.start().await;
+    let page = AdminPage::open(&node).await;
+    for role in ["qa", "stubborn"] {
+        page.ok(serde_json::json!({"method": "save_role", "name": role, "prompt": "Test it."}))
+            .await;
+    }
+    page.ok(
+        serde_json::json!({"method": "spawn", "project": work, "agent": "claude", "role": "qa"}),
+    )
+    .await;
+    let first = live(&node, "mono-qa-1").await;
+    let preview = page
+        .ok(serde_json::json!({"method": "restart_preview", "session_id": first.session_id}))
+        .await;
+    assert_eq!(preview["record"]["role"], "qa", "{preview}");
+    assert!(
+        preview["args"].as_str().unwrap().contains(&format!(
+            "--resume {}",
+            first.session_id.trim_start_matches("claude:")
+        )),
+        "{preview}"
+    );
+    let pid = preview["pid"].clone();
+    // The listing says a restart is possible; a failing override comes back
+    // as the restart's own error, not as a failed call.
+    let listed = page
+        .ok(serde_json::json!({"method": "list", "sender": null, "project": null}))
+        .await;
+    let row = listed["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["session_id"] == first.session_id.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(row["restart"], serde_json::json!({"ok": true}), "{row}");
+    let bad_flag = page
+        .ok(
+            serde_json::json!({"method": "restart_preview", "session_id": first.session_id,
+            "flags": "--strict-mcp-config"}),
+        )
+        .await;
+    assert!(bad_flag["error"].as_str().is_some(), "{bad_flag}");
+    let edited = page
+        .ok(
+            serde_json::json!({"method": "restart_preview", "session_id": first.session_id,
+            "resend": true, "prompt": "Shown again"}),
+        )
+        .await;
+    assert!(
+        edited["args"].as_str().unwrap().ends_with("'Shown again'"),
+        "{edited}"
+    );
+
+    // AC-9: only the admin page.
+    let refused = node
+        .rpc(Request::UserRestart {
+            session_id: first.session_id.clone(),
+            pid: first.pid,
+            role: "qa".into(),
+            model: None,
+            effort: None,
+            flags: String::new(),
+            resend: false,
+            prompt: None,
+        })
+        .await;
+    assert!(error(refused).contains("Only the admin page"));
+    // AC-2: a stale process id is a conflict, and nothing happens.
+    let (status, _) = page
+        .call(
+            serde_json::json!({"method": "user_restart", "session_id": first.session_id,
+            "pid": 1, "role": "qa"}),
+        )
+        .await;
+    assert_eq!(status, 409);
+    let (_, bad) = page
+        .call(
+            serde_json::json!({"method": "user_restart", "session_id": first.session_id,
+            "pid": pid, "role": "qa", "flags": "--strict-mcp-config"}),
+        )
+        .await;
+    assert_eq!(bad["result"], "error", "{bad}");
+    // A listing does not carry process ids; the preview does.
+    let pid_of = async |id: &str| -> u32 {
+        page.ok(serde_json::json!({"method": "restart_preview", "session_id": id}))
+            .await["pid"]
+            .as_u64()
+            .unwrap_or(0) as u32
+    };
+    let first_pid = pid.as_u64().unwrap() as u32;
+    assert!(discovery::is_alive(first_pid), "nothing was signalled");
+
+    // AC-4, AC-6: a restart without the prompt, then one with an edited prompt.
+    let restarted = page
+        .ok(
+            serde_json::json!({"method": "user_restart", "session_id": first.session_id,
+            "pid": pid, "role": "qa"}),
+        )
+        .await;
+    assert_eq!(restarted["name"], "mono-qa-1", "{restarted}");
+    let again = eventually("back under the same id", async || {
+        let back = local(&node)
+            .await
+            .into_iter()
+            .find(|s| s.session_id == first.session_id && s.status != "restarting")?;
+        let now = pid_of(&first.session_id).await;
+        (now != 0 && now != first_pid).then_some(back)
+    })
+    .await;
+    assert!(!discovery::is_alive(first_pid), "the old process ended");
+    assert_eq!(again.name, "mono-qa-1");
+    let args: Vec<String> = serde_json::from_str(
+        &fs::read_to_string(home.join(".claude/prompts/mono-qa-1.args")).unwrap(),
+    )
+    .unwrap();
+    assert!(args.contains(&"--resume".to_owned()), "{args:?}");
+    assert_eq!(
+        fs::read_to_string(home.join(".claude/prompts/mono-qa-1.txt")).unwrap(),
+        "",
+        "no prompt unless re-sent"
+    );
+    let pid = page
+        .ok(serde_json::json!({"method": "restart_preview", "session_id": first.session_id}))
+        .await["pid"]
+        .clone();
+    page.ok(
+        serde_json::json!({"method": "user_restart", "session_id": first.session_id, "pid": pid,
+        "role": "stubborn", "resend": true, "prompt": "Look again, carefully."}),
+    )
+    .await;
+    eventually("the edited prompt", async || {
+        (fs::read_to_string(home.join(".claude/prompts/mono-qa-1.txt")).ok()?
+            == "Look again, carefully.")
+            .then_some(())
+    })
+    .await;
+    let roles = page.ok(serde_json::json!({"method": "roles"})).await;
+    assert_eq!(roles["assignments"]["mono-qa-1"], "stubborn", "{roles}");
+    let launches: serde_json::Value =
+        serde_json::from_slice(&fs::read(node.data().join("launches.json")).unwrap()).unwrap();
+    assert_eq!(launches["sessions"][&first.session_id]["role"], "stubborn");
+    assert_eq!(
+        launches["sessions"][&first.session_id]["prompt"],
+        "Look again, carefully."
+    );
+
+    // AC-5: Codex resumes its thread.
+    page.ok(
+        serde_json::json!({"method": "spawn", "project": work, "agent": "codex", "role": "qa"}),
+    )
+    .await;
+    let codex = live(&node, "mono-qa-2").await;
+    let codex_pid = pid_of(&codex.session_id).await;
+    page.ok(serde_json::json!({"method": "user_restart", "session_id": codex.session_id, "pid": codex_pid, "role": "qa"})).await;
+    let thread = codex.session_id.trim_start_matches("codex:").to_owned();
+    eventually("codex resumed", async || {
+        let resumes = fs::read_to_string(home.join(".codex/resumes.txt")).ok()?;
+        resumes.contains(&thread).then_some(())
+    })
+    .await;
+    eventually("codex back under its thread", async || {
+        local(&node)
+            .await
+            .into_iter()
+            .find(|s| s.session_id == codex.session_id && s.status != "restarting")?;
+        let now = pid_of(&codex.session_id).await;
+        (now != 0 && now != codex_pid).then_some(())
+    })
+    .await;
+
+    // AC-8: a session that ignores SIGTERM is left as it was.
+    page.ok(serde_json::json!({"method": "spawn", "project": work, "agent": "claude", "role": "stubborn"})).await;
+    let stubborn = live(&node, "mono-stubborn-1").await;
+    let stubborn_pid = pid_of(&stubborn.session_id).await;
+    let (_, kept) = page
+        .call(serde_json::json!({"method": "user_restart", "session_id": stubborn.session_id, "pid": stubborn_pid, "role": "stubborn"}))
+        .await;
+    assert!(
+        kept["message"]
+            .as_str()
+            .unwrap()
+            .contains("did not exit within 10 s"),
+        "{kept}"
+    );
+    assert!(discovery::is_alive(stubborn_pid));
+    assert_eq!(
+        pid_of(&stubborn.session_id).await,
+        stubborn_pid,
+        "still the same, live"
+    );
+    unsafe { libc::kill(stubborn_pid as i32, libc::SIGKILL) };
+
+    // AC-10: a session the bridge did not start has no launch record.
+    let id = uuid::Uuid::new_v4();
+    let inbox = home.join(".claude/inbox-own");
+    fs::write(&inbox, "").unwrap();
+    fs::write(home.join(".claude/sessions/own.json"), serde_json::json!({"pid": std::process::id(), "sessionId": id,
+        "cwd": work, "messagingSocketPath": inbox, "name": "own", "status": "idle", "kind": "interactive"}).to_string()).unwrap();
+    live(&node, "own").await;
+    let none = page
+        .ok(serde_json::json!({"method": "restart_preview", "session_id": format!("claude:{id}")}))
+        .await;
+    assert!(
+        none["refused"]
+            .as_str()
+            .unwrap()
+            .starts_with("No launch record:"),
+        "{none}"
+    );
+    let listed = page
+        .ok(serde_json::json!({"method": "list", "sender": null, "project": null}))
+        .await;
+    let own = listed["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "own")
+        .unwrap()
+        .clone();
+    assert!(
+        own["restart"]["refused"]
+            .as_str()
+            .unwrap()
+            .starts_with("No launch record:"),
+        "{own}"
+    );
+    node.stop().await;
+}
+
+/* REQ-049: AC-7, M-1, M-2: while a restarted session is away its messages
+wait as "<name> is restarting" and the listing shows it restarting; once
+it is back they are no longer held for the restart; a restart that does
+not come back within its window has its messages refused as ended and is
+listed as "did not come back"; a restart that fails after the session
+ended (its launch record cannot be written) says so, opens no terminal and
+holds no message for the window. */
+#[tokio::test]
+async fn messages_wait_for_a_restarting_session() {
+    let mut node = Node::new("rw", None);
+    let home = node.home.path().to_path_buf();
+    let (tools, logs, work) = (
+        home.join("tools"),
+        home.join("logs"),
+        home.join("work").join("mono"),
+    );
+    for dir in [
+        &tools,
+        &logs,
+        &work,
+        &home.join(".claude/prompts"),
+        &home.join(".codex/sessions"),
+    ] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    node.env.extend([
+        (
+            "SESSION_BRIDGE_TERMINAL".into(),
+            script(&tools.join("terminal"), TERMINAL),
+        ),
+        (
+            "SESSION_BRIDGE_CLAUDE_BIN".into(),
+            script(&tools.join("claude"), CLAUDE),
+        ),
+        (
+            "SESSION_BRIDGE_CODEX_BIN".into(),
+            script(&tools.join("codex"), CODEX),
+        ),
+        ("SB_TEST_LOGS".into(), logs.display().to_string()),
+        ("SESSION_BRIDGE_TEST_RESTART_WINDOW_SECS".into(), "8".into()),
+    ]);
+    fs::set_permissions(home.join(".claude"), fs::Permissions::from_mode(0o700)).unwrap();
+    let _cleanup = Cleanup(tools.clone());
+    node.start().await;
+    let page = AdminPage::open(&node).await;
+    page.ok(serde_json::json!({"method": "save_role", "name": "hold", "prompt": "Wait."}))
+        .await;
+    // A *-hold-* session's terminal only records its launch: the test runs it.
+    // Detached, as a terminal runs it, so an ended one does not linger
+    // as this test's zombie.
+    let run_held = || {
+        let held: Vec<String> = fs::read_to_string(logs.join("held"))
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let status = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg("\"$@\" >/dev/null 2>&1 </dev/null &")
+            .arg("sh")
+            .args(&held)
+            .envs(node.env.iter().map(|(k, v)| (k, v)))
+            .env("HOME", &home)
+            .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
+            .env("CODEX_HOME", home.join(".codex"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    let pid_of = async |id: &str| -> u64 {
+        page.ok(serde_json::json!({"method": "restart_preview", "session_id": id}))
+            .await["pid"]
+            .as_u64()
+            .unwrap_or(0)
+    };
+    // The terminal may record a launch after the start's answer: wait for
+    // this start's own line before running it.
+    let held_launch = async || {
+        eventually("the held launch", async || {
+            fs::read_to_string(logs.join("held")).ok()
+        })
+        .await;
+    };
+    // Each live before the next start: a start names itself from the
+    // sessions listed and the launches not yet claimed.
+    for n in 1..=3 {
+        let _ = fs::remove_file(logs.join("held"));
+        page.ok(serde_json::json!({"method": "spawn", "project": work, "agent": "claude", "role": "hold"})).await;
+        held_launch().await;
+        run_held();
+        live(&node, &format!("mono-hold-{n}")).await;
+    }
+    let back = live(&node, "mono-hold-1").await;
+    let gone = live(&node, "mono-hold-2").await;
+    let broken = live(&node, "mono-hold-3").await;
+    let send = async |session: &str| -> String {
+        page.ok(serde_json::json!({"method": "user_send", "session_id": session, "message": "while away"}))
+            .await["receipt"]["message_id"].as_str().unwrap().to_owned()
+    };
+    let delivery = async |id: &str| -> serde_json::Value {
+        page.ok(serde_json::json!({"method": "messages"})).await["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["message_id"] == id)
+            .unwrap()["delivery"]
+            .clone()
+    };
+
+    // One comes back: its message waits as restarting, then no longer.
+    let pid = pid_of(&back.session_id).await;
+    let _ = fs::remove_file(logs.join("held"));
+    page.ok(serde_json::json!({"method": "user_restart", "session_id": back.session_id, "pid": pid, "role": "hold"})).await;
+    let waiting = send(&back.session_id).await;
+    assert_eq!(
+        delivery(&waiting).await["reason"],
+        "mono-hold-1 is restarting"
+    );
+    let listed = local(&node)
+        .await
+        .into_iter()
+        .find(|s| s.session_id == back.session_id)
+        .unwrap();
+    assert_eq!(listed.status, "restarting");
+    held_launch().await;
+    run_held();
+    eventually("back and no longer held for the restart", async || {
+        let d = delivery(&waiting).await;
+        (d["reason"] != "mono-hold-1 is restarting").then_some(d)
+    })
+    .await;
+    assert_ne!(
+        delivery(&waiting).await["state"],
+        "refused",
+        "never refused for having ended"
+    );
+
+    // One does not come back: after its window its message is refused.
+    let pid = pid_of(&gone.session_id).await;
+    let _ = fs::remove_file(logs.join("held"));
+    page.ok(serde_json::json!({"method": "user_restart", "session_id": gone.session_id, "pid": pid, "role": "hold"})).await;
+    let lost = send(&gone.session_id).await;
+    assert_eq!(delivery(&lost).await["reason"], "mono-hold-2 is restarting");
+    let refused = eventually("refused after the window", async || {
+        let d = delivery(&lost).await;
+        (d["state"] == "refused").then_some(d)
+    })
+    .await;
+    assert!(
+        refused["reason"].as_str().unwrap().contains("has ended"),
+        "{refused}"
+    );
+    let listed = eventually("listed as not come back", async || {
+        local(&node)
+            .await
+            .into_iter()
+            .find(|s| s.session_id == gone.session_id && s.status == "did not come back")
+    })
+    .await;
+    assert!(listed.restart.is_none(), "{listed:?}");
+
+    // A restart that fails once the session has ended: the window ends at
+    // once, so its messages are not held as restarting.
+    let records = node.data().join("launches.json");
+    fs::remove_file(&records).unwrap();
+    fs::create_dir(&records).unwrap();
+    held_launch().await;
+    let held_before = fs::read_to_string(logs.join("held")).unwrap();
+    let pid = pid_of(&broken.session_id).await;
+    let (_, failed) = page
+        .call(serde_json::json!({"method": "user_restart", "session_id": broken.session_id, "pid": pid, "role": "hold"}))
+        .await;
+    assert!(
+        failed["message"]
+            .as_str()
+            .unwrap()
+            .contains("mono-hold-3 ended and did not restart"),
+        "{failed}"
+    );
+    assert_eq!(
+        fs::read_to_string(logs.join("held")).unwrap(),
+        held_before,
+        "no terminal opened"
+    );
+    let after = send(&broken.session_id).await;
+    assert_ne!(
+        delivery(&after).await["reason"],
+        "mono-hold-3 is restarting"
+    );
+    let refused = eventually("refused as ended", async || {
+        let d = delivery(&after).await;
+        (d["state"] == "refused").then_some(d)
+    })
+    .await;
+    assert!(
+        refused["reason"].as_str().unwrap().contains("has ended"),
+        "{refused}"
+    );
+    node.stop().await;
 }

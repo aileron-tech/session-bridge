@@ -350,6 +350,7 @@ pub(super) async fn discover_claude(sources: &Sources) -> Result<Vec<Session>> {
                 kind: record.kind.unwrap_or_else(|| "session".into()),
                 host: None,
                 waiting_for,
+                restart: None,
                 pid: record.pid,
                 socket: Some(socket),
             });

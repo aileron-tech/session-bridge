@@ -24,15 +24,21 @@ use uuid::Uuid;
 pub(super) struct Pending {
     /// The agent, model and effort resolved at the start (REQ-045): what
     /// the launch runs is what the start reported.
-    choice: RunChoice,
+    pub(super) choice: RunChoice,
     /// Started by the user (page, CLI): runs with the user's run settings.
-    by_user: bool,
-    cwd: PathBuf,
-    name: String,
-    prompt: String,
-    opened: Instant,
+    pub(super) by_user: bool,
+    pub(super) cwd: PathBuf,
+    pub(super) name: String,
+    pub(super) prompt: String,
+    pub(super) opened: Instant,
+    /// The role it starts with, for its launch record (REQ-049).
+    pub(super) role: String,
+    /// The start's own extra flags (REQ-049; empty for a plain start).
+    pub(super) flags: String,
+    /// A restart: the conversation it continues (REQ-049).
+    pub(super) resume: Option<spawn::launch::ResumeLaunch>,
 }
-const CLAIM_WINDOW: Duration = Duration::from_secs(120);
+pub(super) const CLAIM_WINDOW: Duration = Duration::from_secs(120);
 
 /// A start as asked (REQ-028, REQ-045): see `Request::Spawn`.
 pub(super) struct Start {
@@ -200,6 +206,9 @@ impl Control {
                     name: name.clone(),
                     prompt,
                     opened: Instant::now(),
+                    role: role.name.clone(),
+                    flags: String::new(),
+                    resume: None,
                 },
             );
             name
@@ -387,29 +396,50 @@ impl Control {
             .remove(&token)
             .filter(|p| p.opened.elapsed() < CLAIM_WINDOW)
             .context("This launch is unknown or expired; start the session again")?;
-        self.names
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Session names are unavailable"))?
-            .pids
-            .insert(
-                pid,
-                spawn::Launched {
-                    name: pending.name.clone(),
-                    claimed_at: super::now()?,
-                },
-            );
+        let now = super::now()?;
+        // A restart keeps its session id, name and record (REQ-049); a new
+        // start is named, and recorded once its session is seen.
+        if pending.resume.is_none() {
+            let (model, effort) = crate::protocol::Chosen::of(&pending.choice);
+            self.names
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Session names are unavailable"))?
+                .pids
+                .insert(
+                    pid,
+                    spawn::Launched {
+                        name: pending.name.clone(),
+                        claimed_at: now,
+                        record: Some(Box::new(spawn::launch::LaunchRecord {
+                            agent: pending.choice.agent(),
+                            role: pending.role.clone(),
+                            model,
+                            effort,
+                            by_user: pending.by_user,
+                            flags: pending.flags.clone(),
+                            cwd: pending.cwd.clone(),
+                            name: pending.name.clone(),
+                            prompt: pending.prompt.clone(),
+                            last_seen: now,
+                        })),
+                    },
+                );
+        }
         let settings = self.spawn_settings.lock().await.clone();
+        let mut run_args = spawn::run_args(
+            &settings,
+            pending.by_user,
+            self.app_server(),
+            &pending.choice,
+        )?;
+        run_args.extend(spawn::split_flags(&pending.flags)?);
         Ok(Reply::Launch {
-            run_args: spawn::run_args(
-                &settings,
-                pending.by_user,
-                self.app_server(),
-                &pending.choice,
-            )?,
+            run_args,
             agent: pending.choice.agent(),
             cwd: pending.cwd,
             name: pending.name,
             prompt: pending.prompt,
+            resume: pending.resume,
         })
     }
 
@@ -542,7 +572,7 @@ impl Control {
     /// asks (REQ-034); admin page only.
     /// The user's Codex app server is there: a Codex session started now
     /// would run on it (`--remote`), as decided again at launch.
-    fn app_server(&self) -> bool {
+    pub(super) fn app_server(&self) -> bool {
         crate::codex_wake::control_socket(&self.codex_home).exists()
     }
     pub(super) async fn import_aliases(&self) -> Result<Reply> {

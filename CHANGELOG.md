@@ -7,6 +7,11 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Changes
 
+- Restart button on the admin page for a session the bridge started: it
+  resumes the same conversation under the same session id, with the role,
+  model, effort, flags and first prompt you choose (the prompt is re-sent
+  only when you tick it); messages wait while it restarts. Start arguments
+  are kept in `launches.json` for 30 days.
 - Requirements export and import: `session-bridge requirements export`
   prints the project's requirements as a Markdown register, or writes it
   with `--out` for a baseline in git; `requirements import <file>` moves a

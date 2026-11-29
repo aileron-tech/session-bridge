@@ -75,6 +75,12 @@ fn only_root_sessions_manage_sessions_and_never_root() {
         may_spawn(ROOT_IN_MONO, "mono", "reviewer", ROOT_LIMIT),
         Err(SpawnError::TooMany("mono".into(), ROOT_LIMIT))
     );
+    // The limit pinned: 15 live sessions may start one more, 16 may not.
+    assert_eq!(may_spawn(ROOT_IN_MONO, "mono", "reviewer", 15), Ok(()));
+    assert_eq!(
+        may_spawn(ROOT_IN_MONO, "mono", "reviewer", 16),
+        Err(SpawnError::TooMany("mono".into(), 16))
+    );
     assert_eq!(
         may_close(ROOT_IN_MONO, "mono", Some("root")),
         Err(SpawnError::CloseRoot)
@@ -240,6 +246,7 @@ fn session(id: &str, pid: u32, kind: &str) -> crate::discovery::Session {
         kind: kind.into(),
         host: None,
         waiting_for: None,
+        restart: None,
         pid,
         socket: None,
     }
@@ -256,6 +263,7 @@ fn binds_launched_processes_to_their_sessions() {
         Launched {
             name: "mono-qa-1".into(),
             claimed_at: 1_000,
+            record: None,
         },
     );
     names.pids.insert(
@@ -263,6 +271,7 @@ fn binds_launched_processes_to_their_sessions() {
         Launched {
             name: "mono-old-1".into(),
             claimed_at: 1_000 - BIND_WINDOW_SECS,
+            record: None,
         },
     );
     let parents = BTreeMap::from([(300, 200), (200, 100), (100, 1)]);

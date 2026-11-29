@@ -300,6 +300,42 @@ pub enum Request {
     Projects,
     /// What waits for each local session (REQ-032).
     Waiting,
+    /// What restarting a session would run, or why it cannot (REQ-049);
+    /// admin page only.
+    /// Values not given are the launch record's.
+    RestartPreview {
+        session_id: String,
+        #[serde(default)]
+        role: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+        #[serde(default)]
+        flags: Option<String>,
+        #[serde(default)]
+        resend: Option<bool>,
+        #[serde(default)]
+        prompt: Option<String>,
+    },
+    /// Restart a session the bridge started, resuming the same session id
+    /// (REQ-049); admin page only. `pid` is the process the dialog showed: a
+    /// changed one is a conflict.
+    UserRestart {
+        session_id: String,
+        pid: u32,
+        role: String,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+        #[serde(default)]
+        flags: String,
+        #[serde(default)]
+        resend: bool,
+        #[serde(default)]
+        prompt: Option<String>,
+    },
     /// Edit or delete the user's unread messages (REQ-046), admin page only:
     /// all copies of one post at once; `text` for `save`. A stale version
     /// of any copy changes nothing (conflict).
@@ -784,6 +820,9 @@ pub enum Reply {
         /// Arguments before the session's own (REQ-034).
         #[serde(default)]
         run_args: Vec<String>,
+        /// A restart continues this conversation (REQ-049).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resume: Option<crate::spawn::launch::ResumeLaunch>,
     },
     SpawnSettings {
         #[serde(flatten)]
@@ -857,6 +896,22 @@ pub enum Reply {
     },
     TraceSummary {
         trace: crate::requirements::view::TraceSummary,
+    },
+    /// What a restart would run (REQ-049).
+    RestartPreview {
+        pid: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        record: Option<crate::spawn::launch::LaunchRecord>,
+        args: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refused: Option<String>,
+        /// An override that does not pass its check (as the restart would).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// The session is restarting (REQ-049).
+    Restarting {
+        name: String,
     },
     /// What an edit did to each copy (REQ-046).
     Edited {

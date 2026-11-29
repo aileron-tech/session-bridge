@@ -1,0 +1,192 @@
+//! Restarting a session the bridge started (REQ-049): what the bridge
+//! keeps of a start (the launch record, `launches.json`), the arguments of
+//! a resume, the restarting window and the refusals. Pure.
+use super::Agent;
+use crate::protocol::Chosen;
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, path::PathBuf};
+use uuid::Uuid;
+
+/// What a session was started with, kept by session id from the moment the
+/// session is seen (L-1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchRecord {
+    pub agent: Agent,
+    pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<Chosen>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Chosen>,
+    pub by_user: bool,
+    /// The start's own extra flags (empty when only the Run tab's apply).
+    #[serde(default)]
+    pub flags: String,
+    pub cwd: PathBuf,
+    pub name: String,
+    /// The first prompt as launched (or as last re-sent).
+    pub prompt: String,
+    /// When the session was last seen (Unix seconds).
+    pub last_seen: u64,
+}
+
+/// `launches.json`: launch records by session id.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Launches {
+    #[serde(default)]
+    pub sessions: BTreeMap<String, LaunchRecord>,
+}
+/// Records are dropped this long after their session was last seen.
+pub const KEEP_SECONDS: u64 = 30 * 24 * 60 * 60;
+/// `last_seen` is refreshed at most this often.
+pub const SEEN_EVERY: u64 = 60 * 60;
+impl Launches {
+    /// Without records last seen before `now - KEEP_SECONDS`.
+    pub fn pruned(&self, now: u64) -> Launches {
+        Launches {
+            sessions: self
+                .sessions
+                .iter()
+                .filter(|(_, r)| now.saturating_sub(r.last_seen) < KEEP_SECONDS)
+                .map(|(id, r)| (id.clone(), r.clone()))
+                .collect(),
+        }
+    }
+    /// The records with `live` sessions' `last_seen` set to `now` when it
+    /// is older than [`SEEN_EVERY`]; `None` when nothing needs saving.
+    pub fn seen(&self, live: &[String], now: u64) -> Option<Launches> {
+        let mut next = self.pruned(now);
+        let mut changed = next.sessions.len() != self.sessions.len();
+        for id in live {
+            if let Some(record) = next.sessions.get_mut(id)
+                && now.saturating_sub(record.last_seen) >= SEEN_EVERY
+            {
+                record.last_seen = now;
+                changed = true;
+            }
+        }
+        changed.then_some(next)
+    }
+}
+
+/// Which conversation a launch continues.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "agent", rename_all = "snake_case")]
+pub enum Resume {
+    Claude { session: Uuid, name: String },
+    Codex { thread: Uuid },
+}
+
+/// A launch that continues a conversation (REQ-049): which one, and the
+/// first prompt only when the user re-sends it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResumeLaunch {
+    pub resume: Resume,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+}
+
+/// `codex resume` spells the bypass in full and has no `--yolo`
+/// (codex-cli 0.172.0); every other run argument it takes as is.
+pub fn codex_resume_args(run_args: &[String]) -> Vec<String> {
+    run_args
+        .iter()
+        .map(|a| match a.as_str() {
+            "--yolo" => "--dangerously-bypass-approvals-and-sandbox".to_owned(),
+            other => other.to_owned(),
+        })
+        .collect()
+}
+
+/// The agent's arguments for a resume (AC-1): Claude `run_args --resume
+/// <id> -n <name> [prompt]`, Codex `resume <run_args> <thread> [prompt]`.
+/// An argument vector: nothing of it is ever put in a shell or AppleScript
+/// text (REQ-028).
+pub fn resume_argv(resume: &Resume, run_args: &[String], prompt: Option<&str>) -> Vec<String> {
+    let mut argv = Vec::new();
+    match resume {
+        Resume::Claude { session, name } => {
+            argv.extend(run_args.iter().cloned());
+            argv.extend(["--resume".to_owned(), session.to_string()]);
+            argv.extend(["-n".to_owned(), name.clone()]);
+        }
+        Resume::Codex { thread } => {
+            argv.push("resume".to_owned());
+            argv.extend(codex_resume_args(run_args));
+            argv.push(thread.to_string());
+        }
+    }
+    argv.extend(prompt.map(str::to_owned));
+    argv
+}
+
+/// Why a session cannot be restarted (P-1, R-2): the page shows the text.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RestartRefusal {
+    #[error(
+        "No launch record: this session was started before restarts existed, or not by the bridge, so its start arguments are not known."
+    )]
+    NoRecord,
+    #[error("{0} shares its process with other sessions; restart it in its terminal")]
+    SharedProcess(String),
+    #[error("{0} runs in the shared Codex app server; restart it in its terminal")]
+    AppServer(String),
+    #[error("{name} is on {host}; restart it there")]
+    Paired { name: String, host: String },
+    #[error("{0} is not live on this laptop")]
+    NotLive(String),
+    #[error("{0} restarted or changed since the dialog opened: reload")]
+    Stale(String),
+    #[error("{0} did not exit within 10 s; nothing else was changed")]
+    DidNotExit(String),
+}
+
+/// Whether a listed local session can be restarted, from what a listing
+/// knows cheaply (P-1): a launch record and a process of its own. The
+/// app-server check needs the command line and runs only for a restart.
+pub fn listed_restart(
+    name: &str,
+    has_record: bool,
+    shared_pid: bool,
+) -> Result<(), RestartRefusal> {
+    if !has_record {
+        return Err(RestartRefusal::NoRecord);
+    }
+    if shared_pid {
+        return Err(RestartRefusal::SharedProcess(name.to_owned()));
+    }
+    Ok(())
+}
+
+/// How long a restarting session is away, not ended (M-1): the claim window.
+pub const RESTART_WINDOW_SECS: u64 = 120;
+
+/// Whether a session that is not live is restarting at `now` (M-1, M-2):
+/// within its window it is away and its messages wait; after it, it has
+/// ended as REQ-038 says. Pure.
+pub fn restarting(until: Option<u64>, now: u64) -> bool {
+    until.is_some_and(|until| now < until)
+}
+
+/// How long the page is told that a restart did not come back (M-2).
+pub const FAILED_SHOWN_SECS: u64 = 600;
+/// The listed status of a session whose restart did not come back (M-2).
+pub const DID_NOT_COME_BACK: &str = "did not come back";
+
+/// The model or effort a restart picks: `given` when the dialog gives one
+/// (`""` is no pick: the role's default, else the agent's); absent, the
+/// record's value only when it was picked at the start. A value that came
+/// from the old role's defaults is left to the role the session restarts
+/// with. Pure.
+pub fn restart_pick(given: Option<String>, recorded: Option<&Chosen>) -> Option<String> {
+    match given {
+        Some(value) if value.is_empty() => None,
+        Some(value) => Some(value),
+        None => recorded
+            .filter(|c| c.source == crate::spawn::choice::Source::Spawn)
+            .map(|c| c.value.clone()),
+    }
+}
+
+#[cfg(test)]
+#[path = "launch_tests.rs"]
+mod tests;

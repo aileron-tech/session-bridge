@@ -160,6 +160,8 @@ fn allowed(request: &Request) -> bool {
             | Request::Waiting
             | Request::RemoveWaiting { .. }
             | Request::EditMessages { .. }
+            | Request::RestartPreview { .. }
+            | Request::UserRestart { .. }
             | Request::ImportAliases
             | Request::ProjectMaster { .. }
             | Request::ProjectStar { .. }

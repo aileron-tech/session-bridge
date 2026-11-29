@@ -427,6 +427,31 @@ session of the project, here and on paired laptops, with its role, agent,
 host, state, CPU and memory and when it last sent or got a message (no
 message text).
 
+
+### Restart a session
+
+**Restart** on a session the bridge started (Projects tab, the conversation
+header) opens a dialog filled with what the session was started with: its
+role, model, effort, extra flags and first prompt. Change any of them; the
+dialog shows the command the restart will run. The bridge ends the session
+(SIGTERM; if it does not exit within 10 s nothing else changes) and opens a
+new terminal that resumes the same conversation under the same session id
+(Claude `--resume`, Codex `codex resume`), with the same name and the role you
+chose. The first prompt is sent again only when you tick it. For up to 120 s
+the session shows "restarting" and messages for it wait ("<name> is
+restarting"); if it does not come back in time, they are refused as for an
+ended session, and the session is listed as "did not come back" for 10
+minutes. A restart that fails once the session has ended (a file that cannot
+be written, a terminal that does not open) says "<name> ended and did not
+restart" and holds no message. Leave the model or effort empty for the
+role's default; a value that came from the old role's defaults is not kept.
+What a session was started with is kept in
+`~/.session-bridge/launches.json` for 30 days after it was last seen; a
+session started before restarts existed, or not by the bridge, says it has no
+launch record and cannot be restarted. Sessions sharing a process or running
+in the Codex app server, and a paired laptop's sessions, are restarted where
+they run. Only the admin page restarts sessions.
+
 ## Issues
 
 Sessions track their project's work as issues along the SDLC: `defined`,
