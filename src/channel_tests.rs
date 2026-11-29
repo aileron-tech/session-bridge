@@ -245,12 +245,12 @@ fn filtered_views_read_only_matching_sets() {
     let size = |sets: Vec<&BTreeSet<Key>>| sets.iter().map(|s| s.len()).sum::<usize>();
     let a_id = a.to_string();
     assert_eq!(
-        size(index.sources("P", &[a_id.clone()], true, Kind::Agents)),
+        size(index.sources("P", std::slice::from_ref(&a_id), true, Kind::Agents)),
         1
     );
     assert_eq!(size(index.session_source(&a_id, StreamKind::Direct)), 1);
     assert_eq!(
-        size(index.sources("P", &[a_id.clone()], true, Kind::Posts)),
+        size(index.sources("P", std::slice::from_ref(&a_id), true, Kind::Posts)),
         500
     );
     // Unfiltered: the channel's posts, and each session's agent and user lines.
