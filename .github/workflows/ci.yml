@@ -23,6 +23,9 @@ jobs:
         run: cargo test --locked --test messaging --test peer_auth -- --test-threads=1
       - name: LAN discovery, pairing and admin tests
         run: cargo test --locked --test lan --test lan_messaging --test admin_messaging --test shell_daemon --test update --test remote --test spawn --test usage --test codex_wake
+      - name: Trust hint test with output (check branch only, AC-7)
+        if: runner.os == 'macOS'
+        run: cargo test --locked --test phone a_phone_refusing_the_certificate_shows_the_trust_hint -- --nocapture
       - name: Remaining suites (check branch only, not for merge)
         if: runner.os == 'macOS'
         run: cargo test --locked --test editing --test issues --test phone_plain --test phone --test requirements --test trace --test workflow
