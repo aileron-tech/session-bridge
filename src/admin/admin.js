@@ -1727,6 +1727,8 @@ function viewState(tab) {
     state.project = boardFolder();
     state.filters.owner = boardOwner === NO_OWNER ? "-" : boardOwner || null;
     state.sel = openCard ? `#${openCard.number}` : issueMissing;
+    // A-1: the List's view, query, filters and sort (issues-list.js).
+    listViewState(state);
   } else {
     state.project = reqProject ?? boardFolder();
     state.q = $("req-query").value.trim() || null;
@@ -1790,6 +1792,7 @@ function applyView(state, how) {
     if (project && project !== boardFolder()) chooseBoardFolder(project);
     boardOwner = state.filters.owner === "-" ? NO_OWNER : state.filters.owner ?? "";
     $("issues-owner").dataset.key = "";
+    applyListView(state);
     if ($("tab-issues").hidden) showTab("issues", "none");
     else refreshIssues(true);
     const number = state.sel?.startsWith("#") ? Number(state.sel.slice(1)) : null;
@@ -3391,6 +3394,12 @@ async function refreshIssues(force = false) {
     board = await call({ method: "issues", project: folder, include_closed: closedOpen });
     renderBoard(force);
     restorePendingScroll();
+    syncClosedLink();
+    // The List follows the same refresh (AC-39).
+    if (issuesView === "list") {
+      renderListBar();
+      refreshList();
+    }
     // An open card follows the board (AC-22): read again when it changed.
     const card = openCard && board.cards.find((c) => c.number === openCard.number);
     if (openCard && openCard.folder === board.project && card && card.version !== openCard.view.version) {
@@ -3579,6 +3588,16 @@ function renderIssuesNav() {
       node?.focus();
     },
   });
+  // The List (A-1) has its own filter bar, owner included.
+  $("issues-owner").closest("label").hidden = issuesView === "list";
+  const workflowItem = { key: "workflow", label: "Workflow", sub: wfReply ? (wfReply.default ? "default" : `version ${wfReply.version}`) : "states and moves", pane: "workflow", open: () => refreshWorkflow(true) };
+  if (issuesView === "list") {
+    renderNav("issues", [
+      { heading: "List", items: [{ key: "list", label: "Every issue", sub: listReply ? `${listReply.total} shown` : "", pane: "list" }] },
+      { heading: "Workflow", items: [workflowItem] },
+    ]);
+    return;
+  }
   const items = states.filter((s) => !s.final).map((s) => lane(`lane:${s.id}`, s.label, String(board.cards.filter((c) => c.state === s.id && ownerMatches(c)).length), () => $(`lane-title-${s.id}`)));
   if (finalStates.length) {
     const label = finalStates.length === 1 ? finalStates[0].label : "Finished";
@@ -3706,12 +3725,26 @@ function renderIssueDialog() {
   fact("Reviewer", view.reviewer ?? "none");
   fact("QA owner", view.qa_owner ?? "none");
   fact("Next step", view.next_step || "none");
-  const reqs = element("span", "issue-facts__reqs");
-  if (view.requirements.length) reqs.append(...view.requirements.map((id) => reqChip(openCard.folder, id)));
-  else reqs.append("none");
-  fact("Requirements", reqs);
   fact("Priority", String(view.priority));
   body.push(facts);
+  // The cross-reference (A-1): each linked requirement with its status and
+  // text, from the issue reply's requirement_links (bare ids from an older
+  // bridge); a requirement the project lacks says so.
+  const links = view.requirement_links?.length ? view.requirement_links : view.requirements.map((id) => ({ id, label: id }));
+  let linked;
+  if (links.length) {
+    linked = element("ul", "issue-reqs");
+    linked.dataset.qa = "issue-reqs";
+    linked.append(...links.map((link) => {
+      const item = element("li", "issue-reqs__item");
+      item.append(reqChip(openCard.folder, link.id));
+      if (link.status) item.append(badge(link.status, `req-${link.status}`));
+      item.append(element("span", "issue-reqs__title", link.title ?? (view.requirement_links?.length ? "Not among this project's requirements" : "")));
+      return item;
+    }));
+  } else {
+    linked = element("p", "lane__empty", "None linked.");
+  }
   let criteria;
   if (view.criteria.length) {
     criteria = element("ol", "issue-criteria");
@@ -3726,7 +3759,7 @@ function renderIssueDialog() {
   Views.detail($("issue-detail"), {
     title: view.title,
     badges: [state],
-    sections: [{ nodes: body }, { heading: "Acceptance criteria", nodes: [criteria] }, { heading: "History", nodes: [changes] }],
+    sections: [{ nodes: body }, { heading: "Requirements", nodes: [linked] }, { heading: "Acceptance criteria", nodes: [criteria] }, { heading: "History", nodes: [changes] }],
     actions: [moveForm()],
     onBack: Views.openedByLink() ? () => history.back() : null,
     onClose: issueClosed,

@@ -11,6 +11,7 @@
   <script src="/admin.js" defer></script>
   <script src="/restart.js" defer></script>
   <script src="/attach.js" defer></script>
+  <script src="/issues-list.js" defer></script>
 </head>
 <body>
   <main class="admin">
@@ -360,11 +361,33 @@
     <section class="panel">
       <div class="panel__head">
         <h2 class="panel__title" id="issues-title">Issues</h2>
+        <div id="issues-switch" data-qa="issues-switch"></div>
         <span class="panel__note" id="issues-note" role="status"></span>
       </div>
       <p class="panel__empty" id="issues-empty" data-pane="board" hidden></p>
       <p class="issues__readonly" id="issues-missing" hidden>This project's folder no longer exists, so its issues are read-only.</p>
       <div class="board" id="issues-board" data-pane="board" role="region" aria-label="Issues by state" tabindex="0" hidden></div>
+      <p class="issues-closed-link" id="issues-closed-link" data-pane="board" hidden>
+        <button class="link-button" type="button" id="issues-closed-open" data-qa="issues-closed-open"></button>
+      </p>
+      <p class="issues-state-note" id="issues-state-note" data-pane="board" data-qa="issues-state-note" role="status" hidden>
+        <span id="issues-state-note-text"></span>
+        <button class="button button--quiet button--small" type="button" id="issues-state-list" data-qa="issues-state-list">Show the List</button>
+        <button class="button button--quiet button--small" type="button" id="issues-state-clear" data-qa="issues-state-clear">Clear the state filter</button>
+      </p>
+      <section class="issues-list" id="issues-list" data-pane="list" data-qa="issues-list" aria-label="Every issue">
+        <div id="issues-filters" data-qa="issues-filters"></div>
+        <div class="issues-list__bar">
+          <p class="issues-list__count" id="issues-list-count" data-qa="issues-list-count" role="status"></p>
+          <div class="issues-list__pager" id="issues-pager" hidden>
+            <button class="button button--quiet button--small" type="button" id="issues-prev" data-qa="issues-prev">Previous</button>
+            <button class="button button--quiet button--small" type="button" id="issues-next" data-qa="issues-next">Next</button>
+          </div>
+        </div>
+        <p class="field__problem" id="issues-list-problem" data-qa="issues-list-problem" role="status"></p>
+        <p class="panel__empty" id="issues-list-empty" hidden>No issue matches.</p>
+        <div class="table-scroll issues-list__table" id="issues-table" data-qa="issues-table" role="region" aria-label="Issues"></div>
+      </section>
       <p class="schedule-form__hint" data-pane="board">Sessions create and move issues with their issue tools. Here you see a project's board and can move a card yourself, recorded as you. A move is checked as for a session; it commits, pushes and publishes nothing.</p>
       <section class="wf" id="wf" data-pane="workflow" data-qa="workflow" aria-labelledby="wf-title">
         <div class="wf__head">
