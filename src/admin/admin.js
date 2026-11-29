@@ -2906,11 +2906,6 @@ function refItems(refs, traced) {
   if (!refs.length) return [element("li", "req-refs__none", traced ? "None found." : "Not traced yet.")];
   return refs.map((ref) => element("li", "mono", `${ref.file}:${ref.line}`));
 }
-function reqWhoText(who) {
-  if (who.kind === "user") return "you";
-  if (who.kind === "import") return `import (${who.name})`;
-  return who.name;
-}
 function renderReqDetail() {
   const r = reqDetail;
   if (!r) return;
@@ -2944,7 +2939,7 @@ function renderReqDetail() {
   $("req-detail-trace").textContent = traced ? `Tests, code and gaps from the trace ${traceAsOf(reqDetailTrace)}.` : "Tests, code and gaps appear once the trace is built.";
   $("req-detail-history").replaceChildren(...r.history.map((entry) => {
     const changes = entry.fields.map((f) => `${f.field}: ${f.old ?? "none"} -> ${f.new ?? "none"}`).join("; ");
-    return element("li", null, `${since(entry.at)}, ${reqWhoText(entry.who)}: ${changes || "no field changed"}${entry.note ? `. ${entry.note}` : ""}`);
+    return element("li", null, `${since(entry.at)}, ${Views.whoText(entry.who)}: ${changes || "no field changed"}${entry.note ? `. ${entry.note}` : ""}`);
   }));
 }
 
@@ -3245,59 +3240,30 @@ function assigneeChip(role, name) {
 }
 
 function issueCard(card) {
-  const item = element("li");
-  const article = element("article", `issue${card.blocked ? " issue--blocked" : ""}`);
-  article.dataset.qa = `issue:${card.number}`;
-  article.id = `issue-${card.number}`;
-  const head = element("h4", "issue__head");
-  const open = element("button", "issue__open", card.title);
-  open.type = "button";
-  open.id = `issue-open-${card.number}`;
-  open.addEventListener("click", () => openIssueDialog(board.project, card.number));
-  head.append(element("span", "issue__id", `#${card.number}`), " ", open);
-  article.setAttribute("aria-labelledby", open.id);
-  const meta = element("ul", "issue__meta");
-  meta.setAttribute("aria-label", "Details");
-  const add = (node) => {
-    const li = element("li");
-    li.append(node);
-    meta.append(li);
-  };
-  if (card.blocked) add(badge(blockerText(card), "blocked"));
+  const meta = [];
+  if (card.blocked) meta.push(badge(blockerText(card), "blocked"));
   const assigned = ASSIGNED.filter(([field]) => card[field]);
-  if (!card.owner) add(element("span", "issue__owner", "no owner"));
+  if (!card.owner) meta.push(element("span", "issue__owner", "no owner"));
   // Together, wrapping only when the lane is too narrow; the full name is
   // in the tooltip and read out.
   if (assigned.length) {
     const li = element("li", "issue__assignees");
     li.append(...assigned.map(([field, role]) => assigneeChip(role, card[field])));
-    meta.append(li);
+    meta.push(li);
   }
-  for (const id of card.requirements) add(reqChip(board.project, id));
-  article.append(head, meta);
-  item.append(article);
-  return item;
+  for (const id of card.requirements) meta.push(reqChip(board.project, id));
+  return Views.card({
+    kind: "issue",
+    key: card.number,
+    qa: `issue:${card.number}`,
+    label: `#${card.number}`,
+    title: card.title,
+    modifiers: card.blocked ? ["blocked"] : [],
+    onOpen: () => openIssueDialog(board.project, card.number),
+    meta,
+  });
 }
 
-function laneSection(state, name, cards) {
-  const lane = element("section", "lane");
-  lane.dataset.qa = `lane:${state}`;
-  lane.id = `lane-${state}`;
-  const title = element("h3", "lane__title");
-  title.id = `lane-title-${state}`;
-  title.tabIndex = -1;
-  title.append(name, " ", element("span", "lane__count", String(cards.length)));
-  lane.setAttribute("aria-labelledby", title.id);
-  lane.append(title);
-  if (cards.length) {
-    const list = element("ol", "lane__cards");
-    list.append(...cards.map(issueCard));
-    lane.append(list);
-  } else {
-    lane.append(element("p", "lane__empty", "No issues"));
-  }
-  return lane;
-}
 
 function renderBoard(force = false) {
   // The chips follow the sessions' live states (#19).
@@ -3330,30 +3296,22 @@ function renderBoard(force = false) {
   $("issues-board").hidden = none;
   // Lanes in workflow order, cards by priority, then number (AC-19, AC-20).
   const order = (a, b) => a.priority - b.priority || a.number - b.number;
-  const lanes = states.filter((s) => !s.final).map((s) => laneSection(s.id, s.label, open.filter((c) => c.state === s.id).sort(order)));
-  const closed = element("details", "lane lane--closed");
-  closed.dataset.qa = finalStates.length === 1 ? `lane:${finalStates[0].id}` : "lane:final";
-  closed.id = "lane-final";
-  closed.open = closedOpen;
-  const summary = element("summary", "lane__title");
-  summary.append(`${finalStates.length === 1 ? finalStates[0].label : "Finished"} `, element("span", "lane__count", String(board?.closed_count ?? 0)));
-  closed.append(summary);
-  if (closedOpen) {
-    const cards = shown.filter((c) => finalIds.has(c.state)).sort(order);
-    if (cards.length) {
-      const list = element("ol", "lane__cards");
-      list.append(...cards.map(issueCard));
-      closed.append(list);
-    } else {
-      closed.append(element("p", "lane__empty", "No issues"));
-    }
-  }
-  closed.addEventListener("toggle", () => {
-    if (closed.open === closedOpen) return;
-    closedOpen = closed.open;
-    refreshIssues(true);
+  const lanes = states.filter((s) => !s.final).map((s) => ({ id: s.id, label: s.label, items: open.filter((c) => c.state === s.id).sort(order) }));
+  lanes.push({
+    id: "final",
+    domId: "lane-final",
+    qa: finalStates.length === 1 ? `lane:${finalStates[0].id}` : "lane:final",
+    label: finalStates.length === 1 ? finalStates[0].label : "Finished",
+    count: board?.closed_count ?? 0,
+    foldable: true,
+    open: closedOpen,
+    items: closedOpen ? shown.filter((c) => finalIds.has(c.state)).sort(order) : [],
+    onToggle: (opened) => {
+      closedOpen = opened;
+      refreshIssues(true);
+    },
   });
-  $("issues-board").replaceChildren(...lanes, closed);
+  Views.board($("issues-board"), { lanes, card: issueCard, empty: "No issues" });
   // The folder this board shows (a stable hook for the qa/ tests).
   $("issues-board").dataset.project = board?.project ?? "";
   renderIssuesNav();
@@ -3430,9 +3388,6 @@ function openIssue(folder, number) {
   openIssueDialog(folder, number);
 }
 
-function whoText(who) {
-  return who?.kind === "user" ? "you" : who?.name ?? "a session";
-}
 
 function historyItem(change) {
   const item = element("li");
@@ -3442,7 +3397,7 @@ function historyItem(change) {
   const what = change.kind === "move"
     ? `moved it from ${stateLabel(change.from)} to ${stateLabel(change.to)}`
     : change.kind === "create" ? "created it" : "edited it";
-  item.append(time, " ", element("strong", null, whoText(change.who)), ` ${what}`);
+  item.append(time, " ", element("strong", null, Views.whoText(change.who)), ` ${what}`);
   if (change.result) item.append(`, result ${change.result === "pass" ? "PASS" : "NOT PASS"}`);
   for (const [label, text] of [["Note", change.note], ["Evidence", change.evidence], ["Commit", change.commit]]) {
     if (text) item.append(element("span", "issue-history__detail", `${label}: ${text}`));

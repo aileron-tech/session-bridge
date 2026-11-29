@@ -29,6 +29,8 @@ static PAGE_HTML: std::sync::LazyLock<String> =
 const SCRIPT: &str = include_str!("admin/admin.js");
 /// The workflow graph's pure layout (REQ-048), apart so its tests load it.
 const WORKFLOW_SCRIPT: &str = include_str!("admin/workflow.js");
+/// The shared view module of the Issues and Requirements tabs (REQ-054).
+const VIEWS_SCRIPT: &str = include_str!("admin/views.js");
 /// Restarting a session (REQ-049): its button and dialog.
 const RESTART_SCRIPT: &str = include_str!("admin/restart.js");
 /// Images from the user (REQ-051): attach, thumbnails, the viewer.
@@ -66,6 +68,7 @@ pub fn start(control: Control) -> Result<Admin> {
         .route("/", get(page))
         .route("/admin.js", get(script))
         .route("/workflow.js", get(workflow_script))
+        .route("/views.js", get(views_script))
         .route("/restart.js", get(restart_script))
         .route("/attach.js", get(attach_script))
         .route("/admin.css", get(style))
@@ -260,6 +263,14 @@ async fn workflow_script(State(page): State<Page>, headers: HeaderMap) -> Respon
         &headers,
         "text/javascript; charset=utf-8",
         WORKFLOW_SCRIPT,
+    )
+}
+async fn views_script(State(page): State<Page>, headers: HeaderMap) -> Response {
+    asset(
+        &page,
+        &headers,
+        "text/javascript; charset=utf-8",
+        VIEWS_SCRIPT,
     )
 }
 async fn restart_script(State(page): State<Page>, headers: HeaderMap) -> Response {
