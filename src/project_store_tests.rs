@@ -1,4 +1,6 @@
 use super::*;
+use proptest::prelude::*;
+use std::cell::Cell;
 use std::fs;
 
 fn data() -> tempfile::TempDir {
@@ -203,6 +205,108 @@ fn a_failed_migration_changes_nothing() {
         })
         .unwrap();
     assert_eq!(columns, 1);
+}
+
+/* REQ-043: Locked: a lock wait keeps SQLite's retry delays (1, 2, 5 ... 100
+ms), is cut to the time left, and ends once BUSY_MS has passed. */
+#[test]
+fn a_lock_wait_follows_the_delays_and_ends_at_the_budget() {
+    let budget = Duration::from_millis(BUSY_MS);
+    let ms = Duration::from_millis;
+    assert_eq!(next_wait(0, Duration::ZERO, budget), Some(ms(1)));
+    assert_eq!(next_wait(2, ms(3), budget), Some(ms(5)));
+    assert_eq!(next_wait(11, ms(300), budget), Some(ms(100)));
+    assert_eq!(next_wait(400, ms(4_000), budget), Some(ms(100)));
+    assert_eq!(next_wait(400, ms(4_970), budget), Some(ms(30)));
+    assert_eq!(next_wait(400, budget, budget), None);
+    assert_eq!(next_wait(3, ms(9_000), budget), None);
+}
+
+/// Drives the busy handler through one locking event, from count 0, with
+/// a clock that every sleep moves `factor` times the sleep asked for;
+/// returns how long the event lasted on that clock.
+fn one_locking_event(clock: &Cell<Instant>, started: &mut Instant, factor: f64) -> Duration {
+    let begin = clock.get();
+    let now = || clock.get();
+    let sleep = |delay: Duration| clock.set(clock.get() + delay.mul_f64(factor));
+    let mut count = 0;
+    while wait_with(count, started, Duration::from_millis(BUSY_MS), &now, &sleep) {
+        count += 1;
+        assert!(count < 100_000, "the wait never ends");
+    }
+    clock.get() - begin
+}
+
+proptest! {
+    /* REQ-043: Locked (#87): when sleeps run long (1x to 3x what was asked,
+    a loaded CI runner ran about 2x), the busy handler still reports the
+    lock by the clock: never before BUSY_MS, and at most one capped delay
+    after it. */
+    #[test]
+    fn a_lock_wait_ends_by_the_clock_when_sleeps_run_long(factor in 1.0f64..3.0) {
+        let clock = Cell::new(Instant::now());
+        let mut started = clock.get();
+        let lasted = one_locking_event(&clock, &mut started, factor);
+        let budget = Duration::from_millis(BUSY_MS);
+        prop_assert!(lasted >= budget, "{lasted:?}");
+        prop_assert!(lasted <= budget + Duration::from_millis(100).mul_f64(factor), "{lasted:?}");
+    }
+}
+
+/* REQ-043: Locked (#87): each locking event (count 0 again) gets the whole
+budget, never what is left of an earlier one, however long ago it ended. */
+#[test]
+fn each_locking_event_waits_the_whole_budget() {
+    let clock = Cell::new(Instant::now());
+    let mut started = clock.get();
+    let budget = Duration::from_millis(BUSY_MS);
+    let first = one_locking_event(&clock, &mut started, 2.0);
+    assert!(first >= budget, "{first:?}");
+    // Right after the first event ended, and an hour later.
+    let second = one_locking_event(&clock, &mut started, 2.0);
+    assert!(second >= budget, "{second:?}");
+    clock.set(clock.get() + Duration::from_secs(3600));
+    let third = one_locking_event(&clock, &mut started, 1.0);
+    assert!(
+        (budget..=budget + Duration::from_millis(100)).contains(&third),
+        "{third:?}"
+    );
+}
+
+/* REQ-043: Locked (#87): issues.db and requirements.db, both opened through
+open_db, carry the clock-bounded handler (SQLite reports busy_timeout 0 once
+a handler of its own replaces the timeout), and a held lock is reported
+after BUSY_MS of wall-clock time. */
+#[test]
+fn both_stores_report_a_held_lock_by_the_clock() {
+    let data = data();
+    for name in ["issues.db", "requirements.db"] {
+        let path = data.path().join(name);
+        let db = open_db(&path, &[V1]).unwrap();
+        let timeout: i64 = db
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(timeout, 0, "{name}");
+        let holder = Connection::open(&path).unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        let started = Instant::now();
+        let refused = db.execute_batch("BEGIN IMMEDIATE;").unwrap_err();
+        let waited = started.elapsed();
+        holder.execute_batch("ROLLBACK;").unwrap();
+        assert_eq!(
+            refused.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy),
+            "{name}: {refused}"
+        );
+        assert!(
+            waited >= Duration::from_millis(BUSY_MS - 100),
+            "{name}: {waited:?}"
+        );
+        assert!(
+            waited < Duration::from_millis(BUSY_MS + 1000),
+            "{name}: {waited:?}"
+        );
+    }
 }
 
 /// Owner-only, as the data folder is.

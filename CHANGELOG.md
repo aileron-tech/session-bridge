@@ -88,6 +88,12 @@ User-facing changes to session-bridge. Newest first. Each version lists
   characters on the admin page; sessions see it in `list_sessions`, and a
   session the bridge starts gets it, labelled, in its first prompt.
 
+### Fixes
+
+- A locked issues or requirements database is reported after 5 seconds on
+  a slow or busy machine too, instead of after up to 10 seconds, when a
+  call could already have given up waiting for its answer.
+
 ## 0.6.5 - 2026-11-29
 
 ### Fixes

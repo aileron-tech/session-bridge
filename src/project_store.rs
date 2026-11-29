@@ -7,6 +7,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 use thiserror::Error;
 
 /// Why a project's store cannot be used. Each refuses that project's calls
@@ -147,8 +148,61 @@ pub fn sql_error(file: &str, e: &rusqlite::Error) -> StoreError {
     }
 }
 
-/// How long a change waits for another program's lock.
+/// How long a change waits for another program's lock, by the clock.
 pub const BUSY_MS: u64 = 5000;
+
+/// SQLite's own retry delays in milliseconds; the last one repeats.
+const BUSY_DELAYS_MS: [u64; 12] = [1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50, 100];
+
+/// The sleep before retry `count` of a held lock, `waited` into the wait:
+/// SQLite's delay, cut to what is left of `budget`; `None` once the budget
+/// is spent. SQLite's own busy timeout adds up the sleeps it asked for and
+/// reads no clock, so on a machine whose sleeps run long a 5 s wait took
+/// up to 10 s (#87). Pure.
+fn next_wait(count: usize, waited: Duration, budget: Duration) -> Option<Duration> {
+    let left = budget.checked_sub(waited).filter(|left| !left.is_zero())?;
+    let delay = BUSY_DELAYS_MS[count.min(BUSY_DELAYS_MS.len() - 1)];
+    Some(Duration::from_millis(delay).min(left))
+}
+
+/// One call of the busy handler: retry `count` of a locking event that
+/// began at `started` (count 0 starts a new one). Sleeps and asks SQLite
+/// to retry while the budget lasts; `false` reports the lock.
+fn wait_with(
+    count: i32,
+    started: &mut Instant,
+    budget: Duration,
+    now: &dyn Fn() -> Instant,
+    sleep: &dyn Fn(Duration),
+) -> bool {
+    let at = now();
+    if count <= 0 {
+        *started = at;
+    }
+    let count = usize::try_from(count).unwrap_or(0);
+    match next_wait(count, at.saturating_duration_since(*started), budget) {
+        Some(delay) => {
+            sleep(delay);
+            true
+        }
+        None => false,
+    }
+}
+
+/// The connection's busy handler: waits for a lock for `budget` of
+/// wall-clock time (REQ-043 Locked).
+fn wait_for_lock(budget: Duration) -> impl FnMut(i32) -> bool + Send + 'static {
+    let mut started = Instant::now();
+    move |count| {
+        wait_with(
+            count,
+            &mut started,
+            budget,
+            &Instant::now,
+            &std::thread::sleep,
+        )
+    }
+}
 
 /// Opens the database at `path` (REQ-043 Storage): created owner-only when
 /// missing, checked (`quick_check`) before anything is written, then WAL
@@ -169,12 +223,12 @@ pub fn open_db(path: &Path, migrations: &[&str]) -> Result<Connection, StoreErro
             .open(path)
             .map_err(|e| unreadable(e.to_string()))?;
     }
-    let db = Connection::open_with_flags(
+    let mut db = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|e| sql_error(&file, &e))?;
-    db.busy_timeout(std::time::Duration::from_millis(BUSY_MS))
+    db.busy_handler(Some(wait_for_lock(Duration::from_millis(BUSY_MS))))
         .map_err(|e| sql_error(&file, &e))?;
     // Reads only, so a damaged file is refused before anything is written.
     let check: String = db
