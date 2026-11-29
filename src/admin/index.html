@@ -377,11 +377,16 @@
             <legend>States</legend>
             <div class="table-scroll" role="region" aria-label="States" tabindex="0">
               <table class="wf-table">
-                <thead><tr><th>Id</th><th>Label</th><th>Start</th><th>Open</th><th>Final</th><th>Issues</th><th><span class="visually-hidden">Remove</span></th></tr></thead>
+                <thead><tr><th>Id</th><th>Label</th><th>Start</th><th>Open</th><th>Release</th><th>Final</th><th>Issues</th><th><span class="visually-hidden">Remove</span></th></tr></thead>
                 <tbody id="wf-states" data-qa="wf-states"></tbody>
               </table>
             </div>
-            <button class="button button--quiet button--small" type="button" id="wf-add-state" data-qa="wf-add-state">Add state</button>
+            <p class="schedule-form__hint" id="wf-rules-hint">Under each state, the assignees an issue needs to enter it (A-1): the field and the roles its session must hold; no role means any live session of the project. Release marks the one state releases put their issues into.</p>
+            <div class="wf-editor__tools">
+              <button class="button button--quiet button--small" type="button" id="wf-add-state" data-qa="wf-add-state">Add state</button>
+              <button class="button button--quiet button--small" type="button" id="wf-example-rules" data-qa="wf-example-rules" aria-describedby="wf-example-note">Use the example rules</button>
+              <span class="panel__note" id="wf-example-note" data-qa="wf-example-note" role="status"></span>
+            </div>
           </fieldset>
           <fieldset class="wf-editor__set">
             <legend>Transitions and their guards</legend>
@@ -423,6 +428,7 @@
           <div class="issue-move__targets" id="issue-move-targets" role="group" aria-labelledby="issue-move-legend"></div>
           <div class="issue-move__fields" id="issue-move-fields" hidden>
             <p class="issue-move__result" id="issue-move-result"></p>
+            <div class="issue-move__assign" id="issue-move-assign" data-qa="issue-move-assign" hidden></div>
             <label class="schedule-form__field" id="issue-move-note-label"><span id="issue-move-note-name">Note</span> <textarea id="issue-move-note" rows="2" data-qa="issue-move-note"></textarea></label>
             <label class="schedule-form__field" id="issue-move-evidence-label" hidden>Evidence <textarea id="issue-move-evidence" rows="2" data-qa="issue-move-evidence" placeholder="What shows the check passed: tests run, a report"></textarea></label>
             <label class="schedule-form__field" id="issue-move-commit-label" hidden>Commit <input id="issue-move-commit" data-qa="issue-move-commit" autocomplete="off" spellcheck="false"></label>
