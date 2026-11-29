@@ -624,27 +624,49 @@ async fn the_channel_shows_all_of_its_communication() {
 }
 
 /* REQ-020: A-1 AC-6: a page's reply time does not grow with the history:
-5,000 and 50,000 messages, the newest page within 2x. Slow to set up, so
-run on demand (qa-2). */
+5,000 and 50,000 messages, the newest page within 2x; so too a page
+filtered to a session with one message among them, and that session's
+direct stream (each view reads only the sets it can show). Slow to set up,
+so run on demand (`--ignored`). */
 #[tokio::test]
 #[ignore]
 async fn a_page_costs_the_same_for_a_long_history() {
-    async fn time_page(n: usize) -> Duration {
+    use session_bridge::domain::{Provider, SessionId};
+    let rare = SessionId {
+        provider: Provider::Claude,
+        id: Uuid::from_u128(99),
+    };
+    async fn time_pages(n: usize, rare: &SessionId) -> [Duration; 3] {
         let (_sockets, dir) = private_dir();
         let a_inbox = inbox(&dir, "a.sock");
         let mut a = Node::new("a", Some(&a_inbox.path));
         let data = a.data();
         session_bridge::store::ensure_private_dir(&data).unwrap();
         let mut history = String::new();
-        let sender = session_bridge::domain::SessionId::parse(&a.session).unwrap();
+        let sender = SessionId::parse(&a.session).unwrap();
         for i in 0..n {
+            // One message from the user to the rare session, among many.
+            let (from, to) = if i == 0 {
+                (
+                    SessionId {
+                        provider: Provider::User,
+                        id: Uuid::from_u128(4242),
+                    },
+                    rare.clone(),
+                )
+            } else {
+                (
+                    sender.clone(),
+                    SessionId {
+                        provider: Provider::Claude,
+                        id: Uuid::from_u128(i as u128 % 7 + 1),
+                    },
+                )
+            };
             let envelope = session_bridge::store::Envelope {
                 message_id: Uuid::new_v4(),
-                sender: sender.clone(),
-                recipient: session_bridge::domain::SessionId {
-                    provider: session_bridge::domain::Provider::Claude,
-                    id: Uuid::from_u128(i as u128 % 7 + 1),
-                },
+                sender: from,
+                recipient: to,
                 message: format!("message {i}"),
                 project: Some(format!("/work/{PROJECT}")),
                 delivery: session_bridge::domain::Delivery::Delivered,
@@ -667,20 +689,36 @@ async fn a_page_costs_the_same_for_a_long_history() {
         .unwrap();
         a.start().await;
         let ui = AdminPage::open(&a).await;
-        let body = json!({"method": "channel_page", "project": PROJECT});
-        page(&ui, body.clone()).await;
-        let started = std::time::Instant::now();
-        for _ in 0..20 {
-            page(&ui, body.clone()).await;
+        let bodies = [
+            json!({"method": "channel_page", "project": PROJECT}),
+            json!({"method": "channel_page", "project": PROJECT, "sessions": [rare.to_string()]}),
+            json!({"method": "session_page", "session_id": rare.to_string(), "kind": "direct"}),
+        ];
+        let mut took = [Duration::ZERO; 3];
+        for (at, body) in bodies.iter().enumerate() {
+            let first = ui.ok(body.clone()).await;
+            assert!(
+                !first["lines"].as_array().unwrap().is_empty(),
+                "{body} -> {first}"
+            );
+            let started = std::time::Instant::now();
+            for _ in 0..20 {
+                ui.ok(body.clone()).await;
+            }
+            took[at] = started.elapsed();
         }
-        let took = started.elapsed();
         a.stop().await;
         took
     }
-    let small = time_page(5_000).await;
-    let large = time_page(50_000).await;
-    assert!(
-        large < small * 2 + Duration::from_millis(200),
-        "{small:?} vs {large:?}"
-    );
+    let small = time_pages(5_000, &rare).await;
+    let large = time_pages(50_000, &rare).await;
+    for (view, (small, large)) in ["newest page", "filtered page", "direct stream"]
+        .iter()
+        .zip(small.iter().zip(large.iter()))
+    {
+        assert!(
+            *large < *small * 2 + Duration::from_millis(200),
+            "{view}: {small:?} vs {large:?}"
+        );
+    }
 }
