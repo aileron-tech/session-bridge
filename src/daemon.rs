@@ -2272,6 +2272,7 @@ impl Bridge {
                 working_on: None,
                 no_issue: false,
                 pid: 0,
+                client_pid: None,
                 socket: None,
             },
         );

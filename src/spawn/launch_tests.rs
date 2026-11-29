@@ -69,6 +69,8 @@ fn keeps_records_for_30_days_and_refreshes_hourly() {
         name: "mono-qa-1".into(),
         prompt: "go".into(),
         last_seen: seen,
+        client_pid: None,
+        closed_at: None,
     };
     let launches = Launches {
         sessions: [
@@ -92,6 +94,27 @@ fn keeps_records_for_30_days_and_refreshes_hourly() {
             .seen(&["claude:a".into()], later + SEEN_EVERY)
             .is_some()
     );
+}
+
+/* REQ-049: L-1 (#82): a launches.json written before the client pid and
+the close time existed reads with neither; a record without them writes
+the same bytes as before; with them it round-trips. */
+#[test]
+fn reads_and_writes_records_with_and_without_a_client() {
+    let old = r#"{"sessions":{"codex:t":{"agent":"codex","role":"qa","by_user":false,"flags":"","cwd":"/w/mono","name":"mono-qa-1","prompt":"go","last_seen":5}}}"#;
+    let launches: Launches = serde_json::from_str(old).unwrap();
+    let record = &launches.sessions["codex:t"];
+    assert_eq!((record.client_pid, record.closed_at), (None, None));
+    assert_eq!(serde_json::to_string(&launches).unwrap(), old);
+    let client = LaunchRecord {
+        client_pid: Some(4242),
+        closed_at: Some(77),
+        ..record.clone()
+    };
+    let text = serde_json::to_string(&client).unwrap();
+    assert!(text.contains(r#""client_pid":4242"#), "{text}");
+    assert!(text.contains(r#""closed_at":77"#), "{text}");
+    assert_eq!(serde_json::from_str::<LaunchRecord>(&text).unwrap(), client);
 }
 
 /* REQ-049: P-1: the no-launch-record reason says exactly why. */

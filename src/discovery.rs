@@ -53,6 +53,12 @@ pub struct Session {
     pub no_issue: bool,
     #[serde(skip)]
     pub pid: u32,
+    /// For a Codex session the bridge started on the user's app server: the
+    /// pid of its own terminal client, while that is alive (#82). `pid` is
+    /// then the app server's, shared by every such session. Set only on
+    /// unix, where the launch process execs the agent; never on the wire.
+    #[serde(skip)]
+    pub client_pid: Option<u32>,
     #[serde(skip)]
     pub socket: Option<PathBuf>,
 }
@@ -76,6 +82,7 @@ impl Session {
             working_on: None,
             no_issue: false,
             pid: 0,
+            client_pid: None,
             socket: None,
         }
     }
@@ -175,6 +182,7 @@ pub fn parse_codex_record(raw: &str, pid: u32) -> Result<Session> {
         working_on: None,
         no_issue: false,
         pid,
+        client_pid: None,
         socket: None,
     })
 }
@@ -662,6 +670,7 @@ mod tests {
             working_on: None,
             no_issue: false,
             pid: 1,
+            client_pid: None,
             socket: None,
         };
         let ended = session("old", "dev", "/work/mono");
@@ -685,6 +694,26 @@ mod tests {
         assert!(successors("claude:old", None, Some("mono"), &live).is_empty());
         let unnamed = session("old", "old", "/work/mono");
         assert!(successors("claude:old", Some(&unnamed), Some("mono"), &live).is_empty());
+    }
+    /* REQ-028: A session's client pid (#82), like its pid, is never on the
+    wire or in sessions.json, and a listing read back has none. */
+    #[test]
+    fn the_client_pid_stays_off_the_wire() {
+        let user = SessionId {
+            provider: Provider::User,
+            id: Uuid::new_v4(),
+        };
+        let session = Session {
+            pid: 9,
+            client_pid: Some(7),
+            ..Session::user(&user)
+        };
+        let wire = serde_json::to_value(&session).unwrap();
+        let keys = wire.as_object().unwrap();
+        assert!(!keys.contains_key("client_pid"), "{wire}");
+        assert!(!keys.contains_key("pid"), "{wire}");
+        let read: Session = serde_json::from_value(wire).unwrap();
+        assert_eq!(read.client_pid, None);
     }
     /* REQ-020: Each project channel has a stable user address of its own,
     named after the channel and reachable from that project. */

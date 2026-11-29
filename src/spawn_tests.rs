@@ -346,6 +346,7 @@ fn session(id: &str, pid: u32, kind: &str) -> crate::discovery::Session {
         working_on: None,
         no_issue: false,
         pid,
+        client_pid: None,
         socket: None,
     }
 }
