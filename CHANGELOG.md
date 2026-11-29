@@ -26,6 +26,9 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Fixes
 
+- The phone app sends messages again in No certificate mode: a send failed
+  there before, because the app used a browser function that exists only
+  over HTTPS.
 - Two sessions started one right after the other no longer get the same
   name: a start that has opened but is not yet listed keeps its name.
 - Tables in chat messages fit their bubble: long cells wrap instead of

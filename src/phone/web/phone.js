@@ -6,6 +6,17 @@
 const $ = (id) => document.getElementById(id);
 const POLL_MS = 5000;
 
+// A random v4 UUID (a send's client_id). Not crypto.randomUUID: it exists
+// only in a secure context, and the No certificate mode serves this app
+// over plain http.
+function newId() {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
 // --- Key storage -----------------------------------------------------------
 
 function database() {
@@ -499,7 +510,7 @@ async function send(event) {
   event.preventDefault();
   const text = $("composer-text").value.trim();
   if (!text || !open) return;
-  if (!draftId) draftId = crypto.randomUUID();
+  if (!draftId) draftId = newId();
   const body = open.kind === "channel"
     ? { method: "channel_send", project: open.project, message: text, client_id: draftId }
     : { method: "user_send", session_id: open.session_id, message: text, client_id: draftId };
