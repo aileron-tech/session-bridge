@@ -98,6 +98,42 @@ fn phone_has_no_workflow_calls() {
     }
 }
 
+/* REQ-020: A-1 M-8, AC-9: both phone modes read a channel page and a
+session's stream, as they read messages; neither reads the sessions'
+read_channel tool. */
+#[test]
+fn phone_reads_the_channel_but_not_as_a_session() {
+    let reads = [
+        json!({"method": "channel_page", "project": "mono"}),
+        json!({"method": "channel_page", "project": "mono", "kind": "agents",
+            "sessions": ["claude:1"], "limit": 100}),
+        json!({"method": "session_page", "session_id": "claude:1"}),
+        json!({"method": "session_page", "session_id": "claude:1", "kind": "direct"}),
+    ];
+    let tool = json!({"method": "read_channel", "sender": "claude:1"});
+    for allowed in reads {
+        let request = request(allowed.clone());
+        assert!(phone_allowed(&request), "{allowed}");
+        // Plain mode is not built on Windows.
+        #[cfg(not(windows))]
+        for send_as_user in [false, true] {
+            assert!(
+                crate::phone::plain::allow::plain_allowed(&request, send_as_user),
+                "{allowed}"
+            );
+        }
+    }
+    let request = request(tool.clone());
+    assert!(!phone_allowed(&request), "{tool}");
+    #[cfg(not(windows))]
+    for send_as_user in [false, true] {
+        assert!(
+            !crate::phone::plain::allow::plain_allowed(&request, send_as_user),
+            "{tool}"
+        );
+    }
+}
+
 /* REQ-040: The phone sees which projects are starred but cannot star one. */
 #[test]
 fn phone_sees_stars_but_may_not_star() {
