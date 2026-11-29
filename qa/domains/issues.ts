@@ -156,7 +156,10 @@ export const issues: Domain = {
         await ctx.page.evaluate((sel: string) => (document.querySelector(`${sel} button`) as HTMLElement).focus(), header);
         const page = ctx.page as any;
         if (typeof page.send === "function") {
-          for (const type of ["keyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+          // Chrome activates a focused button from the key's text (its keypress):
+          // a keyDown without text reaches keydown listeners only.
+          await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r", unmodifiedText: "\r" });
+          await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
         } else {
           // Enter on a focused button is its click.
           await ctx.page.evaluate((sel: string) => (document.querySelector(`${sel} button`) as HTMLElement).click(), header);
