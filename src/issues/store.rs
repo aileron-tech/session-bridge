@@ -1,5 +1,5 @@
 //! A project's issues in `issues.db` (REQ-043 Storage and Search) and their
-//! workflow (REQ-048): schema v1, its v2 migration and their queries. Every change is one `BEGIN IMMEDIATE` transaction:
+//! workflow (REQ-048): schema v1, its v2, v3 and v4 migrations and their queries. Every change is one `BEGIN IMMEDIATE` transaction:
 //! the issue row, one appended history row and the search index (kept by
 //! triggers) change together or not at all. History rows are append-only
 //! (triggers refuse UPDATE and DELETE). Infrastructure; the checks are the
@@ -181,6 +181,17 @@ CREATE UNIQUE INDEX issues_release_version ON issues(version) WHERE kind = 'rele
 CREATE INDEX issues_release_link ON issues(release);
 "#;
 
+/// The project goal (REQ-043 A-2 W-10, D-B9): a project setting beside
+/// the workflow, set and cleared by the user only. Step 4, after
+/// REQ-052's v3.
+pub const SCHEMA_V4: &str = r#"
+CREATE TABLE project_goal (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    goal TEXT NOT NULL CHECK (length(goal) BETWEEN 1 AND 200),
+    at INTEGER NOT NULL
+);
+"#;
+
 /// Why a call on the store is refused.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum Refusal {
@@ -259,7 +270,10 @@ impl IssueStore {
     /// Opens (or creates) the project's `issues.db` in its id folder.
     pub fn open(dir: &Path) -> Result<Self, StoreError> {
         Ok(Self {
-            db: project_store::open_db(&dir.join(FILE), &[SCHEMA_V1, SCHEMA_V2, SCHEMA_V3])?,
+            db: project_store::open_db(
+                &dir.join(FILE),
+                &[SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4],
+            )?,
             #[cfg(test)]
             fail_before_commit: false,
         })
