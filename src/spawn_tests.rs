@@ -489,6 +489,65 @@ fn only_a_session_without_root_is_stoppable() {
     }
 }
 
+/* REQ-028: #82 S5: a Codex session with a live client of its own is ended
+by that client's pid, never the app server's, and only after the root check;
+without one it is its own pid. A process is shared when another session runs
+in it or has it as its client, or when it is no real process. Only a client
+that leads its own job group is signalled with its group. */
+#[test]
+fn a_client_session_is_ended_by_its_own_client() {
+    let (book, names) = root_holders();
+    let client = |id: &str, name: &str, client: Option<u32>| crate::discovery::Session {
+        client_pid: client,
+        ..named(id, name, 700)
+    };
+    let proof = stop::stoppable(&book, &names, &client("codex:c1", "mono-qa-1", Some(71))).unwrap();
+    assert_eq!((proof.pid(), proof.is_client()), (71, true));
+    let own = stop::stoppable(&book, &names, &client("codex:c1", "mono-qa-1", None)).unwrap();
+    assert_eq!((own.pid(), own.is_client()), (700, false));
+    assert_eq!(
+        stop::stoppable(&book, &names, &client("codex:s", "mono-root-1", Some(71))),
+        Err(stop::HoldsRoot("mono-root-1".into())),
+        "root is refused before any pid is chosen"
+    );
+
+    let live = [
+        client("codex:c1", "mono-qa-1", Some(71)),
+        client("codex:c2", "mono-qa-2", Some(72)),
+        client("codex:c3", "mono-qa-3", None),
+    ];
+    assert!(!stop::is_shared(&proof, &live), "its client is its own");
+    assert!(
+        stop::is_shared(&own, &live),
+        "the app server runs all three"
+    );
+    let alone = stop::stoppable(&book, &names, &named("claude:b", "mono-dev-1", 900)).unwrap();
+    assert!(!stop::is_shared(
+        &alone,
+        &[named("claude:b", "mono-dev-1", 900)]
+    ));
+    let reused = [
+        named("claude:b", "mono-dev-1", 900),
+        client("codex:c4", "mono-qa-4", Some(900)),
+    ];
+    assert!(
+        stop::is_shared(&alone, &reused),
+        "a pid named as another's client"
+    );
+    let init = stop::stoppable(&book, &names, &named("claude:b", "x", 1)).unwrap();
+    assert!(stop::is_shared(&init, &[named("claude:b", "x", 1)]));
+
+    // Only a client that leads its own job group is ended with its group.
+    assert!(proof.ends_group(Some(71)));
+    assert!(!proof.ends_group(Some(500)), "a shell's group");
+    assert!(!proof.ends_group(None));
+    assert!(!own.ends_group(Some(700)), "never the app server's group");
+    assert!(
+        !alone.ends_group(Some(900)),
+        "a session's own process alone"
+    );
+}
+
 /* REQ-057: AC-1: closing a session that holds root is refused first, for
 every caller: the user (page, CLI), a root session of the same project, a
 root session of another project and a session without root, each with the

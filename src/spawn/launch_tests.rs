@@ -184,6 +184,69 @@ fn the_client_pid_follows_the_restart_claim() {
     );
 }
 
+/* REQ-028: #82 S5, B-6 as amended: a process is a session's Codex client
+only when the Codex program (first, or second after a listed interpreter:
+the npm node form, a sh stand-in) resumes that thread as the first uuid
+after the `resume` subcommand, whatever its prompt says (the app server
+too); a uuid in the prompt, another thread, the app-server subcommand, an
+unlisted interpreter or launcher, another program, a plain start, a uuid
+flag value before the thread, a path with spaces and an ended process
+(empty line) are not. */
+#[test]
+fn knows_a_sessions_own_codex_client() {
+    let thread = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    let program = std::path::Path::new("codex");
+    let is = |line: String| is_client_of(&line, program, &thread);
+    let flags = "--remote unix:// -m gpt-x -c model_reasoning_effort=high";
+    assert!(is(format!("codex resume {flags} {thread} Kick off")));
+    assert!(is(format!("/opt/bin/codex resume {flags} {thread}")));
+    assert!(is(format!(
+        "node /usr/local/bin/codex resume {flags} {thread} go"
+    )));
+    assert!(is(format!("/bin/sh /tmp/tools/codex resume {thread}")));
+    assert!(
+        is_client_of(
+            &format!("/usr/bin/python3 /t/codex-x resume {thread}"),
+            std::path::Path::new("/t/codex-x"),
+            &thread
+        ),
+        "the configured program's file name"
+    );
+
+    assert!(!is(format!("codex resume {flags} {other} check {thread}")));
+    assert!(!is(format!("codex resume {flags} {other}")));
+    assert!(!is(format!("codex app-server resume {thread}")));
+    assert!(!is(format!("codex app-server {thread}")));
+    assert!(
+        is(format!(
+            "codex resume {flags} {thread} Never close the app-server"
+        )),
+        "the prompt may name the app server"
+    );
+    assert!(
+        !is(format!("codex resume -c id={other} {other} {thread}")),
+        "a uuid before the thread refuses"
+    );
+    assert!(
+        !is(format!("/Apps/My Tools/codex resume {thread}")),
+        "a path with spaces refuses"
+    );
+    assert!(!is(format!("ruby /usr/local/bin/codex resume {thread}")));
+    assert!(
+        !is(format!(
+            "/usr/local/Cellar/python@3.14/3.14.0/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python /t/codex resume {thread}"
+        )),
+        "macOS framework Python is not on the list"
+    );
+    assert!(!is(format!("/usr/bin/env codex resume {thread}")));
+    assert!(!is(format!("node /usr/local/bin/other resume {thread}")));
+    assert!(!is(format!("codex-hold resume {thread}")));
+    assert!(!is(format!("codex --remote unix:// {thread}")));
+    assert!(!is(format!("codex {thread} resume {thread}")));
+    assert!(!is(String::new()));
+}
+
 /* REQ-049: P-1: the no-launch-record reason says exactly why. */
 #[test]
 fn says_why_a_session_cannot_restart() {

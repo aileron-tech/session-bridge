@@ -111,6 +111,11 @@ impl Control {
         let Some(record) = record else {
             return Ok(Err(RestartRefusal::NoRecord));
         };
+        // A Codex client of the app server restarts once the back check
+        // follows its client (#82 S6); until then, as before.
+        if proof.is_client() {
+            return Ok(Err(RestartRefusal::AppServer(target.name.clone())));
+        }
         if !(proof.pid() > 1 && sessions.iter().filter(|s| s.pid == proof.pid()).count() == 1) {
             return Ok(Err(RestartRefusal::SharedProcess(target.name.clone())));
         }

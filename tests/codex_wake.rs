@@ -1600,3 +1600,289 @@ async fn a_failing_codex_probe_keeps_claude_and_refuses_no_codex_message() {
     assert!(listed(&page, &late).await);
     s.node.stop().await;
 }
+
+/// Sleeps under the arguments it was given, as a Codex client of the app
+/// server does: it holds no rollout.
+const CLIENT: &str = "#!/bin/sh\nwhile :; do sleep 1; done\n";
+/// As npm's `node .../codex` shim: starts the real client as its child
+/// (whose pid it writes to `$SB_SHIM_CHILD`) and waits for it.
+const SHIM: &str = "#!/bin/sh\nsleep 1000 &\necho $! > \"$SB_SHIM_CHILD\"\nwait\n";
+
+/// A process whose `ps` arguments are `/bin/sh <dir>/<kind>/codex resume
+/// --remote unix:// <thread> go`: a Codex client resuming `thread`, leading
+/// its own job group as a terminal's job does.
+fn client_as(dir: &Path, kind: &str, text: &str, thread: &Uuid) -> tokio::process::Command {
+    let mut command = in_callers_group(dir, kind, text, thread);
+    command.process_group(0);
+    command
+}
+/// As [`client_as`], but in this test's own process group, as a client
+/// started by a non-interactive parent is.
+fn in_callers_group(dir: &Path, kind: &str, text: &str, thread: &Uuid) -> tokio::process::Command {
+    let script = dir.join(kind).join("codex");
+    if !script.exists() {
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        fs::write(&script, text).unwrap();
+    }
+    let mut command = tokio::process::Command::new("/bin/sh");
+    command
+        .arg(&script)
+        .args(["resume", "--remote", "unix://"])
+        .arg(thread.to_string())
+        .arg("go")
+        .kill_on_drop(true);
+    command
+}
+fn client_of(dir: &Path, thread: &Uuid) -> Child {
+    client_as(dir, "client", CLIENT, thread).spawn().unwrap()
+}
+/// A shim client of `thread` (leading its own group when `leads`) and the
+/// pid of the child it started.
+fn shim_client_of(dir: &Path, thread: &Uuid, leads: bool) -> (Child, u32) {
+    let file = dir.join(format!("shim-child-{thread}"));
+    let mut command = if leads {
+        client_as(dir, "shim", SHIM, thread)
+    } else {
+        in_callers_group(dir, "shim", SHIM, thread)
+    };
+    let shim = command.env("SB_SHIM_CHILD", &file).spawn().unwrap();
+    let child = common_wait(|| fs::read_to_string(&file).ok()?.trim().parse().ok());
+    (shim, child)
+}
+/// `found()` once it gives a value, within 5 s.
+fn common_wait<T>(found: impl Fn() -> Option<T>) -> T {
+    let started = std::time::Instant::now();
+    loop {
+        if let Some(value) = found() {
+            return value;
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "not in time");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A process named as the Codex app server (`codex-app-server`) holding
+/// the rollout of a new thread in `codex_home`, as the app server holds
+/// its threads; the thread's id and the holder.
+fn app_server_thread(dir: &Path, codex_home: &Path) -> (Uuid, Child) {
+    let thread = Uuid::new_v4();
+    let rollout = codex_home
+        .join("sessions")
+        .join(format!("rollout-{thread}.jsonl"));
+    fs::write(
+        &rollout,
+        format!("{}\n", json!({"type": "session_meta", "payload": {"id": thread, "cwd": "/work/mono", "source": "vscode"}})),
+    )
+    .unwrap();
+    let script = dir.join("codex-app-server");
+    if !script.exists() {
+        fs::write(&script, HOLD).unwrap();
+    }
+    let ready = dir.join(format!("held-{thread}"));
+    let holder = tokio::process::Command::new("/bin/sh")
+        .arg(&script)
+        .arg(&rollout)
+        .arg(&ready)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    while !ready.exists() {
+        assert!(started.elapsed() < Duration::from_secs(5), "not held");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    (thread, holder)
+}
+
+/// The thread whose running turn the stand-in app server will not stop.
+static REFUSE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// A launch record for `thread` naming `client` as its client pid.
+fn client_record(name: &str, client: u32) -> Value {
+    json!({"agent": "codex", "role": "qa", "by_user": false, "flags": "",
+        "cwd": "/work/mono", "name": name, "prompt": "go", "client_pid": client,
+        // Seen now: records not seen for 30 days are dropped.
+        "last_seen": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()})
+}
+
+/* REQ-028: #82 S5 (B-4, B-6, B-7 and root's notes): closing a Codex session
+of the app server ends its own client, a shim with the child it started,
+after Codex stopped the running turn; the app server and the other sessions'
+clients keep running. A session whose client ended after it was listed is
+refused by the app-server rule once a round saw it end, one whose recorded
+pid is another thread's client is refused, a refused interrupt signals
+nothing, and a session that holds root is refused first; nothing is
+signalled in each. A client that does not lead its own group is ended
+alone, never with its group (this test's). The client pids come from
+launches.json at the bridge's start and again after a restart of the
+bridge. */
+#[tokio::test]
+async fn close_ends_only_a_sessions_own_codex_client() {
+    let mut node = Node::new("cl", None);
+    let codex_home = node.home.path().join(".codex");
+    let tools = node.home.path().join("tools");
+    fs::create_dir_all(codex_home.join("sessions")).unwrap();
+    fs::create_dir_all(&tools).unwrap();
+    fs::write(tools.join("codex"), CODEX).unwrap();
+    fs::set_permissions(tools.join("codex"), fs::Permissions::from_mode(0o755)).unwrap();
+    node.env.push((
+        "SESSION_BRIDGE_CODEX_BIN".into(),
+        tools.join("codex").display().to_string(),
+    ));
+    let mut requests = app_server(
+        &session_bridge::codex_wake::control_socket(&codex_home),
+        |r| match (r["method"].as_str(), r["params"]["threadId"].as_str()) {
+            (Some("thread/turns/list"), _) => {
+                Ok(json!({"data": [{"id": "t-run", "status": "inProgress"}], "nextCursor": null}))
+            }
+            // Codex will not stop the turn of the thread in REFUSE.
+            (Some("turn/interrupt"), Some(t)) if REFUSE.lock().unwrap().as_deref() == Some(t) => {
+                Err("turn is not interruptible")
+            }
+            _ => Ok(json!({})),
+        },
+    );
+    let (own, mut own_server) = app_server_thread(&tools, &codex_home);
+    let (ended, _ended_server) = app_server_thread(&tools, &codex_home);
+    let (borrowed, _borrowed_server) = app_server_thread(&tools, &codex_home);
+    let (stuck, _stuck_server) = app_server_thread(&tools, &codex_home);
+    let (boss, _boss_server) = app_server_thread(&tools, &codex_home);
+    let (plain, _plain_server) = app_server_thread(&tools, &codex_home);
+    *REFUSE.lock().unwrap() = Some(stuck.to_string());
+    let (mut own_client, own_child) = shim_client_of(&tools, &own, true);
+    let mut elsewhere = client_of(&tools, &Uuid::new_v4());
+    let mut stuck_client = client_of(&tools, &stuck);
+    let mut boss_client = client_of(&tools, &boss);
+    let (mut plain_client, plain_child) = shim_client_of(&tools, &plain, false);
+    let mut gone = client_of(&tools, &ended);
+    let gone_pid = gone.id().unwrap();
+    let pid = |c: &Child| c.id().unwrap();
+    fs::create_dir_all(node.data()).unwrap();
+    fs::set_permissions(node.data(), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        node.data().join("launches.json"),
+        json!({"sessions": {
+            format!("codex:{own}"): client_record("own", pid(&own_client)),
+            format!("codex:{ended}"): client_record("ended", gone_pid),
+            format!("codex:{borrowed}"): client_record("borrowed", pid(&elsewhere)),
+            format!("codex:{stuck}"): client_record("stuck", pid(&stuck_client)),
+            format!("codex:{boss}"): client_record("boss", pid(&boss_client)),
+            format!("codex:{plain}"): client_record("plain", pid(&plain_client)),
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    node.start().await;
+    let page = AdminPage::open(&node).await;
+    for thread in [own, ended, borrowed, stuck, boss, plain] {
+        wait_for_session(&page, &format!("codex:{thread}")).await;
+    }
+    let close = async |thread: &Uuid| {
+        page.call(json!({"method": "close", "session_id": format!("codex:{thread}")}))
+            .await
+            .1
+    };
+    // Not yet reaped: a zombie still answers kill(pid, 0).
+    let running = |c: &mut Child| c.try_wait().unwrap().is_none();
+    methods(&mut requests);
+
+    // The client ends after the session was listed with it: from the next
+    // round on the session has none, and the app server's pid is refused.
+    gone.kill().await.unwrap();
+    gone.wait().await.unwrap();
+    common::eventually("the ended client is no longer the session's", async || {
+        close(&ended).await["message"]
+            .as_str()?
+            .ends_with("runs in the shared Codex app server; close it in its terminal")
+            .then_some(())
+    })
+    .await;
+    let refused = close(&borrowed).await;
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .ends_with("has no Codex client of its own any more; close it in its terminal"),
+        "{refused}"
+    );
+    assert!(
+        running(&mut elsewhere),
+        "another thread's client is never ended"
+    );
+    let refused = close(&stuck).await;
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("turn is not interruptible; nothing was closed"),
+        "{refused}"
+    );
+    assert!(running(&mut stuck_client));
+    page.ok(
+        json!({"method": "assign_role", "session_id": format!("codex:{boss}"), "role": "root"}),
+    )
+    .await;
+    let refused = close(&boss).await;
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .ends_with("holds root; the bridge does not close or restart it"),
+        "{refused}"
+    );
+    assert!(running(&mut boss_client));
+    let asked: Vec<Value> = methods(&mut requests)
+        .into_iter()
+        .filter(|r| r["method"] == "turn/interrupt")
+        .collect();
+    assert_eq!(asked.len(), 1, "only the stuck thread was asked: {asked:?}");
+    assert_eq!(asked[0]["params"]["threadId"], stuck.to_string());
+
+    // The control: a client that does not lead its own group (started by a
+    // non-interactive parent, here in this test's group) gets the single
+    // SIGTERM only, never its group's; its child may outlive it.
+    page.ok(json!({"method": "close", "session_id": format!("codex:{plain}")}))
+        .await;
+    common::eventually("the plain shim ended", async || {
+        (!running(&mut plain_client)).then_some(())
+    })
+    .await;
+    // SAFETY: ends the child this test's shim left behind.
+    unsafe { libc::kill(plain_child as i32, libc::SIGKILL) };
+    methods(&mut requests);
+
+    // After a restart of the bridge the client pid is read again.
+    node.stop().await;
+    node.start().await;
+    let page = AdminPage::open(&node).await;
+    wait_for_session(&page, &format!("codex:{own}")).await;
+    page.ok(json!({"method": "close", "session_id": format!("codex:{own}")}))
+        .await;
+    common::eventually("the own client and its child ended", async || {
+        (!running(&mut own_client) && !session_bridge::discovery::is_alive(own_child)).then_some(())
+    })
+    .await;
+    let asked: Vec<Value> = methods(&mut requests)
+        .into_iter()
+        .filter(|r| r["method"] == "turn/interrupt")
+        .collect();
+    assert_eq!(
+        asked
+            .iter()
+            .map(|r| r["params"].clone())
+            .collect::<Vec<_>>(),
+        [json!({"threadId": own.to_string(), "turnId": "t-run"})]
+    );
+    for (who, process) in [
+        ("the app server", &mut own_server),
+        ("another thread's client", &mut elsewhere),
+        ("the stuck client", &mut stuck_client),
+        ("the root client", &mut boss_client),
+    ] {
+        assert!(running(process), "{who} keeps running");
+    }
+    node.stop().await;
+}

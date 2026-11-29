@@ -61,8 +61,12 @@ pub async fn command_line(_pid: u32) -> Result<String> {
 pub async fn terminate(stop: super::stop::Stoppable) -> Result<()> {
     let pid = libc::pid_t::try_from(stop.pid()).context("Invalid process id")?;
     anyhow::ensure!(pid > 1, "Refusing to signal process {pid}");
-    // SAFETY: kill(2) only sends a signal to a validated process id.
-    if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
+    // SAFETY: getpgid(2) only reads the group of a validated process id.
+    let pgid = u32::try_from(unsafe { libc::getpgid(pid) }).ok();
+    // A negative id signals the group that `pid` leads (kill(2)).
+    let target = if stop.ends_group(pgid) { -pid } else { pid };
+    // SAFETY: kill(2) only sends a signal to a validated process or group.
+    if unsafe { libc::kill(target, libc::SIGTERM) } != 0 {
         return Err(std::io::Error::last_os_error()).context("Could not end the session");
     }
     Ok(())

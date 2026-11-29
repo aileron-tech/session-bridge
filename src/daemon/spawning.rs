@@ -623,16 +623,42 @@ impl Control {
         // One process may carry several sessions (a shared Codex app server):
         // ending it would end them all.
         anyhow::ensure!(
-            proof.pid() > 1 && sessions.iter().filter(|s| s.pid == proof.pid()).count() == 1,
+            !spawn::stop::is_shared(&proof, &sessions),
             "{} shares its process with other sessions; close it in its terminal",
             target.name
         );
         let line = process::command_line(proof.pid()).await?;
+        // The subcommand rule of is_client_of guards a client: its line holds
+        // its prompt, which may name the app server.
         anyhow::ensure!(
-            !line.contains("app-server"),
+            proof.is_client() || !line.contains("app-server"),
             "{} runs in the shared Codex app server; close it in its terminal",
             target.name
         );
+        if proof.is_client() {
+            // Its own client (#82): only the resume of this thread, never a
+            // reused pid; the running turn stops first, or the app server
+            // would go on with it out of sight.
+            let thread = crate::domain::SessionId::parse(&target.session_id)?.id;
+            anyhow::ensure!(
+                spawn::launch::is_client_of(&line, &self.codex, &thread),
+                "{} has no Codex client of its own any more; close it in its terminal",
+                target.name
+            );
+            let socket = crate::codex_wake::control_socket(&self.codex_home);
+            match crate::codex_wake::interrupt(&socket, &thread).await {
+                Ok(crate::codex_wake::Interrupt::Interrupted(_))
+                | Ok(crate::codex_wake::Interrupt::NoActiveTurn) => {}
+                Ok(crate::codex_wake::Interrupt::Refused(why)) => anyhow::bail!(
+                    "Codex did not stop the running turn of {}: {why}; nothing was closed",
+                    target.name
+                ),
+                Err(e) => anyhow::bail!(
+                    "Codex did not stop the running turn of {}: {e:#}; nothing was closed",
+                    target.name
+                ),
+            }
+        }
         process::terminate(proof).await?;
         Ok(Reply::Closed {
             name: target.name.clone(),

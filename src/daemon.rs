@@ -201,6 +201,9 @@ pub struct Control {
     user: SessionId,
     /// Codex's home, whose queue shows what waits for a Codex thread (REQ-032).
     codex_home: PathBuf,
+    /// The Codex program sessions are started with; a session's own client
+    /// is recognised by it (#82).
+    codex: PathBuf,
     /// Reads host and process usage (REQ-029), shared with the LAN service.
     usage: Sampler,
     /// The last discovered local sessions, published by the event loop.
@@ -1589,6 +1592,7 @@ pub async fn run(config: Config) -> Result<()> {
         .into(),
         user: user.clone(),
         codex_home: config.sources.codex_home.clone(),
+        codex: config.codex.clone(),
         usage,
         live,
         remembered,

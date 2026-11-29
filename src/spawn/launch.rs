@@ -98,6 +98,48 @@ pub fn live_client(record: Option<&LaunchRecord>, alive: impl Fn(u32) -> bool) -
     record?.client_pid.filter(|pid| alive(*pid))
 }
 
+/// Interpreters that may run the Codex program as a script (`node` for the
+/// npm install): `ps` then shows them as the first word.
+const INTERPRETERS: [&str; 6] = ["node", "sh", "bash", "zsh", "python", "python3"];
+/// Whether `line` (a process's `ps` arguments) is the Codex client that
+/// resumes `thread` (#82, B-6 as amended): the program (`program`'s file
+/// name) is the first word, or the second after a listed interpreter; the
+/// subcommand, the next word, is `resume` (so `app-server` never is); the
+/// first uuid after it is `thread`, so a uuid in the prompt never counts.
+/// The prompt is part of the line and may name the app server, so the line
+/// is not searched for words. Two cases only refuse, never match wrongly: a
+/// flag value that is a uuid before the thread, and a program or interpreter
+/// path with spaces (`ps` shows no word boundaries). Pure.
+pub fn is_client_of(line: &str, program: &std::path::Path, thread: &Uuid) -> bool {
+    let file = |word: &str| {
+        std::path::Path::new(word)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_owned)
+    };
+    let Some(program) = program.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let at = match words.first().and_then(|w| file(w)) {
+        Some(first) if first == program => 1,
+        Some(first) if INTERPRETERS.contains(&first.as_str()) => {
+            if words.get(1).and_then(|w| file(w)).as_deref() != Some(program) {
+                return false;
+            }
+            2
+        }
+        _ => return false,
+    };
+    if words.get(at) != Some(&"resume") {
+        return false;
+    }
+    words[at + 1..]
+        .iter()
+        .find_map(|w| Uuid::parse_str(w).ok())
+        .is_some_and(|first| first == *thread)
+}
+
 /// Which conversation a launch continues.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "agent", rename_all = "snake_case")]

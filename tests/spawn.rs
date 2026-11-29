@@ -1451,11 +1451,16 @@ async fn a_restart_claim_takes_over_the_client_pid() {
     assert_ne!(old, 0);
     assert_eq!(client(&read()), None, "a plain start names no client");
 
-    // The record names the session's client, as a start on the app server
-    // will (S3a); the bridge reads it from launches.json after a restart.
+    // The record names a client of the session, as a start on the app
+    // server will (S3a), whose process has ended: a live one would make the
+    // session a client, which restarts only from S6 on. The bridge reads it
+    // from launches.json after a restart.
+    let mut ended = std::process::Command::new("true").spawn().unwrap();
+    let ended_pid = ended.id();
+    ended.wait().unwrap();
     node.stop().await;
     let mut launches = read();
-    launches["sessions"][&codex.session_id]["client_pid"] = old.into();
+    launches["sessions"][&codex.session_id]["client_pid"] = ended_pid.into();
     fs::write(&records, launches.to_string()).unwrap();
     node.start().await;
     let page = AdminPage::open(&node).await;
@@ -1463,13 +1468,13 @@ async fn a_restart_claim_takes_over_the_client_pid() {
     page.ok(serde_json::json!({"method": "user_restart", "session_id": codex.session_id, "pid": old, "role": "qa"})).await;
     let new = eventually("the new client claimed", async || {
         let now = client(&read())? as u32;
-        (now != old).then_some(now)
+        (now != ended_pid).then_some(now)
     })
     .await;
-    eventually("the session is back under its new client", async || {
-        (pid_of(&page).await == new).then_some(())
-    })
-    .await;
+    // The record now names a live client, so from S5 on the session is
+    // that client's and its restart waits for S6; the new client runs.
+    assert!(discovery::is_alive(new), "the new client runs");
+    live(&node, "mono-qa-1").await;
     node.stop().await;
 }
 
