@@ -5,6 +5,8 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ## Unreleased
 
+## 0.6.3 - 2026-11-29
+
 ### Fixes
 
 - Sessions started from the bridge open reliably in iTerm2: the start
