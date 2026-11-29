@@ -125,7 +125,9 @@ cannot start or close root sessions, other sessions can do neither, and the
 admin page acts only as the user. REQ-038: a project whose sessions ended stays listed.
 REQ-040: the admin page stars projects, kept in stars.json across a restart, and
 starred projects are listed first. REQ-043: AC-51 (A-2): a started session's
-first prompt ends with the project goal, labelled as the user's. */
+first prompt ends with the project goal, labelled as the user's. REQ-057: AC-1,
+AC-3: nobody closes the session that holds root, the user and root itself
+included, with one text; once it holds another role the user closes it. */
 #[tokio::test]
 async fn root_sessions_start_and_close_sessions() {
     let mut node = Node::new("sp", None);
@@ -443,8 +445,9 @@ async fn root_sessions_start_and_close_sessions() {
         })
         .await,
     );
-    assert!(
-        message.contains("Only a session with the root role"),
+    // REQ-057: the root check comes first, for every caller.
+    assert_eq!(
+        message, "mono-root-1 holds root; the bridge does not close or restart it",
         "{message}"
     );
 
@@ -456,8 +459,9 @@ async fn root_sessions_start_and_close_sessions() {
         })
         .await,
     );
-    assert!(
-        message.contains("Only the user closes a root session"),
+    // REQ-057 supersedes "Only the user closes a root session".
+    assert_eq!(
+        message, "mono-root-1 holds root; the bridge does not close or restart it",
         "{message}"
     );
     let closed = node
@@ -479,12 +483,26 @@ async fn root_sessions_start_and_close_sessions() {
     })
     .await;
 
-    // The next reviewer takes the free number again; the user closes root.
+    // The next reviewer takes the free number again. REQ-057 supersedes
+    // "the user closes root": the user's close of root is refused too, and
+    // the user closes it once it holds another role.
     let again = page
         .ok(serde_json::json!({"method": "spawn", "project": "mono", "agent": "claude", "role": "reviewer"}))
         .await;
     assert_eq!(again["name"], "mono-reviewer-1", "{again}");
     live(&node, "mono-reviewer-1").await;
+    let (_, refused) = page
+        .call(serde_json::json!({"method": "close", "session_id": root.session_id}))
+        .await;
+    assert_eq!(refused["result"], "error", "{refused}");
+    assert_eq!(
+        refused["message"], "mono-root-1 holds root; the bridge does not close or restart it",
+        "{refused}"
+    );
+    page.ok(
+        serde_json::json!({"method": "assign_role", "session_id": root.session_id, "role": "qa"}),
+    )
+    .await;
     let closed = page
         .ok(serde_json::json!({"method": "close", "session_id": root.session_id}))
         .await;

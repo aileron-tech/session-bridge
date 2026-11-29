@@ -111,6 +111,16 @@ fn says_why_a_session_cannot_restart() {
     );
 }
 
+/* REQ-057: AC-2: a restart of a session that holds root is refused with
+the same text as its close. */
+#[test]
+fn a_root_holder_is_refused_restart_with_the_close_text() {
+    let holds = super::super::stop::HoldsRoot("boss".into());
+    let text = "boss holds root; the bridge does not close or restart it";
+    assert_eq!(RestartRefusal::from(holds.clone()).to_string(), text);
+    assert_eq!(super::super::SpawnError::from(holds).to_string(), text);
+}
+
 proptest! {
     /* REQ-049: AC-3: a session that is not live is restarting exactly
     within its window: its messages wait before the deadline and it has

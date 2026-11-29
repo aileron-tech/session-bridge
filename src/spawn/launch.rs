@@ -138,6 +138,9 @@ pub enum RestartRefusal {
     Stale(String),
     #[error("{0} did not exit within 10 s; nothing else was changed")]
     DidNotExit(String),
+    /// REQ-057: the same text as a refused close.
+    #[error(transparent)]
+    HoldsRoot(#[from] super::stop::HoldsRoot),
 }
 
 /// Whether a listed local session can be restarted, from what a listing
