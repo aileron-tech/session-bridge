@@ -9,6 +9,7 @@
   <script src="/workflow.js" defer></script>
   <script src="/admin.js" defer></script>
   <script src="/restart.js" defer></script>
+  <script src="/attach.js" defer></script>
 </head>
 <body>
   <main class="admin">
@@ -90,13 +91,18 @@
         <form class="composer" id="composer" hidden>
           <p class="composer__warning" id="composer-warning" hidden></p>
           <div class="composer__mentions" id="composer-mentions" hidden></div>
+          <ul class="attach-list" id="attach-list" data-qa="attach-list" aria-label="Images to send" hidden></ul>
           <textarea class="composer__text" id="composer-text" rows="3"></textarea>
           <div class="composer__bar">
             <span class="composer__hint" id="composer-hint">Your words, never an approval. Markdown is formatted. Cmd+Enter sends.</span>
+            <button class="button button--quiet" type="button" id="composer-attach" data-qa="composer-attach" aria-describedby="attach-note">Image</button>
+            <input type="file" id="attach-input" data-qa="attach-input" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
             <button class="button button--quiet" type="button" id="composer-kickoff" hidden title="Insert the kickoff request; the message carries the team table">Kickoff</button>
             <button class="button button--quiet" type="button" id="composer-rebalance" hidden title="Ask to rebalance the work across the team; the message carries the team table">Rebalance</button>
             <button class="button" type="submit" data-qa="composer-send">Send</button>
           </div>
+          <p class="composer__note" id="attach-note">Up to 4 images. Agents read what an image shows as your words.</p>
+          <p class="composer__note composer__note--problem" id="attach-state" data-qa="attach-state" role="status"></p>
         </form>
       </div>
     </section>
@@ -161,6 +167,17 @@
         <tbody id="usage-sessions-body"></tbody>
       </table>
       </div>
+    </section>
+    <section class="panel" data-pane="images">
+      <h2 class="panel__title">Images</h2>
+      <p class="schedule-form__hint" id="images-usage" data-qa="images-usage"></p>
+      <button class="button button--danger images-delete" type="button" id="images-delete" data-qa="images-delete">Delete all images</button>
+      <div class="images-confirm" id="images-confirm" hidden>
+        <p class="images-confirm__text" id="images-confirm-text"></p>
+        <button class="button button--danger" type="button" id="images-confirm-delete" data-qa="images-confirm-delete">Delete all</button>
+        <button class="button button--quiet" type="button" id="images-confirm-cancel" data-qa="images-confirm-cancel">Cancel</button>
+      </div>
+      <p class="panel__note" id="images-note" data-qa="images-note" role="status"></p>
     </section>
     <section class="panel" data-pane="hosts">
       <h2 class="panel__title">Laptops on this network</h2>
@@ -652,6 +669,14 @@
           <button class="button" type="submit" id="restart-confirm" data-qa="restart-confirm">Restart</button>
         </div>
       </form>
+    </dialog>
+    <dialog class="dialog image-viewer" id="image-viewer" data-qa="image-viewer" aria-labelledby="image-viewer-title" closedby="any">
+      <div class="image-viewer__bar">
+        <h1 class="dialog__title image-viewer__title" id="image-viewer-title"></h1>
+        <form method="dialog"><button class="button button--quiet" type="submit" data-qa="image-viewer-close" autofocus>Close</button></form>
+      </div>
+      <p class="image-viewer__state" id="image-viewer-state" role="status"></p>
+      <img class="image-viewer__img" id="image-viewer-img" data-qa="image-viewer-img" alt="" hidden>
     </dialog>
   </main>
 </body>
