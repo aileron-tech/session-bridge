@@ -165,16 +165,28 @@ fn files_a_sessions_whole_conversation() {
     index.insert(key(4, 4), &channel_p(), &b, Some("P"), &channel);
     index.insert(key(5, 5), &a, &channel_p(), Some("P"), &channel);
     index.insert(key(6, 6), &b, &c, Some("P"), &none);
-    let stream: Vec<u64> = newest_first(&index.session_source(&a.to_string()), None)
-        .map(|k| k.0)
-        .collect();
+    let stream: Vec<u64> =
+        newest_first(&index.session_source(&a.to_string(), StreamKind::All), None)
+            .map(|k| k.0)
+            .collect();
     assert_eq!(stream, [5, 3, 2, 1]);
     // The channel's own set still holds every copy once per message.
-    let posts: Vec<u64> = newest_first(&index.sources("P", &[], Kind::Posts), None)
+    let posts: Vec<u64> = newest_first(&index.sources("P", &[], false, Kind::Posts), None)
         .map(|k| k.0)
         .collect();
     assert_eq!(posts, [5, 4, 3]);
-    assert!(index.session_source(&claude(7).to_string()).is_empty());
+    assert!(
+        index
+            .session_source(&claude(7).to_string(), StreamKind::All)
+            .is_empty()
+    );
+    let direct: Vec<u64> = newest_first(
+        &index.session_source(&a.to_string(), StreamKind::Direct),
+        None,
+    )
+    .map(|k| k.0)
+    .collect();
+    assert_eq!(direct, [2], "only its chat with the user");
 
     assert!(StreamKind::All.admits(LineKind::Agent));
     assert!(
@@ -185,6 +197,47 @@ fn files_a_sessions_whole_conversation() {
     );
     assert!(StreamKind::Posts.admits(LineKind::Post) && StreamKind::Posts.admits(LineKind::Answer));
     assert!(!StreamKind::Posts.admits(LineKind::User));
+}
+
+/* REQ-020: A-1 AC-6: a filtered view reads only the sets it can show: with
+a session filter, only the selected sessions' sets of the kinds shown,
+never the channel's or the recorded project's whole sets; a stream of one
+kind reads only that kind; so a rare match costs the same however many
+other lines the history holds. */
+#[test]
+fn filtered_views_read_only_matching_sets() {
+    let mut index = Index::default();
+    let (a, b) = (claude(1), claude(2));
+    let none = |_: &SessionId| -> Option<String> { None };
+    for n in 0..500 {
+        index.insert(key(n, n), &channel_p(), &a, Some("P"), &channel_of);
+        index.insert(key(1_000 + n, 1_000 + n), &b, &claude(3), Some("P"), &none);
+    }
+    index.insert(key(5_000, 5_000), &user(), &a, Some("P"), &none);
+    let size = |sets: Vec<&BTreeSet<Key>>| sets.iter().map(|s| s.len()).sum::<usize>();
+    let a_id = a.to_string();
+    assert_eq!(
+        size(index.sources("P", &[a_id.clone()], true, Kind::Agents)),
+        1
+    );
+    assert_eq!(size(index.session_source(&a_id, StreamKind::Direct)), 1);
+    assert_eq!(
+        size(index.sources("P", &[a_id.clone()], true, Kind::Posts)),
+        500
+    );
+    // Unfiltered: the channel's posts, and each session's agent and user lines.
+    assert_eq!(
+        size(index.sources("P", &[a_id, b.to_string()], false, Kind::Agents)),
+        // recorded P: 500 agent lines and the user line; sessions: b's 500, a's 1.
+        501 + 500 + 1
+    );
+    assert_eq!(LineKind::of(&channel_p(), &a, true, false), LineKind::Post);
+    assert_eq!(
+        LineKind::of(&a, &channel_p(), false, true),
+        LineKind::Answer
+    );
+    assert_eq!(LineKind::of(&user(), &a, false, false), LineKind::User);
+    assert_eq!(LineKind::of(&a, &b, false, false), LineKind::Agent);
 }
 
 /* REQ-020: A-1 AC-15, M-15: control and format characters are removed and
