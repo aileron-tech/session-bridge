@@ -3,7 +3,7 @@
 // as a classic script (it sets `globalThis.Workflow`); the qa/ tests load it
 // with require() and test the layout directly.
 //
-// A workflow: { states: [{ id, label, start, open }], transitions: [{ from:
+// A workflow: { states: [{ id, label, start, open, rules?, release? }], transitions: [{ from:
 // "<id>" | "*open", to, guard: { note_label, result, evidence, commit,
 // criteria, owner, not_owner, roles } }] }.
 (function (root) {
@@ -20,6 +20,10 @@
   const NODE_CHAR = 7.2;
   const LABEL_CHAR = 6.2;
   const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
+  // The tag under a state (A-1: its rules and the release mark) is set in
+  // the label size; a node is as wide as its tag, up to TAG_MAX, and a
+  // longer tag is cut there (the node's title has it whole).
+  const TAG_MAX = 320;
 
   // A label on one line, or two split at the space nearest its middle.
   function labelLines(label) {
@@ -48,6 +52,40 @@
     if (guard.roles && guard.roles.length) words.push(`roles: ${guard.roles.join(", ")}`);
     return words;
   }
+
+  // The assignee fields a state's rules name (REQ-048 A-1), with how the
+  // page says them.
+  const ASSIGNEE_FIELDS = [["owner", "Owner"], ["reviewer", "Reviewer"], ["qa_owner", "QA owner"]];
+
+  // A state's assignment rules as the board says them: "owner, reviewer:
+  // reviewer or architect, qa_owner: qa" (a rule with no roles: any live
+  // session of the project).
+  function ruleWords(rules) {
+    return (rules || []).map((r) => (r.roles && r.roles.length ? `${r.field}: ${r.roles.join(" or ")}` : r.field));
+  }
+
+  // The example rules (A-1, D-9), for the states of `workflow` that have the
+  // example's ids: in-progress needs an owner; review a reviewer acting as
+  // reviewer or architect; qa a QA owner acting as qa. Returns the states
+  // with those rules set (other rules kept) and the ids it changed.
+  const EXAMPLE_RULES = [["in-progress", { field: "owner", roles: [] }], ["review", { field: "reviewer", roles: ["reviewer", "architect"] }], ["qa", { field: "qa_owner", roles: ["qa"] }]];
+  function withExampleRules(states) {
+    const changed = [];
+    const next = states.map((s) => {
+      const add = EXAMPLE_RULES.filter(([id]) => id === s.id && !s.start).map(([, rule]) => rule);
+      if (!add.length) return s;
+      changed.push(s.id);
+      const kept = (s.rules || []).filter((r) => !add.some((a) => a.field === r.field));
+      return { ...s, rules: [...kept, ...add.map((r) => ({ field: r.field, roles: [...r.roles] }))] };
+    });
+    return { states: next, changed };
+  }
+
+  // The tag under a state: "release; needs owner, qa_owner: qa", or "".
+  function tagText(state) {
+    return [state.release ? "release" : "", state.rules && state.rules.length ? `needs ${ruleWords(state.rules).join(", ")}` : ""].filter(Boolean).join("; ");
+  }
+  const tagWidth = (text) => (text ? Math.ceil(text.length * LABEL_CHAR) + 12 : 0);
 
   // Every (from, to) move with its guard, as src/workflow.rs expands them:
   // `*open -> X` leaves every open state but X; when an explicit transition
@@ -164,7 +202,14 @@
     const byId = new Map(states.map((s) => [s.id, s]));
     const labelOf = (id) => (id === ANY_OPEN ? "any open state" : String(byId.get(id).label ?? ""));
     const lines = new Map(ids.map((id) => [id, labelLines(labelOf(id))]));
-    const width = new Map(ids.map((id) => [id, round(clamp(Math.max(...lines.get(id).map((l) => l.length)) * NODE_CHAR + 24, 110, 220))]));
+    const tags = new Map(ids.map((id) => [id, id === ANY_OPEN ? "" : tagText(byId.get(id))]));
+    const width = new Map(ids.map((id) => [id, round(Math.max(clamp(Math.max(...lines.get(id).map((l) => l.length)) * NODE_CHAR + 24, 110, 220), Math.min(tagWidth(tags.get(id)), TAG_MAX)))]));
+    // A tag wider than its node is cut to fit.
+    const fitted = (id) => {
+      const text = tags.get(id);
+      if (tagWidth(text) <= width.get(id)) return text;
+      return `${text.slice(0, Math.max(0, Math.floor((width.get(id) - 12) / LABEL_CHAR) - 3))}...`;
+    };
     const columnWidth = layers.map((nodes) => Math.max(110, ...nodes.map((id) => width.get(id))));
     const gap = layers.map((_, l) => {
       const widest = Math.max(0, ...edges.filter((e) => !e.back && layer.get(e.from) === l).map((e) => guardWords(e.guard).join(", ").length));
@@ -188,7 +233,7 @@
       const { x, y, w } = box.get(id);
       return id === ANY_OPEN
         ? { id, label: "any open state", lines: lines.get(id), x, y, w, h: NODE_H, start: false, final: false, open: true, pseudo: true }
-        : { id, label: s.label, lines: lines.get(id), x, y, w, h: NODE_H, start: !!s.start, final: final.has(id), open: !!s.open, pseudo: false };
+        : { id, label: s.label, lines: lines.get(id), x, y, w, h: NODE_H, start: !!s.start, final: final.has(id), open: !!s.open, pseudo: false, rules: ruleWords(s.rules), release: !!s.release, tag: fitted(id) };
     });
 
     // Ports: a node's outgoing and incoming forward edges spread over its
@@ -238,7 +283,7 @@
     return { width: round(total), height: round(height), nodes, edges: drawn };
   }
 
-  const api = { ANY_OPEN, guardWords, finals, expand, labelLines, layout };
+  const api = { ANY_OPEN, ASSIGNEE_FIELDS, LABEL_CHAR, guardWords, ruleWords, withExampleRules, finals, expand, labelLines, layout };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Workflow = api;
 })(globalThis);

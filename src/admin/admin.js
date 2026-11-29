@@ -3524,6 +3524,7 @@ function renderMoveForm() {
     const button = element("button", `button button--small${move.to === moveTarget ? "" : " button--quiet"}`, `Move to ${move.label}`);
     button.type = "button";
     button.dataset.qa = `issue-move:${move.to}`;
+    if (move.rules?.length) button.title = `${move.label} needs ${Workflow.ruleWords(move.rules).join(", ")}`;
     button.setAttribute("aria-pressed", String(move.to === moveTarget));
     button.addEventListener("click", () => chooseMove(move.to));
     return button;
@@ -3533,6 +3534,8 @@ function renderMoveForm() {
     moveTarget = null;
   }
   $("issue-move-fields").hidden = !moveTarget;
+  const target = moveTarget && moves.find((m) => m.to === moveTarget);
+  if (target) renderMoveAssign(target);
 }
 
 function chooseMove(target) {
@@ -3540,20 +3543,67 @@ function chooseMove(target) {
   if (!move) return;
   moveTarget = target;
   const needs = moveNeeds(move);
-  const told = [needs.result ? `Result: ${needs.result === "pass" ? "PASS" : "NOT PASS"}` : "", needs.checked.length ? `Checked: ${needs.checked.join(", ")}` : ""].filter(Boolean).join(". ");
+  const told = [needs.result ? `Result: ${needs.result === "pass" ? "PASS" : "NOT PASS"}` : "", needs.checked.length ? `Checked: ${needs.checked.join(", ")}` : "", move.rules?.length ? `${move.label} needs ${Workflow.ruleWords(move.rules).join(", ")}` : ""].filter(Boolean).join(". ");
   $("issue-move-result").textContent = told;
   $("issue-move-result").hidden = !told;
   $("issue-move-note-name").textContent = needs.reason ? "Reason" : needs.result === "not_pass" ? "Findings" : "Note";
   $("issue-move-evidence-label").hidden = !needs.evidence;
   $("issue-move-commit-label").hidden = !needs.commit;
+  renderMoveAssign(move);
   $("issue-move-submit").textContent = `Move to ${move.label}`;
   $("issue-move-problem").textContent = "";
   renderMoveForm();
   $("issue-move-note").focus();
 }
 
+// A-1: the target state's rules as fields in the move (D-11): each a
+// choice of the project's live sessions acting in one of the rule's roles
+// (the board's roster, as the bridge checks it), preset to the current one.
+// A current assignee that does not meet the rule stays listed, marked, so
+// the bridge's refusal can say why.
+const ASSIGNEE_LABELS = Object.fromEntries(Workflow.ASSIGNEE_FIELDS);
+function renderMoveAssign(move) {
+  const box = $("issue-move-assign");
+  const rules = move.rules ?? [];
+  box.hidden = rules.length === 0;
+  const roster = board?.roster ?? [];
+  // A redraw (the issue or the roster changed) keeps a choice still offered.
+  const chosen = Object.fromEntries([...box.querySelectorAll("select")].map((s) => [s.dataset.field, s.value]));
+  box.replaceChildren(...rules.map((rule) => {
+    const current = openCard.view[rule.field] ?? "";
+    const fits = (s) => !rule.roles.length || rule.roles.includes(s.role);
+    const label = element("label", "schedule-form__field issue-move__assignee");
+    label.dataset.qa = `issue-move-assign:${rule.field}`;
+    const needs = rule.roles.length ? `holding ${rule.roles.join(" or ")}` : "any live session";
+    label.append(`${ASSIGNEE_LABELS[rule.field]} (${needs}) `);
+    const select = document.createElement("select");
+    select.dataset.field = rule.field;
+    select.dataset.current = current;
+    const options = roster.filter(fits).map((s) => new Option(`${s.name}${s.role ? ` (${s.role})` : ""}`, s.name));
+    if (current && !roster.some((s) => s.name === current && fits(s))) {
+      const live = roster.find((s) => s.name === current);
+      options.unshift(new Option(`${current} (${live ? (live.role ? `holds ${live.role}` : "no role") : "not live"})`, current));
+    }
+    if (!current) options.unshift(new Option(options.length ? "Choose a session" : "No live session holds the role", ""));
+    select.replaceChildren(...options);
+    select.value = options.some((o) => o.value === chosen[rule.field]) ? chosen[rule.field] : current;
+    label.append(select);
+    return label;
+  }));
+}
+// What the move assigns: each ruled field whose choice differs.
+function moveAssignments() {
+  const assign = {};
+  for (const select of $("issue-move-assign").querySelectorAll("select")) {
+    if (select.value && select.value !== select.dataset.current) assign[select.dataset.field] = select.value;
+  }
+  return assign;
+}
+
 function resetMoveForm() {
   moveTarget = null;
+  $("issue-move-assign").replaceChildren();
+  $("issue-move-assign").hidden = true;
   for (const id of ["issue-move-note", "issue-move-evidence", "issue-move-commit"]) $(id).value = "";
   $("issue-move-problem").textContent = "";
 }
@@ -3574,6 +3624,9 @@ async function submitMove(event) {
   };
   const result = moveNeeds(cardMoves(openCard.view).find((m) => m.to === target) ?? {}).result;
   if (result) body.result = result;
+  // A-1: assignees set together with the move, in one change.
+  const assign = moveAssignments();
+  if (Object.keys(assign).length) body.assign = assign;
   try {
     const moved = (await call(body)).issue;
     openCard.view = moved;
@@ -3670,10 +3723,15 @@ function drawWorkflow(workflow, problems = { states: new Set(), transitions: new
   for (const n of drawn.nodes) {
     const kind = ["wf-node", n.start && "wf-node--start", n.final && "wf-node--final", !n.open && "wf-node--closed", n.pseudo && "wf-node--any", problems.states.has(n.id) && "wf-node--error"].filter(Boolean).join(" ");
     const group = svgNode("g", { class: kind, "data-state": n.id });
-    group.append(svgNode("title", {}, n.pseudo ? "Any open state" : `${n.label} (${n.id})`));
+    group.append(svgNode("title", {}, n.pseudo ? "Any open state" : `${n.label} (${n.id})${n.release ? "; the release state" : ""}${n.rules?.length ? `; needs ${n.rules.join(", ")}` : ""}`));
     group.append(svgNode("rect", { x: n.x, y: n.y, width: n.w, height: n.h, rx: 8 }));
     if (n.final) group.append(svgNode("rect", { x: n.x + 3, y: n.y + 3, width: n.w - 6, height: n.h - 6, rx: 6, class: "wf-node__inner" }));
     if (n.start) group.append(svgNode("text", { x: n.x + 8, y: n.y - 6, class: "wf-tag" }, "start"));
+    // A-1: what entering the state needs, and the release mark, centred
+    // under the state: above it, a neighbour's tag would run into this one,
+    // and the arcs of moves back pass there.
+    // The layout made the node as wide as its tag (cut past TAG_MAX).
+    if (n.tag) group.append(svgNode("text", { x: n.x + n.w / 2, y: n.y + n.h + 14, class: "wf-tag wf-tag--rules", "text-anchor": "middle" }, n.tag));
     const label = n.lines;
     const text = svgNode("text", { x: n.x + n.w / 2, y: n.y + n.h / 2, class: "wf-node__label", "text-anchor": "middle", "dominant-baseline": "middle" });
     label.forEach((line, k) => text.append(svgNode("tspan", { x: n.x + n.w / 2, dy: k === 0 ? (label.length > 1 ? "-0.6em" : 0) : "1.2em" }, line)));
@@ -3686,7 +3744,7 @@ function drawWorkflow(workflow, problems = { states: new Set(), transitions: new
 
 // The same moves as text: "Review to QA: PASS, evidence, not owner".
 function workflowList(workflow) {
-  return workflow.transitions.map((t, index) => {
+  return [...workflow.transitions.map((t, index) => {
     const item = element("li", "wf__move");
     item.dataset.transition = String(index);
     const from = t.from === Workflow.ANY_OPEN ? "Any open state" : stateLabel(t.from);
@@ -3694,7 +3752,15 @@ function workflowList(workflow) {
     item.append(element("span", "wf__pair", `${from} to ${stateLabel(t.to)}`));
     item.append(words.length ? `: ${words.join(", ")}` : ": a note");
     return item;
-  });
+  }), ...workflow.states.filter((s) => s.rules?.length || s.release).map((s) => {
+    // A-1: who an issue needs to enter a state; the release state.
+    const item = element("li", "wf__move wf__move--state");
+    item.dataset.state = s.id;
+    item.append(element("span", "wf__pair", stateLabel(s.id)));
+    const words = [s.release ? "the release state" : "", s.rules?.length ? `needs ${Workflow.ruleWords(s.rules).join(", ")}` : ""].filter(Boolean);
+    item.append(`: ${words.join("; ")}`);
+    return item;
+  })];
 }
 
 function renderWorkflowPane(force = false) {
@@ -3716,10 +3782,13 @@ function renderWorkflowPane(force = false) {
   for (const item of $("wf-list").querySelectorAll("li")) {
     item.toggleAttribute("data-error", stored.errors.some((e) => e.transition === Number(item.dataset.transition)));
   }
+  // A-1, D-14: a workflow saved before release marks has none; say so.
+  const unmarked = !wfReply.workflow.states.some((s) => s.release)
+    ? "No state is marked as the release state, so releases cannot be frozen or published: Edit and tick Release on one state." : "";
   $("wf-problem").textContent = stored.errors.length
     ? `This saved workflow has problems: ${stored.errors.map((e) => e.text).join("; ")}. Edit it to fix them.`
-    : stored.warnings.length ? `Note: ${stored.warnings.map((w) => w.text).join("; ")}` : "";
-  $("wf-legend").textContent = "Thick border: where new issues start. Double border: final, no move out. Grey: not open (left out of the sessions' default list). Dashed: any open state. Arrows over the top: a move back.";
+    : [stored.warnings.length ? `Note: ${stored.warnings.map((w) => w.text).join("; ")}` : "", unmarked].filter(Boolean).join(" ");
+  $("wf-legend").textContent = "Thick border: where new issues start. Double border: final, no move out. Grey: not open (left out of the sessions' default list). Dashed: any open state. Arrows over the top: a move back. Under a state: the assignees an issue needs to enter it, and the release state.";
 }
 
 // The editor (REQ-048 AC-12, AC-13): a draft of the workflow, checked by
@@ -3745,7 +3814,12 @@ function draftOut() {
   const ids = new Map(wfDraft.states.filter((s) => s._key).map((s) => [s._key, s.id]));
   const id = (end) => (ids.has(end) ? ids.get(end) : end);
   return {
-    states: wfDraft.states.map(({ id, label, start, open }) => ({ id, label, start, open })),
+    states: wfDraft.states.map(({ id, label, start, open, rules, release }) => ({
+      id, label, start, open,
+      // A-1: omitted when empty, as the bridge writes them.
+      ...(rules?.length ? { rules: rules.map((r) => ({ field: r.field, roles: [...r.roles] })) } : {}),
+      ...(release ? { release: true } : {}),
+    })),
     transitions: wfDraft.transitions.map((t) => ({ from: id(t.from), to: id(t.to), guard: t.guard })),
   };
 }
@@ -3764,6 +3838,7 @@ function startEditing() {
   $("wf-editor").hidden = false;
   $("wf-edit").hidden = true;
   $("wf-save-problem").textContent = "";
+  $("wf-example-note").textContent = "";
   renderDraft();
   checkDraft();
   $("wf-editor-title").scrollIntoView({ block: "nearest" });
@@ -3882,6 +3957,15 @@ function renderDraftRows() {
       state.open = open.checked;
       changed(true);
     });
+    // A-1: at most one release state; ticking one unticks the others.
+    const release = labelled(document.createElement("input"), `${state.label || state.id} is the release state`);
+    release.type = "checkbox";
+    release.checked = !!state.release;
+    release.dataset.qa = "wf-state-release";
+    release.addEventListener("change", () => {
+      for (const s of wfDraft.states) s.release = s === state ? release.checked : false;
+      changed(true);
+    });
     const remove = element("button", "button button--quiet button--small", "Remove");
     remove.type = "button";
     remove.dataset.qa = "wf-state-remove";
@@ -3896,9 +3980,10 @@ function renderDraftRows() {
     problem.dataset.qa = "wf-row-problem";
     row.append(
       cellWith(id),
-      cellWith(label, problem),
+      cellWith(label, problem, stateRules(state)),
       cellWith(start),
       cellWith(open),
+      cellWith(release),
       cellWith(element("span", "wf-row__final", final.has(state.id) ? "final" : "")),
       cellWith(String(counts[state.id] ?? 0)),
       cellWith(remove),
@@ -3974,6 +4059,83 @@ function renderDraftRows() {
   }));
 }
 
+// The roles a rule may name: the role book's, and the built-in root.
+function ruleRoles() {
+  const names = roleBook.roles.map((r) => r.name);
+  return names.includes("root") ? names : [...names, "root"];
+}
+
+// A state's assignment rules (A-1) in its row: each a field and the roles
+// its session must hold (none ticked: any live session), and "Add rule".
+// The start state takes none: issues are created there without a move.
+function stateRules(state) {
+  const box = element("div", "wf-rules");
+  box.dataset.qa = "wf-rules";
+  const rules = state.rules ?? (state.rules = []);
+  const name = state.label || state.id || "this state";
+  rules.forEach((rule, index) => {
+    const line = element("div", "wf-rule");
+    line.dataset.qa = `wf-rule:${index}`;
+    line.dataset.rule = String(index);
+    const field = labelled(document.createElement("select"), `Assignee field, rule ${index + 1} of ${name}`);
+    field.dataset.qa = "wf-rule-field";
+    field.append(...Workflow.ASSIGNEE_FIELDS.map(([value, text]) => new Option(text, value)));
+    field.value = rule.field;
+    field.addEventListener("change", () => {
+      rule.field = field.value;
+      changed();
+    });
+    // The roles as checkboxes in a disclosure, so a row stays one line.
+    const roles = element("details", "wf-rule__roles");
+    const summary = element("summary", "wf-rule__summary", rule.roles.length ? rule.roles.join(" or ") : "any session");
+    summary.dataset.qa = "wf-rule-roles";
+    roles.append(summary);
+    const known = ruleRoles();
+    for (const role of [...known, ...rule.roles.filter((r) => !known.includes(r))]) {
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.value = role;
+      box.checked = rule.roles.includes(role);
+      box.dataset.qa = `wf-rule-role:${role}`;
+      box.addEventListener("change", () => {
+        rule.roles = box.checked ? [...rule.roles, role] : rule.roles.filter((r) => r !== role);
+        summary.textContent = rule.roles.length ? rule.roles.join(" or ") : "any session";
+        changed();
+      });
+      const item = element("label", "wf-rule__role");
+      item.append(box, ` ${role}${known.includes(role) ? "" : " (no such role)"}`);
+      roles.append(item);
+    }
+    const remove = element("button", "button button--quiet button--small", "Remove");
+    remove.type = "button";
+    remove.dataset.qa = "wf-rule-remove";
+    remove.setAttribute("aria-label", `Remove rule ${index + 1} of ${name}`);
+    remove.addEventListener("click", () => {
+      rules.splice(index, 1);
+      changed(true);
+    });
+    const problem = element("span", "wf-row__problem wf-rule__problem");
+    problem.dataset.qa = "wf-rule-problem";
+    line.append(field, roles, remove, problem);
+    box.append(line);
+  });
+  const add = element("button", "button button--quiet button--small wf-rules__add", "Add rule");
+  add.type = "button";
+  add.dataset.qa = "wf-rule-add";
+  add.setAttribute("aria-label", `Add an assignment rule to ${name}`);
+  // A field not yet ruled in this state, else the first (the bridge says
+  // a field is listed twice).
+  const free = Workflow.ASSIGNEE_FIELDS.map(([f]) => f).find((f) => !rules.some((r) => r.field === f));
+  add.disabled = !!state.start || !free;
+  add.title = state.start ? "The start state carries no rules: issues are created there without a move." : !free ? "Every field already has a rule here." : "";
+  add.addEventListener("click", () => {
+    rules.push({ field: free, roles: [] });
+    changed(true);
+  });
+  box.append(add);
+  return box;
+}
+
 // Errors (and warnings) at their place: the list, the row, the graph.
 function renderChecks() {
   const { errors, warnings, moving } = wfCheck;
@@ -3982,9 +4144,17 @@ function renderChecks() {
   for (const w of warnings) list.append(element("li", "wf-editor__warning", `Note: ${w.text}`));
   $("wf-errors").replaceChildren(...(errors.length || warnings.length ? [list] : [element("p", "wf-editor__ok", "No problems: the workflow can be saved.")]));
   for (const row of $("wf-states").querySelectorAll("tr")) {
-    const mine = errors.filter((e) => e.state && e.state === row.dataset.state).map((e) => e.text);
-    row.toggleAttribute("data-error", mine.length > 0);
-    row.querySelector(".wf-row__problem").textContent = mine.join("; ");
+    const mine = errors.filter((e) => e.state && e.state === row.dataset.state && !Number.isInteger(e.rule)).map((e) => e.text);
+    row.toggleAttribute("data-error", mine.length > 0 || errors.some((e) => e.state === row.dataset.state && Number.isInteger(e.rule)));
+    row.querySelector(":scope > td > .wf-row__problem").textContent = mine.join("; ");
+    // A-1: a rule's error (and warning) at that rule.
+    for (const line of row.querySelectorAll(".wf-rule")) {
+      const at = (p) => p.state === row.dataset.state && p.rule === Number(line.dataset.rule);
+      const said = [...errors.filter(at).map((e) => e.text), ...warnings.filter(at).map((w) => `Note: ${w.text}`)];
+      line.toggleAttribute("data-error", errors.some(at));
+      line.toggleAttribute("data-warning", warnings.some(at));
+      line.querySelector(".wf-rule__problem").textContent = said.join("; ");
+    }
   }
   for (const row of $("wf-transitions").querySelectorAll("tr")) {
     const mine = errors.filter((e) => e.transition === Number(row.dataset.transition)).map((e) => e.text);
@@ -4028,6 +4198,17 @@ function removedWithIssues(moving = wfCheck.moving) {
   return Object.entries(counts).filter(([id, n]) => n > 0 && !kept.has(id) && wfBase.ids.has(id));
 }
 
+// A-1, D-9: the example rules as a one-click start; saved only with Save.
+function useExampleRules() {
+  if (!wfDraft) return;
+  const { states, changed: ids } = Workflow.withExampleRules(wfDraft.states);
+  wfDraft.states = states;
+  $("wf-example-note").textContent = ids.length
+    ? `Example rules set on ${ids.map((id) => stateLabel(id)).join(", ")}. Save to keep them.`
+    : "This workflow has none of the example's states (in-progress, review, qa).";
+  changed(true);
+}
+
 async function saveWorkflow(event) {
   event.preventDefault();
   if (!wfDraft) return;
@@ -4066,7 +4247,7 @@ async function saveWorkflow(event) {
 
 // "Save as SVG" (AC-14): the drawing with its colours written into it, so
 // the file looks the same outside the page.
-const WF_SVG_STYLE = ".wf-node rect{fill:#fff;stroke:#5f6b76;stroke-width:1.5}.wf-node--start rect{stroke:#1f6feb;stroke-width:3}.wf-node--closed rect{fill:#eef1f4}.wf-node--any rect{stroke-dasharray:5 4;fill:#fff}.wf-node__inner{fill:none}.wf-node__label,.wf-tag{font:13px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;fill:#1d2125}.wf-tag{font-size:11px;fill:#5f6b76}.wf-edge{fill:none;stroke:#5f6b76;stroke-width:1.5}.wf-edge--back{stroke-dasharray:6 4}.wf-arrow{fill:#5f6b76}.wf-label{font:11px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;fill:#1d2125;paint-order:stroke;stroke:#fff;stroke-width:4px;stroke-linejoin:round}";
+const WF_SVG_STYLE = ".wf-node rect{fill:#fff;stroke:#5f6b76;stroke-width:1.5}.wf-node--start rect{stroke:#1f6feb;stroke-width:3}.wf-node--closed rect{fill:#eef1f4}.wf-node--any rect{stroke-dasharray:5 4;fill:#fff}.wf-node__inner{fill:none}.wf-node__label,.wf-tag{font:13px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;fill:#1d2125}.wf-tag{font-size:11px;fill:#5f6b76}.wf-tag--rules{fill:#8250df;font-weight:600}.wf-edge{fill:none;stroke:#5f6b76;stroke-width:1.5}.wf-edge--back{stroke-dasharray:6 4}.wf-arrow{fill:#5f6b76}.wf-label{font:11px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;fill:#1d2125;paint-order:stroke;stroke:#fff;stroke-width:4px;stroke-linejoin:round}";
 function saveWorkflowSvg() {
   const svg = $("wf-graph").querySelector("svg");
   if (!svg) return;
@@ -4085,6 +4266,7 @@ document.addEventListener("DOMContentLoaded", () => {
   $("wf-edit").addEventListener("click", startEditing);
   $("wf-cancel").addEventListener("click", stopEditing);
   $("wf-editor").addEventListener("submit", saveWorkflow);
+  $("wf-example-rules").addEventListener("click", useExampleRules);
   $("wf-add-state").addEventListener("click", () => {
     wfDraft.states.push({ _key: `~new${++wfNewKeys}`, id: "", label: "", start: false, open: true });
     changed(true);
