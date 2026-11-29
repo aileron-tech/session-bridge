@@ -28,6 +28,11 @@ pub struct NewIssue {
     pub requirements: Vec<String>,
     pub priority: Option<i64>,
     pub note: String,
+    /// An issue or a release card, and the card's version (REQ-052).
+    pub kind: super::release::Kind,
+    pub version: Option<super::release::Version>,
+    /// The release to link to (REQ-052), checked by the store.
+    pub release: Option<super::release::Version>,
 }
 
 /// Assignees a page move sets with the move (REQ-048 A-1, D-11): a name
@@ -82,6 +87,8 @@ pub struct Edit {
     pub requirements: Option<Vec<String>>,
     pub priority: Option<i64>,
     pub note: String,
+    /// The release link: `Some(None)` unlinks (REQ-052), checked by the store.
+    pub release: Option<Option<super::release::Version>>,
 }
 impl Edit {
     pub fn is_empty(&self) -> bool {
@@ -263,9 +270,9 @@ pub fn create(
         priority: new.priority.unwrap_or(i64::from(number)),
         created_at: at,
         updated_at: at,
-        kind: super::release::Kind::Issue,
-        version: None,
-        release: None,
+        kind: new.kind,
+        version: new.version,
+        release: new.release,
         history: vec![Change {
             at,
             who,
@@ -353,6 +360,9 @@ pub fn edit(
     }
     if let Some(priority) = edit.priority {
         next.priority = priority;
+    }
+    if let Some(release) = edit.release {
+        next.release = release;
     }
     check_long_text("note", &edit.note)?;
     next.updated_at = at;

@@ -570,3 +570,241 @@ async fn issue_tools_through_mcp() {
     let _ = timeout(Duration::from_secs(5), mcp.wait()).await;
     s.node.stop().await;
 }
+
+fn release_issue(sender: &str, title: &str, release: &str) -> Request {
+    let Request::CreateIssue {
+        sender,
+        title,
+        criteria,
+        owner,
+        reviewer,
+        qa_owner,
+        next_step,
+        blocker,
+        waits_for,
+        requirements,
+        priority,
+        note,
+        ..
+    } = create(sender, title, Some(DEV))
+    else {
+        unreachable!()
+    };
+    Request::CreateIssue {
+        sender,
+        title,
+        criteria,
+        owner,
+        reviewer,
+        qa_owner,
+        next_step,
+        blocker,
+        waits_for,
+        requirements,
+        priority,
+        note,
+        kind: None,
+        version: None,
+        release: Some(release.into()),
+    }
+}
+fn list(sender: &str, kind: Option<&str>, release: Option<&str>) -> Request {
+    Request::ListIssues {
+        sender: sender.into(),
+        state: None,
+        owner: None,
+        blocked: None,
+        include_closed: false,
+        query: None,
+        limit: None,
+        kind: kind.map(str::to_owned),
+        release: release.map(str::to_owned),
+    }
+}
+fn listed(reply: Reply) -> (Vec<u32>, Value) {
+    match reply {
+        Reply::IssueList { rows, releases, .. } => (
+            rows.iter().map(|r| r.number).collect(),
+            serde_json::to_value(releases).unwrap(),
+        ),
+        other => panic!("not a list: {other:?}"),
+    }
+}
+
+/* REQ-052: AC-13, AC-10, AC-7, AC-15 (data): the user creates a release on
+the admin page (the control socket cannot, and a session without the
+manager role is refused); sessions link issues with create_issue and read
+them with list_issues (kind and release filters, releases listed apart with
+their progress) and show_issue (linked issues, readiness, blockers); a
+project-manager session freezes and publishes it, moving its ready issue
+into the release state; the board shows the band and each card's release;
+nothing is sent. */
+#[tokio::test]
+async fn releases_through_the_issue_tools() {
+    let mut s = setup().await;
+    let page = AdminPage::open(&s.node).await;
+    let start = message_count(&s.node).await;
+    shown(s.node.rpc(create(&s.dev, "An ordinary issue", None)).await);
+    let refused = error(
+        s.node
+            .rpc(Request::CreateIssue {
+                sender: s.dev.clone(),
+                title: "Release 0.9".into(),
+                criteria: Vec::new(),
+                owner: None,
+                reviewer: None,
+                qa_owner: None,
+                next_step: String::new(),
+                blocker: String::new(),
+                waits_for: None,
+                requirements: Vec::new(),
+                priority: None,
+                note: String::new(),
+                kind: Some("release".into()),
+                version: Some("0.9".into()),
+                release: None,
+            })
+            .await,
+    );
+    assert!(refused.contains("needs a release manager"), "{refused}");
+    let socket = error(
+        s.node
+            .rpc(Request::UserCreateRelease {
+                project: s.folder.clone(),
+                version: "1.0".into(),
+                title: "Release 1.0".into(),
+                criteria: Vec::new(),
+                note: String::new(),
+            })
+            .await,
+    );
+    assert!(socket.contains("admin page"), "{socket}");
+    let created = page
+        .ok(json!({"method": "user_create_release", "project": s.folder,
+            "version": "1.0", "title": "Release <b>1.0</b>", "note": "planned"}))
+        .await;
+    assert_eq!(created["issue"]["kind"], "release");
+    assert_eq!(created["issue"]["state"], "planning");
+    assert_eq!(created["issue"]["release_version"], "1.0");
+    let release = created["issue"]["number"].as_u64().unwrap();
+    assert_eq!(release, 2);
+
+    // Linked at creation; listed apart, by kind and by release.
+    let linked = shown(s.node.rpc(release_issue(&s.dev, "Cart total", "1.0")).await);
+    assert_eq!(linked["release"], "1.0");
+    let (rows, releases) = listed(s.node.rpc(list(&s.dev, None, None)).await);
+    assert_eq!(rows, [1, 3]);
+    assert_eq!(releases[0]["version"], "1.0");
+    assert_eq!(
+        (releases[0]["linked"].clone(), releases[0]["ready"].clone()),
+        (json!(1), json!(0))
+    );
+    assert_eq!(
+        listed(s.node.rpc(list(&s.dev, Some("release"), None)).await).0,
+        [2]
+    );
+    assert_eq!(
+        listed(s.node.rpc(list(&s.dev, None, Some("1.0"))).await).0,
+        [3]
+    );
+    let status = shown(
+        s.node
+            .rpc(Request::ShowIssue {
+                sender: s.dev.clone(),
+                number: 2,
+            })
+            .await,
+    );
+    assert_eq!(status["release_status"]["linked"][0]["number"], 3);
+    assert_eq!(
+        status["release_status"]["blockers"],
+        json!(["#3 (defined): not ready"])
+    );
+    assert_eq!(status["allowed_targets"], json!(["frozen", "closed"]));
+
+    // Walk #3 to qa: the developer starts it, the reviewer passes it.
+    shown(
+        s.node
+            .rpc(moving(&s.dev, 3, "in-progress", None, "", ""))
+            .await,
+    );
+    shown(s.node.rpc(moving(&s.dev, 3, "review", None, "", "")).await);
+    shown(
+        s.node
+            .rpc(moving(&s.reviewer, 3, "qa", Some("pass"), "read it", ""))
+            .await,
+    );
+    // A session without the role cannot freeze; a project-manager can.
+    let not_pm = error(s.node.rpc(moving(&s.dev, 2, "frozen", None, "", "")).await);
+    assert!(not_pm.contains("needs a release manager"), "{not_pm}");
+    assert_eq!(
+        message_count(&s.node).await,
+        start,
+        "issue calls send nothing"
+    );
+    page.ok(json!({"method": "save_role", "name": "project-manager", "prompt": "Plan releases."}))
+        .await;
+    page.ok(json!({"method": "assign_role", "session_id": s.reviewer, "role": "project-manager"}))
+        .await;
+    // Assigning the role sends its assignment message; the release calls
+    // after it send nothing.
+    let before = message_count(&s.node).await;
+    shown(
+        s.node
+            .rpc(moving(&s.reviewer, 2, "frozen", None, "", ""))
+            .await,
+    );
+    let board = page
+        .ok(json!({"method": "issues", "project": s.folder}))
+        .await;
+    assert_eq!(board["releases"][0]["state"], "frozen");
+    assert_eq!(board["releases"][0]["title"], "Release <b>1.0</b>");
+    let cards: Vec<(Value, Value)> = board["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["number"].clone(), c["release"].clone()))
+        .collect();
+    assert_eq!(cards, [(json!(1), Value::Null), (json!(3), json!("1.0"))]);
+    let only = page
+        .ok(json!({"method": "issues", "project": s.folder, "release": "1.0"}))
+        .await;
+    assert_eq!(only["cards"].as_array().unwrap().len(), 1);
+
+    // Publish: #3 moves with the release.
+    let published = shown(
+        s.node
+            .rpc(moving(
+                &s.reviewer,
+                2,
+                "released",
+                Some("pass"),
+                "suite green",
+                "abc123",
+            ))
+            .await,
+    );
+    assert_eq!(published["state"], "released");
+    assert_eq!(published["release_status"]["released"], 1);
+    let shipped = shown(
+        s.node
+            .rpc(Request::ShowIssue {
+                sender: s.dev.clone(),
+                number: 3,
+            })
+            .await,
+    );
+    assert_eq!(shipped["state"], "released");
+    let entry = shipped["history"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (entry["note"].clone(), entry["commit"].clone()),
+        (json!("released with #2 1.0"), json!("abc123"))
+    );
+    assert_eq!(message_count(&s.node).await, before, "nothing is sent");
+    s.node.stop().await;
+}

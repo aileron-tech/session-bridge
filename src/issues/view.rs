@@ -1,6 +1,6 @@
 //! What issue calls answer (REQ-043): the shapes the MCP tools and the
 //! admin page's Issues tab read. Pure.
-use super::release::{ReleaseState, Version};
+use super::release::{Kind, ReleaseState, ReleaseStatus, Version};
 use super::{Issue, StateId};
 use crate::workflow::{AssignRule, Workflow};
 use serde::{Deserialize, Serialize};
@@ -19,14 +19,14 @@ pub struct IssueView {
     /// The same moves with their target's label and what each needs
     /// (REQ-048 AC-9).
     pub moves: Vec<MoveView>,
+    /// A release card's linked issues, progress and blockers (REQ-052).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_status: Option<ReleaseStatus>,
 }
-/// The states a move from `issue`'s state may go to.
+/// The states a move from `issue`'s state may go to: the workflow's, or a
+/// release card's release states (REQ-052).
 fn targets(workflow: &Workflow, issue: &Issue) -> Vec<StateId> {
-    workflow
-        .targets(&issue.state)
-        .into_iter()
-        .map(|(to, _)| to.clone())
-        .collect()
+    moves(workflow, issue).into_iter().map(|m| m.to).collect()
 }
 
 /// A move the workflow allows from an issue's state.
@@ -42,6 +42,21 @@ pub struct MoveView {
     pub rules: Vec<AssignRule>,
 }
 fn moves(workflow: &Workflow, issue: &Issue) -> Vec<MoveView> {
+    if issue.kind == Kind::Release {
+        let Some(from) = ReleaseState::of(&issue.state) else {
+            return Vec::new();
+        };
+        return from
+            .targets()
+            .iter()
+            .map(|to| MoveView {
+                to: to.id(),
+                label: to.as_str().to_owned(),
+                guard: to.needs(from),
+                rules: Vec::new(),
+            })
+            .collect();
+    }
     workflow
         .targets(&issue.state)
         .into_iter()
@@ -98,6 +113,7 @@ impl IssueView {
             moves: moves(workflow, &issue),
             issue,
             blocked,
+            release_status: None,
         }
     }
 }
@@ -117,6 +133,17 @@ pub struct IssueRow {
     pub blocked: bool,
     pub priority: i64,
     pub requirements: Vec<String>,
+    /// A release card, its version, and an issue's release (REQ-052).
+    #[serde(default, skip_serializing_if = "Kind::is_issue")]
+    pub kind: Kind,
+    #[serde(
+        default,
+        rename = "release_version",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub version: Option<Version>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<Version>,
     /// The words around a search match, matched words in `[` `]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snippet: Option<String>,
@@ -134,6 +161,9 @@ impl IssueRow {
             blocked,
             priority: issue.priority,
             requirements: issue.requirements.clone(),
+            kind: issue.kind,
+            version: issue.version.clone(),
+            release: issue.release.clone(),
             snippet,
         }
     }
@@ -163,6 +193,9 @@ pub struct Card {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub qa_owner: Option<String>,
     pub requirements: Vec<String>,
+    /// The release this issue is linked to (REQ-052).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<Version>,
     pub blocked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocker: Option<String>,
@@ -185,6 +218,7 @@ impl Card {
             reviewer: issue.reviewer.clone(),
             qa_owner: issue.qa_owner.clone(),
             requirements: issue.requirements.clone(),
+            release: issue.release.clone(),
             blocked,
             blocker: (!issue.blocker.trim().is_empty()).then(|| issue.blocker.clone()),
             waits_for: issue.waits_for,
@@ -220,6 +254,52 @@ pub struct Board {
     /// role (REQ-048 A-1); empty on a read-only board.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roster: Vec<RosterEntry>,
+    /// The release cards, shown above the lanes (REQ-052 D-8).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub releases: Vec<ReleaseRow>,
+}
+
+/// A release card in the board's band and `list_issues` (REQ-052).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseRow {
+    pub number: u32,
+    pub title: String,
+    pub version: Version,
+    pub state: ReleaseState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    pub linked: usize,
+    pub ready: usize,
+    pub released: usize,
+    pub reopened: usize,
+    pub blockers: Vec<String>,
+    /// The card's version for a page move (its history length, AC-24).
+    pub card_version: usize,
+}
+impl ReleaseRow {
+    /// The release cards among `issues` with their progress, by number;
+    /// final ones only with `include_final`.
+    pub fn all(workflow: &Workflow, issues: &[Issue], include_final: bool) -> Vec<ReleaseRow> {
+        issues
+            .iter()
+            .filter_map(|card| {
+                let status = super::release::status(workflow, card, issues)?;
+                (include_final || !status.state.is_final()).then(|| ReleaseRow {
+                    number: card.number,
+                    title: card.title.clone(),
+                    version: status.version,
+                    state: status.state,
+                    owner: card.owner.clone(),
+                    linked: status.linked.len(),
+                    ready: status.ready,
+                    released: status.released,
+                    reopened: status.reopened,
+                    blockers: status.blockers,
+                    card_version: card.version(),
+                })
+            })
+            .collect()
+    }
 }
 
 /// A live session of the project as the assignment rules see it.
@@ -238,21 +318,4 @@ impl RosterEntry {
             })
             .collect()
     }
-}
-
-/// A release card in the board's band and `list_issues` (REQ-052).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReleaseRow {
-    pub number: u32,
-    pub title: String,
-    pub version: Version,
-    pub state: ReleaseState,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner: Option<String>,
-    pub linked: usize,
-    pub ready: usize,
-    pub released: usize,
-    pub blockers: Vec<String>,
-    /// The card's version for a page move (its history length, AC-24).
-    pub card_version: usize,
 }

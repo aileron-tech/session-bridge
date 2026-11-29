@@ -13,9 +13,12 @@ use crate::{
         Move, Mover, Roster, StateId, Verdict, Who,
         board::{self, Filter},
         fields::{Edit, NewIssue},
+        release::{self, Kind, ReleaseState, Version},
         store::SavedWorkflow,
         store::{FILE, IssueStore, Refusal},
-        view::{Board, BoardProject, Card, IssueRow, IssueView, RosterEntry, StateView},
+        view::{
+            Board, BoardProject, Card, IssueRow, IssueView, ReleaseRow, RosterEntry, StateView,
+        },
     },
     project_store::{self, StoreError},
     protocol::{Reply, Request},
@@ -69,12 +72,6 @@ fn project_sessions<'a>(
         .filter(|s| s.host.is_none() && !s.is_subagent())
         .filter(move |s| project_store::spell(&s.cwd).is_ok_and(|cwd| cwd == folder))
 }
-/// The live parent sessions of `folder` on this laptop, by name.
-fn live_names(live: &[Session], folder: &Path) -> Vec<String> {
-    project_sessions(live, folder)
-        .map(|s| s.name.clone())
-        .collect()
-}
 /// A state of `workflow` by its id.
 fn state(workflow: &Workflow, text: &str) -> Result<StateId> {
     StateId::parse(text)
@@ -84,6 +81,14 @@ fn state(workflow: &Workflow, text: &str) -> Result<StateId> {
             format!("Unknown state {text}; one of {}", ids.join(", "))
         })
 }
+/// Where a move goes: a state of `workflow`, or a release card's state
+/// (REQ-052); the store checks which one the moved issue takes.
+fn move_target(workflow: &Workflow, text: &str) -> Result<StateId> {
+    match ReleaseState::ALL.into_iter().find(|s| s.as_str() == text) {
+        Some(release) if workflow.state(&release.id()).is_none() => Ok(release.id()),
+        _ => state(workflow, text),
+    }
+}
 fn verdict(text: Option<String>) -> Result<Option<Verdict>> {
     text.map(|t| {
         Verdict::parse(&t).with_context(|| format!("Unknown result {t}; pass or not_pass"))
@@ -91,6 +96,13 @@ fn verdict(text: Option<String>) -> Result<Option<Verdict>> {
     .transpose()
 }
 /// An empty name clears a session field.
+/// A release version as a caller gives it: absent or empty is none.
+fn given_version(text: Option<String>) -> Result<Option<Version>> {
+    Ok(text
+        .filter(|t| !t.is_empty())
+        .map(|t| Version::parse(&t))
+        .transpose()?)
+}
 fn session_field(value: Option<String>) -> Option<Option<String>> {
     value.map(|v| (!v.is_empty()).then_some(v))
 }
@@ -102,7 +114,11 @@ fn view(store: &IssueStore, issue: crate::issues::Issue) -> Result<IssueView> {
     let all = store.all().map_err(refusal)?;
     let state_of = |n: u32| board::state_of(&all, n);
     let blocked = board::is_blocked(&workflow, &issue, &state_of);
-    Ok(IssueView::new(&workflow, issue, blocked))
+    let release_status = release::status(&workflow, &issue, &all);
+    Ok(IssueView {
+        release_status,
+        ..IssueView::new(&workflow, issue, blocked)
+    })
 }
 
 impl Control {
@@ -161,13 +177,13 @@ impl Control {
                 requirements,
                 priority,
                 note,
-                kind: _,
-                version: _,
-                release: _,
+                kind,
+                version,
+                release,
             } => {
                 let session = caller(&live, &sender)?;
                 let folder = project_store::spell(&session.cwd)?;
-                let names = live_names(&live, &folder);
+                let roster = self.roster(&live, &folder).await?;
                 let who = Who::Session(session.name.clone());
                 let new = NewIssue {
                     title,
@@ -181,13 +197,18 @@ impl Control {
                     requirements,
                     priority,
                     note,
+                    kind: kind
+                        .as_deref()
+                        .map(Kind::parse)
+                        .transpose()?
+                        .unwrap_or_default(),
+                    version: given_version(version)?,
+                    release: given_version(release)?,
                 };
                 let at = now()?;
                 let shown = self
                     .with_store(&folder, true, |store| {
-                        let issue = store
-                            .create(new, who, at, &|n| names.iter().any(|l| l == n))
-                            .map_err(refusal)?;
+                        let issue = store.create_in(new, who, at, &roster).map_err(refusal)?;
                         view(store, issue)
                     })
                     .await?
@@ -208,7 +229,7 @@ impl Control {
                 requirements,
                 priority,
                 note,
-                release: _,
+                release,
             } => {
                 let session = caller(&live, &sender)?;
                 let folder = project_store::spell(&session.cwd)?;
@@ -226,6 +247,7 @@ impl Control {
                     requirements,
                     priority,
                     note,
+                    release: release.map(|v| given_version(Some(v))).transpose()?,
                 };
                 let at = now()?;
                 let shown = self
@@ -252,7 +274,7 @@ impl Control {
                 let folder = project_store::spell(&session.cwd)?;
                 let workflow = self.workflow_of(&folder).await?;
                 let change = Move {
-                    to: state(&workflow, &to)?,
+                    to: move_target(&workflow, &to)?,
                     note,
                     result: verdict(result)?,
                     evidence,
@@ -289,29 +311,44 @@ impl Control {
                 include_closed,
                 query,
                 limit,
-                kind: _,
-                release: _,
+                kind,
+                release,
             } => {
                 let session = caller(&live, &sender)?;
                 let folder = project_store::spell(&session.cwd)?;
                 let workflow = self.workflow_of(&folder).await?;
+                let kind = kind.as_deref().map(Kind::parse).transpose()?;
                 let filter = Filter {
                     state: wanted
                         .as_deref()
-                        .map(|text| state(&workflow, text))
+                        .map(|text| match kind {
+                            Some(Kind::Release) => ReleaseState::ALL
+                                .into_iter()
+                                .find(|s| s.as_str() == text)
+                                .map(ReleaseState::id)
+                                .with_context(|| format!("Unknown release state {text}")),
+                            _ => state(&workflow, text),
+                        })
                         .transpose()?,
                     owner,
                     blocked,
                     include_closed,
+                    kind,
+                    release: given_version(release)?,
                 };
                 let limit = board::limit(limit)?;
                 if let Some(query) = &query {
                     // A refused query is refused even before the project has issues.
                     board::fts_query(query)?;
                 }
-                let rows = self
+                let (rows, releases) = self
                     .with_store(&folder, false, |store| {
-                        Ok(match &query {
+                        let releases = if kind.is_none() {
+                            ReleaseRow::all(&workflow, &store.all().map_err(refusal)?, false)
+                        } else {
+                            Vec::new()
+                        };
+                        let rows = match &query {
                             Some(query) => store
                                 .search(query, &filter, limit)
                                 .map_err(refusal)?
@@ -326,14 +363,15 @@ impl Control {
                                     .map(|(i, blocked)| IssueRow::new(i, blocked, None))
                                     .collect()
                             }
-                        })
+                        };
+                        Ok((rows, releases))
                     })
                     .await?
                     .unwrap_or_default();
                 Ok(Reply::IssueList {
                     table: board::table(&rows),
                     rows,
-                    releases: Vec::new(),
+                    releases,
                 })
             }
             Request::ShowIssue { sender, number } => {
@@ -348,8 +386,45 @@ impl Control {
             Request::Issues {
                 project,
                 include_closed,
-                release: _,
-            } => self.board(&project, include_closed).await,
+                release,
+            } => {
+                self.board(&project, include_closed, given_version(release)?)
+                    .await
+            }
+            Request::UserCreateRelease {
+                project,
+                version,
+                title,
+                criteria,
+                note,
+            } => {
+                let folder = project_store::spell(&project)?;
+                anyhow::ensure!(
+                    folder.is_dir(),
+                    "{} no longer exists; its issues are read-only",
+                    folder.display()
+                );
+                let roster = self.roster(&live, &folder).await?;
+                let new = NewIssue {
+                    title,
+                    criteria,
+                    note,
+                    kind: Kind::Release,
+                    version: Some(Version::parse(&version)?),
+                    ..NewIssue::default()
+                };
+                let at = now()?;
+                let shown = self
+                    .with_store(&folder, true, |store| {
+                        let issue = store
+                            .create_in(new, Who::User, at, &roster)
+                            .map_err(refusal)?;
+                        view(store, issue)
+                    })
+                    .await?
+                    .context("The project's issues cannot be opened")?;
+                Ok(Reply::IssueShown { issue: shown })
+            }
             Request::UserMoveIssue {
                 project,
                 number,
@@ -369,7 +444,7 @@ impl Control {
                 );
                 let workflow = self.workflow_of(&folder).await?;
                 let change = Move {
-                    to: state(&workflow, &to)?,
+                    to: move_target(&workflow, &to)?,
                     note,
                     result: verdict(result)?,
                     evidence,
@@ -535,7 +610,12 @@ impl Control {
     /// The Issues tab (AC-19..AC-21): the projects to choose from (this
     /// laptop's projects and every project with a store, a gone folder
     /// marked missing) and the chosen project's cards.
-    async fn board(&self, project: &Path, include_closed: bool) -> Result<Reply> {
+    async fn board(
+        &self,
+        project: &Path,
+        include_closed: bool,
+        release: Option<Version>,
+    ) -> Result<Reply> {
         let folder = project_store::spell(project)?;
         let projects = self.board_projects(&folder);
         let read_only = !folder.is_dir();
@@ -559,8 +639,16 @@ impl Control {
             include_closed,
             ..Filter::default()
         };
+        // Release cards are in the band above the lanes, not in a lane
+        // (REQ-052 D-8); `release` narrows the lanes to its issues.
         let mut cards: Vec<Card> = all
             .iter()
+            .filter(|i| i.kind == Kind::Issue)
+            .filter(|i| {
+                release
+                    .as_ref()
+                    .is_none_or(|r| i.release.as_ref() == Some(r))
+            })
             .map(|i| (i, board::is_blocked(&workflow, i, &state_of)))
             .filter(|(i, _)| filter.include_closed || !workflow.is_final(&i.state))
             .map(|(i, blocked)| Card::new(&workflow, i, blocked, read_only))
@@ -571,10 +659,14 @@ impl Control {
                 projects,
                 project: folder,
                 revision: all.iter().map(|i| i.version()).sum(),
-                closed_count: all.iter().filter(|i| workflow.is_final(&i.state)).count(),
+                closed_count: all
+                    .iter()
+                    .filter(|i| i.kind == Kind::Issue && workflow.is_final(&i.state))
+                    .count(),
                 cards,
                 states: StateView::all(&workflow),
                 roster: RosterEntry::all(&roster),
+                releases: ReleaseRow::all(&workflow, &all, include_closed),
             },
         })
     }
