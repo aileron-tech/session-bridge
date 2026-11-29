@@ -486,6 +486,205 @@ async fn the_user_moves_cards_on_the_admin_page() {
     s.node.stop().await;
 }
 
+/* REQ-043: A-1 AC-34..AC-37, D-A1, D-A3: the admin page reads the List
+through issue_rows: every issue, closed ones included; a search ranked with
+snippets and refused as `list_issues` refuses it; filters that combine; a
+column sort; the issue reply names its requirements for the cross-reference.
+The control socket cannot read the List. */
+#[tokio::test]
+async fn the_admin_page_lists_and_searches_issue_rows() {
+    let mut s = setup().await;
+    shown(
+        s.node
+            .rpc(create(&s.dev, "Cart total is wrong", Some(DEV)))
+            .await,
+    );
+    shown(s.node.rpc(create(&s.dev, "Checkout button", None)).await);
+    shown(s.node.rpc(moving(&s.dev, 2, "closed", None, "", "")).await);
+    let page = AdminPage::open(&s.node).await;
+    let rows = |reply: &Value| -> Vec<u64> {
+        reply["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["number"].as_u64().unwrap())
+            .collect()
+    };
+    let all = page
+        .ok(json!({"method": "issue_rows", "project": s.folder}))
+        .await;
+    assert_eq!(all["result"], "issue_rows", "{all}");
+    assert_eq!(rows(&all), [2, 1], "closed ones are rows too, newest first");
+    assert_eq!(
+        (
+            all["total"].clone(),
+            all["page"].clone(),
+            all["pages"].clone()
+        ),
+        (json!(2), json!(0), json!(1))
+    );
+    assert_eq!(all["rows"][1]["owner"], DEV);
+    assert_eq!(all["rows"][1]["requirement_labels"], json!(["REQ-043"]));
+    assert!(all["rows"][1]["updated"].as_u64().unwrap() > 0, "{all}");
+    assert!(all["rows"][1].get("release").is_none(), "{all}");
+
+    let found = page
+        .ok(json!({"method": "issue_rows", "project": s.folder, "query": "wrong"}))
+        .await;
+    assert_eq!(rows(&found), [1], "{found}");
+    assert!(
+        found["rows"][0]["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("[wrong]"),
+        "{found}"
+    );
+    let blank = page
+        .ok(json!({"method": "issue_rows", "project": s.folder, "query": "  "}))
+        .await;
+    assert_eq!(rows(&blank), [2, 1], "an empty box lists every issue");
+    let many = vec!["word"; 33].join(" ");
+    for (request, refusal) in [
+        (
+            json!({"method": "issue_rows", "project": s.folder, "query": many}),
+            "at most 32 words",
+        ),
+        (
+            json!({"method": "issue_rows", "project": s.folder, "query": "\"*\" OR"}),
+            "",
+        ),
+        (
+            json!({"method": "issue_rows", "project": s.folder, "requirement": "cart"}),
+            "REQ-<3 or more digits>",
+        ),
+        (
+            json!({"method": "issue_rows", "project": s.folder, "state": ["nowhere"]}),
+            "nowhere",
+        ),
+    ] {
+        // A refusal is an error reply (HTTP 200, as every refused call).
+        let (status, reply) = page.call(request.clone()).await;
+        assert_eq!(status, 200, "{request} {reply}");
+        if refusal.is_empty() {
+            // Operators are searched as words, as in list_issues (AC-30).
+            assert_eq!(reply["result"], "issue_rows", "{request} {reply}");
+        } else {
+            assert_eq!(reply["result"], "error", "{request} {reply}");
+            assert!(
+                reply["message"].as_str().unwrap().contains(refusal),
+                "{request} {reply}"
+            );
+        }
+    }
+
+    for (filter, expected) in [
+        (json!({"state": ["closed"]}), vec![2]),
+        (json!({"owner": "-"}), vec![2]),
+        (json!({"owner": DEV}), vec![1]),
+        (
+            json!({"requirement": "REQ-043", "state": ["defined", "closed"]}),
+            vec![2, 1],
+        ),
+        (json!({"owner": DEV, "query": "checkout"}), vec![]),
+        (json!({"release": "-"}), vec![2, 1]),
+        (json!({"sort": {"col": "title", "dir": "desc"}}), vec![2, 1]),
+        (json!({"sort": {"col": "owner", "dir": "desc"}}), vec![1, 2]),
+    ] {
+        let mut request = json!({"method": "issue_rows", "project": s.folder});
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(filter.as_object().unwrap().clone());
+        let reply = page.ok(request.clone()).await;
+        assert_eq!(rows(&reply), expected, "{request} {reply}");
+    }
+
+    let card = page
+        .ok(json!({"method": "issue", "project": s.folder, "number": 1}))
+        .await;
+    assert_eq!(
+        card["issue"]["requirement_links"],
+        json!([{"id": "REQ-043", "label": "REQ-043"}]),
+        "a requirement the project does not hold has no status: {card}"
+    );
+    let socket = error(
+        s.node
+            .rpc(Request::IssueRows {
+                project: s.folder.clone(),
+                query: None,
+                state: Vec::new(),
+                owner: None,
+                requirement: None,
+                release: None,
+                sort: None,
+                page: 0,
+            })
+            .await,
+    );
+    assert!(socket.contains("Only the admin page"), "{socket}");
+    s.node.stop().await;
+}
+
+/* REQ-043: A-1 AC-34, AC-36, AC-37, AC-40: with REQ-052's release cards, a
+List row shows the version of the release its issue is linked to, the card
+itself is not a row, and the release filter and column use that version. */
+#[tokio::test]
+async fn issue_rows_show_the_release_an_issue_is_linked_to() {
+    let mut s = setup().await;
+    let page = AdminPage::open(&s.node).await;
+    shown(s.node.rpc(create(&s.dev, "In no release", None)).await);
+    let card = page
+        .ok(json!({"method": "user_create_release", "project": s.folder,
+            "version": "0.7.0", "title": "Release 0.7.0"}))
+        .await;
+    assert_eq!(card["issue"]["number"], 2, "{card}");
+    let linked = shown(
+        s.node
+            .rpc(release_issue(&s.dev, "Cart total", "0.7.0"))
+            .await,
+    );
+    assert_eq!(linked["number"], 3, "{linked}");
+    let rows = |reply: &Value| -> Vec<(u64, Value)> {
+        reply["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["number"].as_u64().unwrap(), r["release"].clone()))
+            .collect()
+    };
+    let all = page
+        .ok(json!({"method": "issue_rows", "project": s.folder}))
+        .await;
+    assert_eq!(
+        rows(&all),
+        [(3, json!("0.7.0")), (1, Value::Null)],
+        "the release card is not a row: {all}"
+    );
+    assert_eq!(all["total"], 2, "{all}");
+    for (filter, expected) in [
+        (json!({"release": "0.7.0"}), vec![(3, json!("0.7.0"))]),
+        (json!({"release": "-"}), vec![(1, Value::Null)]),
+        (json!({"release": "0.8.0"}), vec![]),
+        (
+            json!({"release": "0.7.0", "query": "cart"}),
+            vec![(3, json!("0.7.0"))],
+        ),
+        (
+            json!({"sort": {"col": "release", "dir": "desc"}}),
+            vec![(3, json!("0.7.0")), (1, Value::Null)],
+        ),
+    ] {
+        let mut request = json!({"method": "issue_rows", "project": s.folder});
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(filter.as_object().unwrap().clone());
+        let reply = page.ok(request.clone()).await;
+        assert_eq!(rows(&reply), expected, "{request} {reply}");
+    }
+    s.node.stop().await;
+}
+
 /* REQ-043: AC-10, AC-11: the MCP server lists the five issue tools with
 descriptions and no sender or who parameter, and a create through it is
 recorded with the calling session's name. */

@@ -69,6 +69,7 @@ pub fn plain_allowed(request: &Request, send_as_user: bool) -> bool {
         | Request::ShowIssue { .. }
         | Request::Issues { .. }
         | Request::Issue { .. }
+        | Request::IssueRows { .. }
         | Request::UserMoveIssue { .. }
         | Request::UserCreateRelease { .. }
         | Request::Workflow { .. }
