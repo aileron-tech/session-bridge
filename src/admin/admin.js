@@ -1718,6 +1718,7 @@ function showTab(name, how = "push") {
 const VIEW_TABS = ["issues", "requirements"];
 let plainTab = "chats"; // the last other tab, for Back to it
 let appliedHash = null; // the address the page shows, written or applied
+let appliedView = null; // that address without `sel`: the list under the panel
 let viewsStarted = false;
 
 /** The address state of a view tab, read from what it shows. */
@@ -1743,10 +1744,14 @@ function viewState(tab) {
 // below it (a card or a row): Close then steps back to that entry instead
 // of leaving two identical ones. Any other write or Back clears it.
 let openedHere = false;
-/** Opens an item of the view on screen (a card, a row): a navigation. */
+/** Opens an item of the view on screen (a card, a row): a navigation. Only
+ * an open made from the list itself (no item open) marks the entry, so
+ * Close never steps back onto another item; the item already open stays. */
 function openHere(state) {
+  if (Views.formatHash(state) === location.hash) return;
+  const fromList = !Views.parseHash(location.hash).sel;
   Views.go(state, { push: true });
-  openedHere = true;
+  openedHere = fromList;
 }
 /** The address after Close: back to the view the item was opened from,
  * else that view without `sel`. */
@@ -1763,6 +1768,7 @@ function writeView(tab, push = false) {
   const state = viewState(tab);
   const hash = Views.formatHash(state);
   appliedHash = hash;
+  appliedView = Views.formatHash({ ...state, sel: null });
   openedHere = false;
   Views.go(state, { push: push && hash !== location.hash });
 }
@@ -1787,6 +1793,22 @@ function applyView(state, how) {
   const hash = Views.formatHash(state);
   if (hash === appliedHash) return;
   appliedHash = hash;
+  const view = Views.formatHash({ ...state, sel: null });
+  // Only the open item differs (Close, Back to the list, an item opened from
+  // it): the list on screen stays as it is, no refresh redraws it, so focus
+  // stays where Close put it.
+  const sameList = view === appliedView && !$(`tab-${state.tab}`).hidden;
+  appliedView = view;
+  if (sameList) {
+    if (state.tab === "issues") {
+      const number = state.sel?.startsWith("#") ? Number(state.sel.slice(1)) : null;
+      if (number) openIssueDialog(state.project ?? boardFolder(), number);
+      else closeIssuePanel();
+    } else if (state.sel) openReqDetail(state.sel);
+    else closeReqPanel();
+    requestAnimationFrame(() => Views.restoreScroll(how.scroll));
+    return;
+  }
   const project = state.project ?? boardFolder();
   if (state.tab === "issues") {
     if (project && project !== boardFolder()) chooseBoardFolder(project);
@@ -3609,10 +3631,15 @@ function renderIssuesNav() {
   ]);
 }
 
+// A reread of the open card (a poll, a refused move): dropped when the
+// card was closed or another opened meanwhile. Whether it was applied.
 async function loadIssue(folder, number) {
+  const asked = issueAsk;
   const view = (await call({ method: "issue", project: folder, number })).issue;
+  if (asked !== issueAsk) return false;
   openCard = { folder, number, view };
   renderIssueDialog();
+  return true;
 }
 
 // The issue named by the address that its call did not find, or null.
@@ -3910,9 +3937,11 @@ async function submitMove(event) {
       $("issue-move-problem").textContent = "Changed since you opened it. It now shows its current state; check it and move again.";
       try {
         const keep = moveTarget;
-        await loadIssue(openCard.folder, openCard.number);
-        moveTarget = keep;
-        renderMoveForm();
+        // Closed, or another card opened meanwhile: nothing to keep.
+        if (await loadIssue(openCard.folder, openCard.number)) {
+          moveTarget = keep;
+          renderMoveForm();
+        }
       } catch (reload) {
         $("issue-move-problem").textContent = reload.message;
       }
