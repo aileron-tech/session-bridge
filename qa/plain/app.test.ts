@@ -30,16 +30,19 @@ describe("REQ-047 the phone app over plain http", () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
-  /* REQ-047: crypto.subtle (absent over plain http) is used only on the certificate path: the key (phoneKey), its sign-in (signIn) and start's https check; plain mode's own scripts never use it. */
+  /* REQ-047: crypto.subtle (absent over plain http) is used only on the certificate path: the key (phoneKey), its sign-in (signIn) and start's https check; and by sha256Hex (REQ-051) only where it exists, else the vendored noble sha256. Plain mode's own scripts never use it. */
   test("crypto.subtle only on the certificate path", () => {
     const owners = new Set<string>();
     let owner = "";
     for (const line of SOURCE.split("\n")) {
       const fn = line.match(/^(?:async )?function (\w+)\(/);
       if (fn) owner = fn[1];
-      if (line.includes("crypto.subtle")) owners.add(owner);
+      if (line.includes("crypto.subtle") && !/^\s*(\/\/|\*)/.test(line)) owners.add(owner); // code, not a comment
     }
-    expect([...owners].sort()).toEqual(["phoneKey", "signIn", "start"]);
+    expect([...owners].sort()).toEqual(["phoneKey", "sha256Hex", "signIn", "start"]);
+    const sha = SOURCE.slice(SOURCE.indexOf("async function sha256Hex("), SOURCE.indexOf("\n}\n", SOURCE.indexOf("async function sha256Hex(")));
+    expect(sha).toContain("if (globalThis.crypto && crypto.subtle)");
+    expect(sha).toContain('await import("@noble/hashes/sha2.js")');
     for (const file of ["pair.js", "plain.js", "wire.js"]) {
       expect(readFileSync(join(import.meta.dir, "../../src/phone/web/plain", file), "utf8")).not.toContain("crypto.subtle");
     }
