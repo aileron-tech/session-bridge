@@ -54,7 +54,6 @@ export const chats: Domain = {
       await ctx.step("thread header names the session", () => ctx.page.textContains("#thread-title", name));
     },
 
-    /** A direct message reaches the session and shows as delivered. */
     /* REQ-019: a chat table fits its bubble: long cells wrap, the header stays on one line, a short first column stays narrow (no horizontal scroll at 1280 px). */
     "table.wide": async (ctx) => {
       const name = ctx.uid("tbl");
@@ -87,6 +86,8 @@ export const chats: Domain = {
             // The narrowest column that holds long cells.
             longMin: Math.min(...heads.filter((h) => !h.classList.contains("md__cell--short")).map((h) => h.getBoundingClientRect().width)),
             shortClass: heads[0].classList.contains("md__cell--short"),
+            // A table that fits is no extra tab stop.
+            tabStop: wrap.hasAttribute("tabindex") || wrap.hasAttribute("role"),
           };
         });
         ctx.expect(fit.scroll <= 1, `the table scrolls sideways by ${fit.scroll} px`);
@@ -94,12 +95,14 @@ export const chats: Domain = {
         ctx.expect(fit.shortClass && fit.first < 60, `the "#" column is ${fit.first} px wide`);
         ctx.expect(new Set(fit.headHeights).size === 1, `the header wraps: ${fit.headHeights.join(", ")}`);
         ctx.expect(fit.longMin >= 100, `a column with long cells is squeezed to ${fit.longMin} px`);
+        ctx.expect(!fit.tabStop, "a table that fits adds no tab stop or landmark");
       } finally {
         // Back to the harness's own size (browser.ts).
         await page.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
       }
     },
 
+    /** A direct message reaches the session and shows as delivered. */
     "dm.send": async (ctx) => {
       const name = ctx.uid("dm");
       const text = `hello ${ctx.uid("msg")}`;

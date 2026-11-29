@@ -239,9 +239,10 @@ function blockNode(block) {
       // Long cells wrap inside the bubble; a column whose every cell is
       // short (a "#", a state) stays on one line at its content's width.
       const wrap = element("div", "md__table");
-      wrap.tabIndex = 0; // scrollable by keyboard if it still overflows
-      wrap.setAttribute("role", "region");
-      wrap.setAttribute("aria-label", "Table");
+      // A tab stop only for a table that still scrolls sideways once laid out.
+      requestAnimationFrame(() => {
+        if (wrap.isConnected && wrap.scrollWidth > wrap.clientWidth) wrap.tabIndex = 0;
+      });
       const table = element("table");
       const head = element("tr");
       const columns = block.head.map(() => []);
