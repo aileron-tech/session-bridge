@@ -4,6 +4,7 @@
 pub mod board;
 pub mod fields;
 pub mod release;
+pub mod rows;
 pub mod store;
 pub mod view;
 

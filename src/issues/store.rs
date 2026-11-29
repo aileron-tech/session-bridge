@@ -1075,21 +1075,7 @@ impl IssueStore {
     /// Ranked search (AC-27..AC-32): BM25 best first, ties by number; the
     /// filters apply to the ranked matches; at most `limit`.
     pub fn search(&self, text: &str, filter: &Filter, limit: usize) -> Result<Vec<Found>, Refusal> {
-        let query = board::fts_query(text)?;
-        let ranked: Vec<(u32, String)> = {
-            let mut statement = self
-                .db
-                .prepare_cached(
-                    "SELECT rowid, snippet(issues_fts, -1, '[', ']', '...', 16) FROM issues_fts \
-                     WHERE issues_fts MATCH ?1 ORDER BY bm25(issues_fts, 10, 4, 2, 2, 3, 1), rowid",
-                )
-                .map_err(sql)?;
-            statement
-                .query_map([&query], |r| Ok((r.get(0)?, r.get(1)?)))
-                .map_err(sql)?
-                .collect::<Result<_, _>>()
-                .map_err(sql)?
-        };
+        let ranked = self.ranked(text)?;
         let workflow = self.workflow()?;
         let issues = self.all()?;
         let state_of = |n: u32| board::state_of(&issues, n);
@@ -1111,6 +1097,25 @@ impl IssueStore {
             }
         }
         Ok(found)
+    }
+
+    /// Every match of a search (AC-27..AC-32), BM25 best first, ties by
+    /// number, each with its snippet (matched words in `[` `]`).
+    pub fn ranked(&self, text: &str) -> Result<Vec<(u32, String)>, Refusal> {
+        let query = board::fts_query(text)?;
+        let mut statement = self
+            .db
+            .prepare_cached(
+                "SELECT rowid, snippet(issues_fts, -1, '[', ']', '...', 16) FROM issues_fts \
+                 WHERE issues_fts MATCH ?1 ORDER BY bm25(issues_fts, 10, 4, 2, 2, 3, 1), rowid",
+            )
+            .map_err(sql)?;
+        let ranked = statement
+            .query_map([&query], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(sql)?
+            .collect::<Result<_, _>>()
+            .map_err(sql)?;
+        Ok(ranked)
     }
 
     /// The connection, for tests that check what the triggers refuse.

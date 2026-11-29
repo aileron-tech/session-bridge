@@ -14,10 +14,12 @@ use crate::{
         board::{self, Filter},
         fields::{Edit, NewIssue},
         release::{self, Kind, ReleaseState, Version},
+        rows::{self, OwnerFilter, RowFilter, RowsPage},
         store::SavedWorkflow,
         store::{FILE, IssueStore, Refusal},
         view::{
-            Board, BoardProject, Card, IssueRow, IssueView, ReleaseRow, RosterEntry, StateView,
+            Board, BoardProject, Card, IssueRow, IssueView, ReleaseRow, RequirementLink,
+            RosterEntry, StateView,
         },
     },
     project_store::{self, StoreError},
@@ -105,6 +107,15 @@ fn given_version(text: Option<String>) -> Result<Option<Version>> {
 }
 fn session_field(value: Option<String>) -> Option<Option<String>> {
     value.map(|v| (!v.is_empty()).then_some(v))
+}
+/// A requirement's text as a title: its first line, at most 120 characters.
+fn first_line(text: &str) -> String {
+    let line = text.lines().next().unwrap_or("").trim();
+    if line.chars().count() > 120 {
+        format!("{}...", line.chars().take(117).collect::<String>())
+    } else {
+        line.to_owned()
+    }
 }
 fn refusal(e: Refusal) -> anyhow::Error {
     anyhow::anyhow!("{e}")
@@ -381,7 +392,77 @@ impl Control {
             }
             Request::Issue { project, number } => {
                 let folder = project_store::spell(&project)?;
-                self.show(&folder, number).await
+                let mut reply = self.show(&folder, number).await?;
+                // The admin page's cross-reference section (A-1): each
+                // linked requirement with its status and text.
+                if let Reply::IssueShown { issue } = &mut reply {
+                    issue.requirement_links = self
+                        .requirement_links(&folder, &issue.issue.requirements)
+                        .await?;
+                }
+                Ok(reply)
+            }
+            Request::IssueRows {
+                project,
+                query,
+                state: states,
+                owner,
+                requirement,
+                release,
+                sort,
+                page,
+            } => {
+                let folder = project_store::spell(&project)?;
+                let workflow = self.workflow_of(&folder).await?;
+                let filter = RowFilter {
+                    states: states
+                        .iter()
+                        .map(|text| state(&workflow, text))
+                        .collect::<Result<_>>()?,
+                    owner: owner.as_deref().map(OwnerFilter::parse),
+                    requirement,
+                    release: release.map(|r| (r != "-").then_some(r)),
+                };
+                filter.check()?;
+                let query = query.filter(|q| !q.trim().is_empty());
+                if let Some(query) = &query {
+                    // Refused as `list_issues` refuses it (AC-35), store or not.
+                    board::fts_query(query)?;
+                }
+                let found = self
+                    .with_store(&folder, false, |store| {
+                        let all = store.all().map_err(refusal)?;
+                        let ranked = query
+                            .as_deref()
+                            .map(|q| store.ranked(q))
+                            .transpose()
+                            .map_err(refusal)?;
+                        let state_of = |n: u32| board::state_of(&all, n);
+                        let blocked =
+                            |i: &crate::issues::Issue| board::is_blocked(&workflow, i, &state_of);
+                        Ok(rows::select(
+                            &workflow,
+                            &all,
+                            ranked.as_deref(),
+                            &filter,
+                            sort,
+                            page,
+                            &blocked,
+                        ))
+                    })
+                    .await?
+                    .unwrap_or(RowsPage {
+                        rows: Vec::new(),
+                        total: 0,
+                        page: 0,
+                        pages: 1,
+                    });
+                Ok(Reply::IssueRows {
+                    rows: found.rows,
+                    total: found.total,
+                    page: found.page,
+                    pages: found.pages,
+                })
             }
             Request::Issues {
                 project,
@@ -594,6 +675,37 @@ impl Control {
             .with_store(folder, false, |store| store.workflow().map_err(refusal))
             .await?
             .unwrap_or_else(default_workflow))
+    }
+
+    /// The requirements `ids` names, as the issue's cross-reference shows
+    /// them: status and the text's first line from the project's
+    /// requirements, nothing more for an id they do not hold.
+    async fn requirement_links(
+        &self,
+        folder: &Path,
+        ids: &[String],
+    ) -> Result<Vec<RequirementLink>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let known = self
+            .with_requirements(folder, false, |store| {
+                store.all().map_err(|e| anyhow::anyhow!("{e}"))
+            })
+            .await?
+            .unwrap_or_default();
+        Ok(ids
+            .iter()
+            .map(|id| {
+                let found = known.iter().find(|r| r.id.to_string() == *id);
+                RequirementLink {
+                    id: id.clone(),
+                    label: id.clone(),
+                    status: found.map(|r| r.status.as_str().to_owned()),
+                    title: found.map(|r| first_line(&r.text)),
+                }
+            })
+            .collect())
     }
 
     async fn show(&self, folder: &Path, number: u32) -> Result<Reply> {

@@ -22,6 +22,10 @@ pub struct IssueView {
     /// A release card's linked issues, progress and blockers (REQ-052).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_status: Option<ReleaseStatus>,
+    /// The linked requirements as the admin page shows them (REQ-043 A-1):
+    /// set by the admin call only; MCP's `show_issue` keeps the bare ids.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requirement_links: Vec<RequirementLink>,
 }
 /// The states a move from `issue`'s state may go to: the workflow's, or a
 /// release card's release states (REQ-052).
@@ -114,6 +118,66 @@ impl IssueView {
             issue,
             blocked,
             release_status: None,
+            requirement_links: Vec::new(),
+        }
+    }
+}
+
+/// A requirement an issue links, for the issue's cross-reference section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequirementLink {
+    pub id: String,
+    /// The id as REQ-044's labels will show it (#19); the bare id until then.
+    pub label: String,
+    /// The requirement's status and text; absent when the project's
+    /// requirements do not hold the id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// One row of the Issues tab's List (REQ-043 A-1, AC-34).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListRow {
+    pub number: u32,
+    pub title: String,
+    pub state: StateId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qa_owner: Option<String>,
+    pub requirements: Vec<String>,
+    /// The requirement ids as REQ-044's labels show them (#19); the bare
+    /// ids until then.
+    pub requirement_labels: Vec<String>,
+    /// The version of the release card the issue is linked to (REQ-052).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<Version>,
+    /// Unix seconds of the last change.
+    pub updated: u64,
+    pub blocked: bool,
+    /// For a search: the words around the match, matched words in `[` `]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
+}
+impl ListRow {
+    pub fn new(issue: &Issue, blocked: bool, snippet: Option<String>) -> Self {
+        Self {
+            number: issue.number,
+            title: issue.title.clone(),
+            state: issue.state.clone(),
+            owner: issue.owner.clone(),
+            reviewer: issue.reviewer.clone(),
+            qa_owner: issue.qa_owner.clone(),
+            requirements: issue.requirements.clone(),
+            requirement_labels: issue.requirements.clone(),
+            release: issue.release.clone(),
+            updated: issue.updated_at,
+            blocked,
+            snippet,
         }
     }
 }

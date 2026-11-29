@@ -537,6 +537,32 @@ pub enum Request {
         project: std::path::PathBuf,
         number: u32,
     },
+    /// The Issues tab's List (REQ-043 A-1): one page of a project's issues,
+    /// closed ones included, narrowed and ordered as the page asks; admin
+    /// page only.
+    IssueRows {
+        project: std::path::PathBuf,
+        /// Ranked search words (BM25), as `list_issues` takes them.
+        #[serde(default)]
+        query: Option<String>,
+        /// Any of these state ids; none: every state.
+        #[serde(default)]
+        state: Vec<String>,
+        /// A session name, or "-" for issues without an owner.
+        #[serde(default)]
+        owner: Option<String>,
+        /// Issues that link this requirement id.
+        #[serde(default)]
+        requirement: Option<String>,
+        /// A release version, or "-" for issues without one (REQ-052).
+        #[serde(default)]
+        release: Option<String>,
+        #[serde(default)]
+        sort: Option<crate::issues::rows::Sort>,
+        /// From 0, of 100 rows each.
+        #[serde(default)]
+        page: usize,
+    },
     /// The user moves a card (admin page only); a stale `version` is a
     /// conflict.
     UserMoveIssue {
@@ -954,6 +980,14 @@ pub enum Reply {
     IssueBoard {
         #[serde(flatten)]
         board: crate::issues::view::Board,
+    },
+    /// A page of the Issues tab's List (REQ-043 A-1): `total` rows before
+    /// paging, `pages` of 100 (at least 1).
+    IssueRows {
+        rows: Vec<crate::issues::view::ListRow>,
+        total: usize,
+        page: usize,
+        pages: usize,
     },
     /// A project's workflow (REQ-048): `version` is what a save carries
     /// (0 while REQ-043's default applies), `counts` the issues per state.

@@ -176,6 +176,7 @@ fn allowed(request: &Request) -> bool {
             | Request::ProjectStar { .. }
             | Request::Issues { .. }
             | Request::Issue { .. }
+            | Request::IssueRows { .. }
             | Request::UserMoveIssue { .. }
             | Request::UserCreateRelease { .. }
             | Request::Workflow { .. }
@@ -567,6 +568,21 @@ mod tests {
         assert!(!allowed(&Request::ShowIssue {
             sender: "claude:1".into(),
             number: 1
+        }));
+    }
+
+    /* REQ-043: A-1: the page reads the Issues tab's List. */
+    #[test]
+    fn allows_the_issue_list() {
+        assert!(allowed(&Request::IssueRows {
+            project: std::path::PathBuf::from("/w/shop"),
+            query: Some("cart".into()),
+            state: vec!["qa".into()],
+            owner: Some("-".into()),
+            requirement: None,
+            release: None,
+            sort: None,
+            page: 0,
         }));
     }
 
