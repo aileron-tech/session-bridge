@@ -257,10 +257,21 @@ try {
       await tab("chats");
       await p.click(`[data-qa="chat:${(await bridge.waitSession(started.name)).session_id}"]`);
       await wait(1);
+      // No frames until the dialog is scrubbed: it first shows this run's
+      // scratch folder and the stand-in's pid.
+      paused = true;
       await p.click('[data-qa="restart-session"]:not([aria-disabled])');
       await p.visible('[data-qa="restart-dialog"]');
       await until("the preview", async () => (await p.text('[data-qa="restart-args"]')).length > 0);
       await scrubRestart();
+      // Drop the held frame and wait for a fresh one of the scrubbed dialog.
+      latest = null;
+      await until("a scrubbed frame", async () => {
+        await p.evaluate(() => { document.body.style.opacity = document.body.style.opacity === "0.999" ? "1" : "0.999"; });
+        await Bun.sleep(100);
+        return latest !== null;
+      });
+      paused = false;
       await wait(3.5);
       await p.click('[data-qa="restart-cancel"]');
       await wait(1);
