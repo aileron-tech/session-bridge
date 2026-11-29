@@ -5,6 +5,8 @@
 //! message text: other sessions' conversations stay private. Pure.
 use crate::schedule::runs::ago;
 
+pub mod template;
+
 /// When a session last sent or received a message (never its text).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LastMessage {
@@ -23,6 +25,10 @@ pub struct TeamRow {
     /// The usage summary of a local session; `None` on a paired laptop.
     pub usage: Option<String>,
     pub last: Option<LastMessage>,
+    /// What the session waits for from the user (REQ-042), if it does.
+    pub waiting_for: Option<String>,
+    /// The first open issue it owns, `#N <title>` (REQ-043), for a template.
+    pub working_on: Option<String>,
 }
 
 /// Says who made the table: the bridge, from session data.
@@ -45,15 +51,20 @@ fn cell(text: &str, limit: usize) -> String {
     }
 }
 
-fn row(r: &TeamRow, now: u64) -> String {
-    let last = match &r.last {
+/// When the session last sent or got a message, never its text.
+fn last_text(r: &TeamRow, now: u64) -> String {
+    match &r.last {
         Some(m) => format!(
             "{} {}",
             if m.sent { "sent" } else { "got" },
             ago(now.saturating_sub(m.at))
         ),
         None => String::new(),
-    };
+    }
+}
+
+fn row(r: &TeamRow, now: u64) -> String {
+    let last = last_text(r, now);
     format!(
         "| {} | {} | {} | {} | {} | {} | {} |",
         cell(&r.name, 60),

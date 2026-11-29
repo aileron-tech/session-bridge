@@ -434,6 +434,16 @@ session of the project, here and on paired laptops, with its role, agent,
 host, state, CPU and memory and when it last sent or got a message (no
 message text).
 
+The table follows `~/.session-bridge/report-templates/team-snapshot.md` when
+that file is valid, read at each kickoff: its row line (the first table row
+after the header) is repeated per session, with `{session}`, `{role}`,
+`{agent}`, `{host}`, `{state}`, `{usage}`, `{last}` and `{working_on}` (the
+first open issue the session owns); `{project}`, `{live}` and `{waiting}`
+work anywhere. Parts holding other placeholders are left out; values are
+escaped. The bridge's "Bridge-generated team snapshot" line always comes
+first. A missing or invalid file (no row line, an unknown row placeholder, a
+`{` without `}`, over 16 KiB) gives the built-in table, logged once.
+
 
 ### Restart a session
 
