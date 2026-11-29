@@ -55,6 +55,51 @@ export const chats: Domain = {
     },
 
     /** A direct message reaches the session and shows as delivered. */
+    /* REQ-019: a chat table fits its bubble: long cells wrap, the header stays on one line, a short first column stays narrow (no horizontal scroll at 1280 px). */
+    "table.wide": async (ctx) => {
+      const name = ctx.uid("tbl");
+      const s = await ctx.step("a session", () => ctx.bridge.addClaude(name, ctx.uid("tbp")));
+      const long = "a long cell that keeps going with words and a path/that/has/no/spaces/at/all/to/break/on";
+      const table = [
+        "| # | Issue | Owner | Next step | Blocker | Notes |",
+        "|---|---|---|---|---|---|",
+        `| 1 | ${long} | developer-1 | ${long} | none | ${long} |`,
+        `| 12 | Board lanes | ui-ux-1 | ${long} | ${long} | short |`,
+      ].join("\n");
+      await ctx.step("the user posts a 6-column table", () =>
+        ctx.pageOk({ method: "user_send", session_id: s.session_id, message: `Board update\n\n${table}`, team_report: false, client_id: crypto.randomUUID() }));
+      // The width is set through CDP; the Arc driver has no such call.
+      const page = ctx.page as any;
+      if (typeof page.send !== "function") throw new Skip("sets the page width: run with QA_DRIVER=cdp");
+      await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+      try {
+        await ctx.step("open the conversation", () => openConversation(ctx, name));
+        await ctx.page.visible("#thread .md__table td", 10_000);
+        const fit = await ctx.page.evaluate(() => {
+          const wrap = document.querySelector("#thread .md__table") as HTMLElement;
+          const bubble = wrap.closest("li.msg") as HTMLElement;
+          const heads = [...wrap.querySelectorAll("th")] as HTMLElement[];
+          return {
+            scroll: wrap.scrollWidth - wrap.clientWidth,
+            inside: wrap.getBoundingClientRect().right <= bubble.getBoundingClientRect().right + 1,
+            first: heads[0].getBoundingClientRect().width,
+            headHeights: heads.map((h) => Math.round(h.getBoundingClientRect().height)),
+            // The narrowest column that holds long cells.
+            longMin: Math.min(...heads.filter((h) => !h.classList.contains("md__cell--short")).map((h) => h.getBoundingClientRect().width)),
+            shortClass: heads[0].classList.contains("md__cell--short"),
+          };
+        });
+        ctx.expect(fit.scroll <= 1, `the table scrolls sideways by ${fit.scroll} px`);
+        ctx.expect(fit.inside, "the table stays inside its bubble");
+        ctx.expect(fit.shortClass && fit.first < 60, `the "#" column is ${fit.first} px wide`);
+        ctx.expect(new Set(fit.headHeights).size === 1, `the header wraps: ${fit.headHeights.join(", ")}`);
+        ctx.expect(fit.longMin >= 100, `a column with long cells is squeezed to ${fit.longMin} px`);
+      } finally {
+        // Back to the harness's own size (browser.ts).
+        await page.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+      }
+    },
+
     "dm.send": async (ctx) => {
       const name = ctx.uid("dm");
       const text = `hello ${ctx.uid("msg")}`;

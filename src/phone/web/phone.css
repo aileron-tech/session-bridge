@@ -103,6 +103,6 @@ button.danger { background: var(--error); color: #fff; }
 .md__code { font-family: ui-monospace, monospace; font-size: 0.9em; }
 .md__table { overflow-x: auto; }
 .md__table table { border-collapse: collapse; }
-.md__table th, .md__table td { border: 1px solid var(--line); padding: 0.2rem 0.4rem; }
+.md__table th, .md__table td { border: 1px solid var(--line); padding: 0.2rem 0.4rem; vertical-align: top; overflow-wrap: anywhere; }
 .md__quote { margin: 0.25rem 0; padding-left: 0.6rem; border-left: 3px solid var(--line); }
 .md__link { color: var(--accent); }

@@ -26,6 +26,10 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Fixes
 
+- Tables in chat messages fit their bubble: long cells wrap instead of
+  stretching the table sideways, the header stays on one line, and short
+  columns such as `#` stay narrow; on the phone, long words in table cells
+  wrap too.
 - A Claude session whose session record has stray bytes after its JSON
   (left by a shorter rewrite) is listed again and can use the bridge's
   tools; before, it was ignored and its `send_message` failed with "Cannot

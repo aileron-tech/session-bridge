@@ -246,8 +246,17 @@ td:last-child { text-align: right; white-space: nowrap; }
 .md__table { overflow-x: auto; }
 .md__table { max-width: 100%; }
 .md__table table { border-collapse: collapse; }
-.md__table th, .md__table td { text-align: left; padding: 4px 8px; white-space: nowrap; border-bottom: 1px solid var(--line); }
+/* Cells wrap within the bubble (long words too); the header stays on one
+   line; a short column (every cell short, marked by the page) keeps one
+   line at the width of its content. */
+.md__table th, .md__table td { text-align: left; vertical-align: top; padding: 4px 8px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.md__table th { white-space: nowrap; }
+.md__table .md__cell--short { white-space: nowrap; width: 1%; }
+.md__table:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* The app's tables right-align and keep one line in their last column;
+   a chat table's last column is text like any other. */
 .md__table td:last-child { text-align: left; }
+.md__table td:last-child:not(.md__cell--short) { white-space: normal; }
 .md__rule { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
 
 .panel__head { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: baseline; justify-content: space-between; }

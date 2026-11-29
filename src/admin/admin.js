@@ -236,17 +236,34 @@ function blockNode(block) {
     }
     case "quote": return blockNodes(block.blocks, element("blockquote", "md__quote"));
     case "table": {
+      // Long cells wrap inside the bubble; a column whose every cell is
+      // short (a "#", a state) stays on one line at its content's width.
       const wrap = element("div", "md__table");
+      wrap.tabIndex = 0; // scrollable by keyboard if it still overflows
+      wrap.setAttribute("role", "region");
+      wrap.setAttribute("aria-label", "Table");
       const table = element("table");
       const head = element("tr");
-      for (const cell of block.head) head.append(inlineNodes(cell, element("th")));
+      const columns = block.head.map(() => []);
+      for (const [i, cell] of block.head.entries()) {
+        const th = inlineNodes(cell, element("th"));
+        columns[i].push(th);
+        head.append(th);
+      }
       table.append(element("thead"));
       table.tHead.append(head);
       const body = element("tbody");
       for (const row of block.rows) {
         const tr = element("tr");
-        for (const cell of row) tr.append(inlineNodes(cell, element("td")));
+        for (const [i, cell] of row.entries()) {
+          const td = inlineNodes(cell, element("td"));
+          (columns[i] ??= []).push(td);
+          tr.append(td);
+        }
         body.append(tr);
+      }
+      for (const cells of columns) {
+        if (cells.every((c) => c.textContent.length <= 16)) for (const c of cells) c.classList.add("md__cell--short");
       }
       table.append(body);
       wrap.append(table);
