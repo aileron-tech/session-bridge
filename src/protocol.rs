@@ -505,6 +505,17 @@ pub enum Request {
         )]
         assign: crate::issues::fields::Assignees,
     },
+    /// The user creates a release card in `planning` (REQ-052; admin page
+    /// only).
+    UserCreateRelease {
+        project: std::path::PathBuf,
+        version: String,
+        title: String,
+        #[serde(default)]
+        criteria: Vec<String>,
+        #[serde(default)]
+        note: String,
+    },
     /// A project's issue workflow with its version (REQ-048); admin page.
     Workflow {
         project: std::path::PathBuf,
