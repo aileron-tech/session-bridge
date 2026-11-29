@@ -392,6 +392,15 @@ pub enum Request {
         priority: Option<i64>,
         #[serde(default)]
         note: String,
+        /// `issue` (the default) or `release` (REQ-052).
+        #[serde(default)]
+        kind: Option<String>,
+        /// A release card's version (REQ-052).
+        #[serde(default)]
+        version: Option<String>,
+        /// The planning release to link to (REQ-052).
+        #[serde(default)]
+        release: Option<String>,
     },
     UpdateIssue {
         sender: String,
@@ -418,6 +427,9 @@ pub enum Request {
         priority: Option<i64>,
         #[serde(default)]
         note: String,
+        /// A release version to link to; "" unlinks (REQ-052).
+        #[serde(default)]
+        release: Option<String>,
     },
     MoveIssue {
         sender: String,
@@ -447,6 +459,12 @@ pub enum Request {
         query: Option<String>,
         #[serde(default)]
         limit: Option<usize>,
+        /// `issue` or `release` (REQ-052).
+        #[serde(default)]
+        kind: Option<String>,
+        /// Only the issues linked to this release version (REQ-052).
+        #[serde(default)]
+        release: Option<String>,
     },
     ShowIssue {
         sender: String,
@@ -457,6 +475,9 @@ pub enum Request {
         project: std::path::PathBuf,
         #[serde(default)]
         include_closed: bool,
+        /// Only the cards linked to this release version (REQ-052).
+        #[serde(default)]
+        release: Option<String>,
     },
     /// One issue with its history; admin page.
     Issue {
@@ -861,6 +882,10 @@ pub enum Reply {
     IssueList {
         rows: Vec<crate::issues::view::IssueRow>,
         table: String,
+        /// The project's open release cards with their progress, listed
+        /// apart from the issues when no `kind` was asked for (REQ-052).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        releases: Vec<crate::issues::view::ReleaseRow>,
     },
     IssueBoard {
         #[serde(flatten)]

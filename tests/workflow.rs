@@ -69,6 +69,9 @@ fn create(sender: &str, title: &str) -> Request {
         requirements: Vec::new(),
         priority: None,
         note: "new".into(),
+        kind: None,
+        version: None,
+        release: None,
     }
 }
 fn moving(sender: &str, number: u32, to: &str, result: Option<&str>, evidence: &str) -> Request {
@@ -92,6 +95,8 @@ async fn listed(node: &Node, sender: &str, include_closed: bool) -> Vec<(u32, St
             include_closed,
             query: None,
             limit: None,
+            kind: None,
+            release: None,
         })
         .await
     {
@@ -436,6 +441,7 @@ fn assign(sender: &str, number: u32, reviewer: &str, next_step: Option<&str>) ->
         requirements: None,
         priority: None,
         note: "assign".into(),
+        release: None,
     }
 }
 
