@@ -2613,6 +2613,18 @@ impl Bridge {
             .and_then(|s| s.waiting_for.clone());
         Ok(Reply::Receipt { receipt })
     }
+    /// The refusal of message `id`, whose local recipient has ended
+    /// (REQ-038): it names the live sessions in the message's scope that
+    /// hold the recipient's name now (A-1), decided once, here.
+    fn ended(&self, id: Uuid) -> Result<Delivery> {
+        let message = self.messages.get(&id).context("Unknown message")?;
+        let recipient = message.recipient.to_string();
+        let known = self.known.get(&recipient);
+        let name = known.map_or_else(|| recipient.clone(), |s| s.name.clone());
+        let successors =
+            discovery::successors(&recipient, known, message.project.as_deref(), &self.live);
+        Ok(domain::to_ended_session(&name, &successors))
+    }
     /// A paused message whose local session ended is refused like a
     /// pending one (REQ-038, REQ-046): it never waits for a session that is gone.
     fn refuse_paused_for_ended(&mut self) -> Result<()> {
@@ -2634,8 +2646,9 @@ impl Bridge {
                 })
             })
             .collect();
-        for (id, name) in ended {
-            self.set_delivery(id, domain::to_ended_session(&name))?;
+        for (id, _) in ended {
+            let refused = self.ended(id)?;
+            self.set_delivery(id, refused)?;
         }
         Ok(())
     }
@@ -2693,11 +2706,8 @@ impl Bridge {
                 return Ok(());
             }
             // A local session that is not live has ended (REQ-038).
-            let name = self
-                .known
-                .get(&message.recipient.to_string())
-                .map_or_else(|| message.recipient.to_string(), |s| s.name.clone());
-            return self.set_delivery(id, domain::to_ended_session(&name));
+            let refused = self.ended(id)?;
+            return self.set_delivery(id, refused);
         };
         if let Some(project) = &message.project
             && (domain::validate_project(project).is_err() || !target.matches_project(project))
