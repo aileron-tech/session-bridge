@@ -124,7 +124,8 @@ instructions as its first prompt and its role assigned), and closes it; root
 cannot start or close root sessions, other sessions can do neither, and the
 admin page acts only as the user. REQ-038: a project whose sessions ended stays listed.
 REQ-040: the admin page stars projects, kept in stars.json across a restart, and
-starred projects are listed first. */
+starred projects are listed first. REQ-043: AC-51 (A-2): a started session's
+first prompt ends with the project goal, labelled as the user's. */
 #[tokio::test]
 async fn root_sessions_start_and_close_sessions() {
     let mut node = Node::new("sp", None);
@@ -717,6 +718,14 @@ async fn root_sessions_start_and_close_sessions() {
         serde_json::from_slice(&fs::read(node.data().join("spawn.json")).unwrap()).unwrap();
     assert_eq!(file["codex"]["remote"], false, "{file}");
     fs::remove_file(&socket).unwrap();
+    // REQ-043: AC-51 (A-2): the project goal the user set reaches a started
+    // session's first prompt, labelled. Sessions report resolved folders.
+    let resolved = fs::canonicalize(&work).unwrap();
+    page.ok(
+        serde_json::json!({"method": "user_set_project_goal", "project": resolved,
+        "goal": "Ship the login flow"}),
+    )
+    .await;
     page.ok(
         serde_json::json!({"method": "spawn", "project": work, "agent": "claude",
         "role": "qa", "note": "Check the login flow."}),
@@ -746,6 +755,10 @@ async fn root_sessions_start_and_close_sessions() {
     // no root, so the prompt calls it the coordinator (#28 AC-6).
     assert!(
         prompt.contains("this project's coordinator mono-reviewer-1"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.ends_with("\n\nProject goal (set by the user): Ship the login flow"),
         "{prompt}"
     );
 

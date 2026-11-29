@@ -14,6 +14,7 @@ fn state(id: &str, start: bool, open: bool) -> StateDef {
         open,
         rules: Vec::new(),
         release: false,
+        wip: true,
     }
 }
 fn edge(from: &str, to: &str) -> Transition {

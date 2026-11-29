@@ -77,6 +77,7 @@ pub fn plain_allowed(request: &Request, send_as_user: bool) -> bool {
         | Request::Workflow { .. }
         | Request::WorkflowCheck { .. }
         | Request::UserSaveWorkflow { .. }
+        | Request::UserSetProjectGoal { .. }
         // Requirements are not on the phone (REQ-044).
         | Request::CreateRequirement { .. }
         | Request::UpdateRequirement { .. }

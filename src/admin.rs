@@ -185,6 +185,7 @@ fn allowed(request: &Request) -> bool {
             | Request::Workflow { .. }
             | Request::WorkflowCheck { .. }
             | Request::UserSaveWorkflow { .. }
+            | Request::UserSetProjectGoal { .. }
             | Request::Requirements { .. }
             | Request::Requirement { .. }
             | Request::TraceSummary { .. }
@@ -595,6 +596,17 @@ mod tests {
             workflow,
             moves: Default::default(),
         }));
+    }
+
+    /* REQ-043: AC-50 the page sets and clears a project's goal. */
+    #[test]
+    fn allows_the_project_goal() {
+        for goal in [Some("Ship 0.7.0".to_owned()), None] {
+            assert!(allowed(&Request::UserSetProjectGoal {
+                project: "/w/shop".into(),
+                goal,
+            }));
+        }
     }
 
     /* REQ-043: The page reads boards and cards and moves cards as the

@@ -43,6 +43,14 @@ pub struct Session {
     /// (REQ-049), from its launch record, host and process only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restart: Option<RestartView>,
+    /// The session's current issue, derived from this laptop's issues
+    /// store when the session is listed (REQ-043 A-2 W-1, W-3, W-6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_on: Option<crate::issues::working::WorkingOn>,
+    /// A live local session that holds no open issue and does not
+    /// coordinate (REQ-043 A-2 W-4).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_issue: bool,
     #[serde(skip)]
     pub pid: u32,
     #[serde(skip)]
@@ -65,6 +73,8 @@ impl Session {
             host: None,
             waiting_for: None,
             restart: None,
+            working_on: None,
+            no_issue: false,
             pid: 0,
             socket: None,
         }
@@ -162,6 +172,8 @@ pub fn parse_codex_record(raw: &str, pid: u32) -> Result<Session> {
         host: None,
         waiting_for: None,
         restart: None,
+        working_on: None,
+        no_issue: false,
         pid,
         socket: None,
     })

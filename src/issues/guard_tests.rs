@@ -15,6 +15,7 @@ fn one_step(guard: Guard) -> Workflow {
         open: start,
         rules: Vec::new(),
         release: false,
+        wip: true,
     };
     Workflow {
         states: vec![state("a", true), state("b", false)],
