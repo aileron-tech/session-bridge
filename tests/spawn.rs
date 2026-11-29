@@ -21,7 +21,8 @@ const CLAUDE: &str = r#"#!/usr/bin/env python3
 import json, os, signal, sys, time, uuid
 # claude [flags] [--resume <id>] -n <name> [<prompt>]; the flags are recorded
 # for the test. A resume keeps the session id; a *-stubborn-* session
-# ignores SIGTERM (REQ-049).
+# ignores SIGTERM (REQ-049); a *-late-* session is listed 4 s after it
+# starts (REQ-028).
 args = sys.argv[1:]
 at = args.index("-n")
 name = args[at + 1]
@@ -40,6 +41,8 @@ with open(os.path.join(home, "prompts", name + ".txt"), "w") as f:
     f.write(prompt)
 with open(os.path.join(home, "prompts", name + ".args"), "w") as f:
     f.write(json.dumps(args[: args.index("-n")]))
+if "-late-" in name:
+    time.sleep(4)
 record = {"pid": os.getpid(), "sessionId": session, "cwd": os.getcwd(),
           "messagingSocketPath": inbox, "name": name, "status": "idle", "kind": "interactive"}
 with open(os.path.join(home, "sessions", f"{os.getpid()}.json"), "w") as f:
@@ -518,6 +521,31 @@ async fn root_sessions_start_and_close_sessions() {
         .stdout(std::process::Stdio::null());
     strays.push(launch.spawn().unwrap());
     live(&node, "mono-hold-1").await;
+
+    // Two starts in a row: the first has claimed its launch but is not
+    // listed yet (a *-late-* stand-in lists itself 4 s after it starts), and
+    // the second still does not take its name.
+    page.ok(serde_json::json!({"method": "save_role", "name": "late", "prompt": "Soon."}))
+        .await;
+    let first = page
+        .ok(serde_json::json!({"method": "spawn", "project": work, "agent": "claude", "role": "late"}))
+        .await;
+    assert_eq!(first["name"], "mono-late-1");
+    eventually("the first late start running", async || {
+        home.join(".claude/prompts/mono-late-1.txt")
+            .exists()
+            .then_some(())
+    })
+    .await;
+    assert!(
+        !local(&node).await.iter().any(|s| s.name == "mono-late-1"),
+        "not listed yet"
+    );
+    let second = page
+        .ok(serde_json::json!({"method": "spawn", "project": work, "agent": "claude", "role": "late"}))
+        .await;
+    assert_eq!(second["name"], "mono-late-2");
+    live(&node, "mono-late-2").await;
 
     // Projects (REQ-030): this laptop's directories and a chosen master.
     let listed = page.ok(serde_json::json!({"method": "projects"})).await;
@@ -1341,7 +1369,8 @@ it is back they are no longer held for the restart; a restart that does
 not come back within its window has its messages refused as ended and is
 listed as "did not come back"; a restart that fails after the session
 ended (its launch record cannot be written) says so, opens no terminal and
-holds no message for the window. */
+holds no message for the window; and a launch record that cannot be written
+blocks neither discovery nor the record kept in memory. */
 #[tokio::test]
 async fn messages_wait_for_a_restarting_session() {
     let mut node = Node::new("rw", None);
@@ -1533,5 +1562,30 @@ async fn messages_wait_for_a_restarting_session() {
         refused["reason"].as_str().unwrap().contains("has ended"),
         "{refused}"
     );
+
+    // Launch records never block the bridge: with launches.json still not
+    // writable, a new start is listed and keeps its record in memory.
+    let _ = fs::remove_file(logs.join("held"));
+    page.ok(
+        serde_json::json!({"method": "spawn", "project": work, "agent": "claude", "role": "hold"}),
+    )
+    .await;
+    held_launch().await;
+    run_held();
+    // Named past the live sessions: mono-hold-3 has ended, so its name is
+    // free again.
+    let earlier = [&back.session_id, &gone.session_id, &broken.session_id];
+    let fourth = eventually("the new start listed", async || {
+        local(&node).await.into_iter().find(|s| {
+            s.name.starts_with("mono-hold-")
+                && s.status != "did not come back"
+                && !earlier.contains(&&s.session_id)
+        })
+    })
+    .await;
+    let preview = page
+        .ok(serde_json::json!({"method": "restart_preview", "session_id": fourth.session_id}))
+        .await;
+    assert_eq!(preview["record"]["role"], "hold", "{preview}");
     node.stop().await;
 }

@@ -191,12 +191,18 @@ impl Control {
         let name = {
             let mut pending = self.pending.lock().await;
             pending.retain(|_, p| p.opened.elapsed() < CLAIM_WINDOW);
-            let taken: Vec<&str> = sessions
-                .iter()
-                .map(|s| s.name.as_str())
-                .chain(pending.values().map(|p| p.name.as_str()))
-                .collect();
-            let name = spawn::next_name(&short, &role.name, taken);
+            let name = {
+                let names = self
+                    .names
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("Session names are unavailable"))?;
+                let taken = spawn::taken_names(
+                    &sessions,
+                    pending.values().map(|p| p.name.as_str()),
+                    &names,
+                );
+                spawn::next_name(&short, &role.name, taken)
+            };
             pending.insert(
                 token,
                 Pending {
@@ -389,10 +395,11 @@ impl Control {
     }
 
     pub(super) async fn claim(&self, token: Uuid, pid: u32) -> Result<Reply> {
-        let pending = self
-            .pending
-            .lock()
-            .await
+        // Held until the launch is recorded under its process, so a start in
+        // between never finds its name free (REQ-028); pending, then names,
+        // as spawn() takes them.
+        let mut waiting = self.pending.lock().await;
+        let pending = waiting
             .remove(&token)
             .filter(|p| p.opened.elapsed() < CLAIM_WINDOW)
             .context("This launch is unknown or expired; start the session again")?;
@@ -425,6 +432,7 @@ impl Control {
                     },
                 );
         }
+        drop(waiting);
         let settings = self.spawn_settings.lock().await.clone();
         let mut run_args = spawn::run_args(
             &settings,

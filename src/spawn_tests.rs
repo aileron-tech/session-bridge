@@ -812,3 +812,35 @@ fn the_terminal_command_carries_no_model_or_effort() {
         }
     }
 }
+
+/* REQ-028: a start is named past every name taken: listed sessions,
+launches not yet claimed, and launches claimed but not yet listed (between
+a claim and the next discovery), so two started sessions never share a
+name; once listed, the session's own name is what takes it. */
+#[test]
+fn a_claimed_launch_keeps_its_name_until_it_is_listed() {
+    let mut names = SessionNames::default();
+    names.pids.insert(
+        100,
+        Launched {
+            name: "mono-hold-1".into(),
+            claimed_at: 1_000,
+            record: None,
+        },
+    );
+    let listed = vec![session("claude:other", 200, "session")];
+    // Claimed, not listed: the next start is not mono-hold-1.
+    let taken = taken_names(&listed, std::iter::empty(), &names);
+    assert_eq!(taken, ["claude:other", "mono-hold-1"]);
+    assert_eq!(next_name("mono", "hold", taken), "mono-hold-2");
+    // Not yet claimed: the pending name is taken too.
+    let taken = taken_names(&listed, ["mono-hold-2"].into_iter(), &names);
+    assert_eq!(next_name("mono", "hold", taken), "mono-hold-3");
+    // Listed: bound to its session, taken by the listing alone.
+    let mut listed = vec![session("claude:held", 100, "session")];
+    assert!(names.apply(&mut listed, &BTreeMap::new(), 1_001));
+    assert_eq!(names.unbound().count(), 0);
+    let taken = taken_names(&listed, std::iter::empty(), &names);
+    assert_eq!(taken, ["mono-hold-1"]);
+    assert_eq!(next_name("mono", "hold", taken), "mono-hold-2");
+}

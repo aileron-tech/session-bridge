@@ -26,6 +26,8 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Fixes
 
+- Two sessions started one right after the other no longer get the same
+  name: a start that has opened but is not yet listed keeps its name.
 - Tables in chat messages fit their bubble: long cells wrap instead of
   stretching the table sideways, the header stays on one line, and short
   columns such as `#` stay narrow; on the phone, long words in table cells

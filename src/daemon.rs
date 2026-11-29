@@ -1751,7 +1751,12 @@ impl Bridge {
         let changed = !bound.is_empty() || next != *launches;
         next.sessions.extend(bound);
         if changed {
-            store::write_json(&self.config.data.join(LAUNCHES), &next)?;
+            // Launch records never block the bridge: a failed write is
+            // logged, the records are kept in memory, and the next change
+            // writes them again.
+            if let Err(e) = store::write_json(&self.config.data.join(LAUNCHES), &next) {
+                eprintln!("Writing {LAUNCHES} failed; kept in memory: {e:#}");
+            }
             *launches = next;
         }
         Ok(())

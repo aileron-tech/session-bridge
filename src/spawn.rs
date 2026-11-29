@@ -258,6 +258,22 @@ pub fn short_name(project: &str, settings: &SpawnSettings) -> String {
     }
 }
 
+/// The names a new start may not take (REQ-028): the listed sessions,
+/// the launches not yet claimed (`pending`), and the launches claimed but
+/// not yet listed (between a claim and the next discovery). Pure.
+pub fn taken_names<'a>(
+    listed: &'a [crate::discovery::Session],
+    pending: impl Iterator<Item = &'a str>,
+    names: &'a SessionNames,
+) -> Vec<&'a str> {
+    listed
+        .iter()
+        .map(|s| s.name.as_str())
+        .chain(pending)
+        .chain(names.unbound())
+        .collect()
+}
+
 /// `{short}-{role}-{n}` with the lowest n from 1 that no name in `taken` uses.
 pub fn next_name<'a>(short: &str, role: &str, taken: impl IntoIterator<Item = &'a str>) -> String {
     let taken: Vec<&str> = taken.into_iter().collect();
@@ -927,6 +943,11 @@ pub struct Launched {
 /// under it (for example from the agent's own shell) does not inherit it.
 pub const BIND_WINDOW_SECS: u64 = 120;
 impl SessionNames {
+    /// The names of launched processes not yet seen as their session: taken
+    /// for a new start as much as a listed session's (REQ-028).
+    pub fn unbound(&self) -> impl Iterator<Item = &str> {
+        self.pids.values().map(|l| l.name.as_str())
+    }
     /// Names `sessions` (parents only), binding launched processes: a
     /// session whose own process is the launched one (the launch execs the
     /// agent) at any time, and a session whose ancestor is (`parents`: pid to
