@@ -12,6 +12,8 @@ fn state(id: &str, start: bool, open: bool) -> StateDef {
         label: id.to_uppercase(),
         start,
         open,
+        rules: Vec::new(),
+        release: false,
     }
 }
 fn edge(from: &str, to: &str) -> Transition {

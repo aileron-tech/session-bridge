@@ -526,6 +526,7 @@ mod tests {
             result: None,
             evidence: String::new(),
             commit: String::new(),
+            assign: Default::default(),
         }));
         assert!(!allowed(&Request::ShowIssue {
             sender: "claude:1".into(),

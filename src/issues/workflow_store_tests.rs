@@ -142,6 +142,8 @@ fn custom() -> Workflow {
         label: label.into(),
         start,
         open,
+        rules: Vec::new(),
+        release: false,
     };
     let edge = |from: Source, to: &str, guard: Guard| Transition {
         from,
