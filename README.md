@@ -486,7 +486,16 @@ state, and the moves between states, each with a guard naming what it
 needs: a result, evidence, a commit, acceptance criteria, an owner, a mover
 other than the owner, or one of some roles (the role a session acts in;
 root only for the session that holds it; the user is never refused by
-role). Only the admin page saves a workflow, after checking it (every
+role). A state can also carry assignment rules: its owner, reviewer or QA
+owner must name a live session of the project acting in one of the listed
+roles (any live session when none is listed; root counts only for the
+session that holds it, and only where a rule lists root). Every move into
+the state checks them, the user's moves included, and while an issue is
+there an edit cannot clear that field or give it to a session the rule
+does not accept. A workflow save that moves issues out of a removed state
+checks no rules: it is your own change. One state can be marked `release`: the state REQ-052's
+releases put issues into (the default marks `released`; a workflow saved
+before this has none until you mark one). Only the admin page saves a workflow, after checking it (every
 state reachable from the start, a final state reachable from every state);
 removing a state that holds issues needs a state to move them to, and each
 moved issue gets one `workflow` entry in its history. `show_issue` and the
