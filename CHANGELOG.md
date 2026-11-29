@@ -5,6 +5,15 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ## Unreleased
 
+### Fixes
+
+- Sessions started while the laptop is busy are listed and reachable
+  again: when Codex's process checks are slow or fail, the bridge keeps
+  listing the Claude sessions it reads and the Codex sessions it found
+  last, instead of keeping the whole list unchanged.
+- The Phones tab says when a phone keeps refusing this laptop's
+  certificate, and how to fix it.
+
 ## 0.6.4 - 2026-11-29
 
 ### Fixes

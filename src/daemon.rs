@@ -99,8 +99,8 @@ enum Event {
     },
     RemoteSeen(Vec<Session>),
     /// Sessions found by the background discovery (it runs outside the
-    /// loop, so a slow `lsof` never holds messages up).
-    Discovered(std::result::Result<Vec<Session>, String>),
+    /// loop, so a slow `lsof` never holds messages up), per agent.
+    Discovered(discovery::Round),
     /// Leave the event loop and stop cleanly.
     Shutdown,
     Forwarded {
@@ -1149,10 +1149,11 @@ struct Bridge {
     /// Copies an edit is taking out of Codex's queue (REQ-046): their
     /// leaving it is not a delivery.
     taking_from_codex: BTreeSet<Uuid>,
-    /// A discovery has succeeded since the start (REQ-050). Until then an
-    /// empty live list says nothing about who ended, so no message is
-    /// refused as sent to an ended session (REQ-038).
-    discovered: bool,
+    /// The agents a discovery has read since the start (REQ-050, REQ-015
+    /// A-1 F-2). Until an agent was read, its absent session says nothing
+    /// about who ended, so no message to it is refused as sent to an ended
+    /// session (REQ-038).
+    discovered: discovery::Discovered,
     /// Launch records, shared with `Control` (REQ-049).
     launches: Arc<std::sync::Mutex<crate::spawn::launch::Launches>>,
     /// Sessions being restarted, by id: their name and until when (Unix
@@ -1454,7 +1455,7 @@ pub async fn run(config: Config) -> Result<()> {
         names,
         codex_waiting: BTreeMap::new(),
         taking_from_codex: BTreeSet::new(),
-        discovered: false,
+        discovered: discovery::Discovered::default(),
         launches,
         restarting: BTreeMap::new(),
         restart_failed: BTreeMap::new(),
@@ -1462,9 +1463,11 @@ pub async fn run(config: Config) -> Result<()> {
     // A failed first discovery (a Codex scan timing out under load) does not
     // stop the start: as in the loop, it is logged, the bridge starts with
     // the sessions it knows, and the next pass, 3 s on, fills in (REQ-050).
-    match discovery::discover(&bridge.config.sources).await {
-        Ok(live) => bridge.apply(live).await?,
-        Err(e) => eprintln!("Session discovery failed at start; the next pass retries: {e:#}"),
+    // An agent that was read applies at once (REQ-015 A-1 D-1).
+    let round = discovery::round(&bridge.config.sources, &discovery::Last::default()).await;
+    log_round(&round, true);
+    if round.any_read() {
+        bridge.apply(round).await?;
     }
     // Discovery runs on its own from here, every 3 s after the previous one
     // finished; the loop only takes in its results.
@@ -1475,10 +1478,7 @@ pub async fn run(config: Config) -> Result<()> {
             let mut watcher = discovery::Watcher::default();
             loop {
                 tokio::time::sleep(Duration::from_secs(3)).await;
-                let found = watcher
-                    .discover(&sources)
-                    .await
-                    .map_err(|e| format!("{e:#}"));
+                let found = watcher.discover(&sources).await;
                 if events.send(Event::Discovered(found)).await.is_err() {
                     break;
                 }
@@ -1579,8 +1579,10 @@ pub async fn run(config: Config) -> Result<()> {
                     if overlay_codex_waiting(&mut bridge.live,&bridge.codex_waiting) {bridge.live_sessions.send_replace(bridge.live.clone());}
                 },
                 Event::RemoteSeen(sessions)=>if let Err(e)=bridge.remember_remote(sessions){eprintln!("Could not record remote sessions: {e:#}");},
-                Event::Discovered(Ok(live))=>if let Err(e)=bridge.apply(live).await {eprintln!("Applying discovered sessions failed: {e:#}");},
-                Event::Discovered(Err(e))=>eprintln!("Session discovery failed; retained pending work: {e}"),
+                Event::Discovered(round)=>{
+                    log_round(&round,false);
+                    if round.any_read() && let Err(e)=bridge.apply(round).await {eprintln!("Applying discovered sessions failed: {e:#}");}
+                },
                 Event::Forwarded{id,outcome}=>if let Err(e)=bridge.complete_forward(id,outcome){eprintln!("Forwarded message {id}: {e:#}");},
                 Event::Shutdown=>{eprintln!("Shutdown requested");stopping=true;break;},
             },
@@ -1666,12 +1668,50 @@ fn overlay_codex_waiting(live: &mut [Session], waiting: &BTreeMap<Uuid, String>)
 fn now() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
+/// Logs what a round leaves to say per agent (REQ-015 A-1 D-5); at the
+/// start, a failed agent's line keeps the start's wording (REQ-050).
+fn log_round(round: &discovery::Round, start: bool) {
+    for agent in [Provider::Codex, Provider::Claude] {
+        let Some(part) = round.part(&agent) else {
+            continue;
+        };
+        let Some(line) = discovery::report(&agent, part) else {
+            continue;
+        };
+        if start && part.why().is_some() {
+            eprintln!("Session discovery failed at start; the next pass retries: {line}");
+        } else {
+            eprintln!("{line}");
+        }
+    }
+}
 impl Bridge {
     /// Discovers now, inside the loop: only for a session the background
-    /// discovery has not reported yet.
+    /// discovery has not reported yet. An agent whose read fails keeps its
+    /// live sessions (REQ-015 A-1).
     async fn refresh(&mut self) -> Result<()> {
-        let live = discovery::discover(&self.config.sources).await?;
-        self.apply(live).await
+        let round = discovery::round(&self.config.sources, &self.last_round()).await;
+        log_round(&round, false);
+        if !round.any_read() {
+            anyhow::bail!("{}", round.why().unwrap_or("Session discovery failed"));
+        }
+        self.apply(round).await
+    }
+    /// The live local sessions per agent already read, for a round to keep.
+    fn last_round(&self) -> discovery::Last {
+        let of = |agent: Provider| {
+            self.discovered.has(&agent).then(|| {
+                self.live
+                    .iter()
+                    .filter(|s| s.agent == agent && s.host.is_none())
+                    .cloned()
+                    .collect()
+            })
+        };
+        discovery::Last {
+            codex: of(Provider::Codex),
+            claude: of(Provider::Claude),
+        }
     }
     /// Discovers only when one of `ids` is not known yet.
     async fn refresh_unless_known(&mut self, ids: &[String]) -> Result<()> {
@@ -1680,8 +1720,9 @@ impl Bridge {
         }
         self.refresh().await
     }
-    /// Takes in a discovery's result.
-    async fn apply(&mut self, mut live: Vec<Session>) -> Result<()> {
+    /// Takes in a discovery's round.
+    async fn apply(&mut self, round: discovery::Round) -> Result<()> {
+        let mut live = round.sessions();
         self.name_sessions(&mut live).await?;
         for session in &live {
             self.known
@@ -1713,6 +1754,8 @@ impl Bridge {
             !live.iter().any(|(s, _)| *s == id.as_str())
                 && now < *at + crate::spawn::launch::FAILED_SHOWN_SECS
         });
+        // Before the refusal below, so it sees the agents read this round.
+        self.discovered.take(&round);
         self.refuse_paused_for_ended()?;
         self.live_sessions.send_replace(self.live.clone());
         let remembered = crate::projects::remembered(self.known.values());
@@ -1722,7 +1765,6 @@ impl Bridge {
             changed
         });
         self.native_peers.sync(&self.config, &self.live).await?;
-        self.discovered = true;
         Ok(())
     }
     /// Gives started sessions their names (REQ-028).
@@ -2458,12 +2500,17 @@ impl Bridge {
         Ok(Reply::Receipt { receipt })
     }
     /// A paused message whose local session ended is refused like a
-    /// pending one (REQ-038, REQ-046): it never waits for a session that is gone.
+    /// pending one (REQ-038, REQ-046): it never waits for a session that is
+    /// gone. Only once its agent was read (REQ-015 A-1 F-2).
     fn refuse_paused_for_ended(&mut self) -> Result<()> {
         let ended: Vec<(Uuid, String)> = self
             .messages
             .values()
-            .filter(|m| m.delivery == Delivery::Paused && m.recipient.provider != Provider::User)
+            .filter(|m| {
+                m.delivery == Delivery::Paused
+                    && m.recipient.provider != Provider::User
+                    && self.discovered.has(&m.recipient.provider)
+            })
             .filter_map(|m| {
                 let recipient = m.recipient.to_string();
                 let known = self.known.get(&recipient);
@@ -2531,9 +2578,9 @@ impl Bridge {
             .find(|s| s.session_id == message.recipient.to_string())
             .cloned()
         else {
-            if !self.discovered {
-                // Not known yet whether it ended: the message stays
-                // pending and the next retry, after a discovery, decides.
+            if !self.discovered.has(&message.recipient.provider) {
+                // Not known yet whether it ended: the message stays pending
+                // and the next retry, after its agent was read, decides.
                 return Ok(());
             }
             // A local session that is not live has ended (REQ-038).

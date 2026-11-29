@@ -43,6 +43,17 @@ pub struct PhonesView {
     pub offer: Option<OfferView>,
     pub devices: Vec<DeviceView>,
     pub max_devices: usize,
+    /// Phones that keep refusing this laptop's certificate (REQ-036 A-1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trust_hints: Vec<TrustHintView>,
+}
+
+/// A phone address that refused the certificate 3 times within 10 minutes,
+/// and since when (Unix seconds).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustHintView {
+    pub address: String,
+    pub since: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,6 +273,7 @@ pub fn phones_view(input: ViewInput<'_>) -> PhonesView {
             })
             .collect(),
         max_devices: MAX_DEVICES,
+        trust_hints: Vec::new(),
     }
 }
 

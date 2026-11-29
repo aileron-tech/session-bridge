@@ -12,6 +12,7 @@ pub mod net;
 pub mod profile;
 pub mod replay;
 pub mod service;
+pub mod trust;
 pub mod view;
 
 #[cfg(not(windows))]

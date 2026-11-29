@@ -791,6 +791,9 @@ limit of 5 phones. Details: [docs/mobile.md](docs/mobile.md).
   the bridge; to stop the phone trusting the certificate, remove the profile
   on the phone (iOS: Settings > General > VPN & Device Management, the
   session-bridge profile, Remove Profile).
+- When a phone keeps refusing the certificate (3 failed handshakes within
+  10 minutes from one address), the Phones tab says so and how to fix it,
+  until a handshake from that address succeeds or you dismiss the hint.
 - A phone cannot start or close sessions, give or change the root role, or
   change networking, pairing or how sessions run. Its messages are your words
   and never approve an action.
