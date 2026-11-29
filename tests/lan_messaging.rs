@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 #[path = "lan/common.rs"]
 mod common;
-use common::{Node, PROJECT, eventually};
+use common::{AdminPage, Node, PROJECT, eventually};
 
 fn inbox(dir: &Path, name: &str) -> (UnixListener, std::path::PathBuf) {
     let path = dir.join(name);
@@ -265,6 +265,88 @@ async fn network_off_waits_and_local_unpair_refuses() {
             .then_some(())
     })
     .await;
+    p.a.stop().await;
+    p.b.stop().await;
+}
+
+/* REQ-051: AC-8, S-2: A message with an image to a paired laptop's session
+is refused with the reason, and nothing is sent; a channel post with an
+image that reaches one is refused the same way. */
+#[tokio::test]
+async fn images_to_a_paired_laptop_are_refused() {
+    use serde_json::json;
+    let mut p = paired(0).await;
+    let page = AdminPage::open(&p.a).await;
+    eventually("remote session listed", async || {
+        let (sessions, _) = p.a.sessions().await;
+        sessions
+            .iter()
+            .any(|s| s.session_id == p.b.session)
+            .then_some(())
+    })
+    .await;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(3, 3, image::Rgba([1, 2, 3, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let png = png.into_inner();
+    let digest: String = {
+        use sha2::Digest;
+        sha2::Sha256::digest(&png)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let begun = page
+        .ok(
+            json!({"method": "attachment_begin", "name": "a.png", "mime": "image/png",
+            "size": png.len(), "sha256": digest}),
+        )
+        .await;
+    let upload_id = begun["upload_id"].clone();
+    page.ok(
+        json!({"method": "attachment_chunk", "upload_id": upload_id, "index": 0,
+        "data": data_encoding::BASE64.encode(&png)}),
+    )
+    .await;
+    let image = page
+        .ok(json!({"method": "attachment_finish", "upload_id": upload_id}))
+        .await["attachment"]["id"]
+        .clone();
+    let reason = format!(
+        "Images to sessions on {} are not supported yet; nothing was sent.",
+        p.b.label
+    );
+    for send in [
+        json!({"method": "user_send", "session_id": p.b.session, "message": "look",
+            "attachments": [image]}),
+        json!({"method": "channel_send", "project": PROJECT, "message": "@channel look",
+            "attachments": [image]}),
+    ] {
+        let (status, reply) = page.call(send.clone()).await;
+        assert_eq!(status, 200, "{send} -> {reply}");
+        assert_eq!(reply["result"], "error", "{reply}");
+        assert_eq!(reply["message"], reason.as_str(), "{reply}");
+    }
+    assert!(
+        timeout(Duration::from_secs(2), p.b_inbox.accept())
+            .await
+            .is_err(),
+        "nothing reaches the paired laptop"
+    );
+    assert!(
+        timeout(Duration::from_millis(200), p.a_inbox.accept())
+            .await
+            .is_err(),
+        "a refused post reaches no local session either"
+    );
+    // The image was given back: it still goes with a local message.
+    page.ok(
+        json!({"method": "user_send", "session_id": p.a.session, "message": "here",
+        "attachments": [image]}),
+    )
+    .await;
+    assert!(receive(&p.a_inbox).await.contains("Attached image: "));
     p.a.stop().await;
     p.b.stop().await;
 }

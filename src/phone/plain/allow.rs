@@ -12,6 +12,13 @@ pub fn plain_allowed(request: &Request, send_as_user: bool) -> bool {
         // The phone writes as the user, never as a schedule (D-3: off by default).
         Request::UserSend { scheduled, .. } => send_as_user && !scheduled,
         Request::ChannelSend { .. } => send_as_user,
+        // Uploads go with the user's sends (REQ-051 U-4): only with sending on.
+        Request::AttachmentBegin { .. }
+        | Request::AttachmentChunk { .. }
+        | Request::AttachmentFinish { .. }
+        | Request::AttachmentCancel { .. } => send_as_user,
+        // Images are read as messages are (V-2).
+        Request::AttachmentThumb { .. } | Request::AttachmentRead { .. } => true,
         Request::Messages
         | Request::Channels
         | Request::Projects
@@ -87,7 +94,9 @@ pub fn plain_allowed(request: &Request, send_as_user: bool) -> bool {
         | Request::PhoneConfirm { .. }
         | Request::PhoneUnpair { .. }
         | Request::PhoneMode { .. }
-        | Request::PhoneSendAsUser { .. } => false,
+        | Request::PhoneSendAsUser { .. }
+        | Request::AttachmentsUsage
+        | Request::AttachmentsDeleteAll => false,
     }
 }
 

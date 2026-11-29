@@ -229,3 +229,113 @@ fn phone_cannot_edit_messages() {
         true
     ));
 }
+
+fn image_calls() -> Vec<serde_json::Value> {
+    let id = uuid::Uuid::nil();
+    vec![
+        json!({"method": "attachment_begin", "name": "a.png", "mime": "image/png",
+            "size": 10, "sha256": "00".repeat(32), "client_id": id}),
+        json!({"method": "attachment_chunk", "upload_id": id, "index": 0, "data": "AA=="}),
+        json!({"method": "attachment_finish", "upload_id": id}),
+        json!({"method": "attachment_cancel", "upload_id": id}),
+        json!({"method": "attachment_thumb", "id": id}),
+        json!({"method": "attachment_read", "id": id, "index": 0}),
+    ]
+}
+
+/* REQ-051: AC-7, U-4: a phone uploads and reads images where it may send
+as the user: always in certificate mode, only with sending on in
+no-certificate mode; usage and delete-all stay on the admin page. */
+#[test]
+fn phone_attaches_images_only_where_it_sends() {
+    for (i, call) in image_calls().into_iter().enumerate() {
+        assert!(phone_allowed(&request(call.clone())), "{call}");
+        #[cfg(not(windows))]
+        {
+            use crate::phone::plain::allow::plain_allowed;
+            assert!(plain_allowed(&request(call.clone()), true), "{call}");
+            // Uploads need sending on; thumbnails and reads are as messages (V-2).
+            let reads = i >= 4;
+            assert_eq!(
+                plain_allowed(&request(call.clone()), false),
+                reads,
+                "{call}"
+            );
+        }
+    }
+    for admin_only in [
+        json!({"method": "attachments_usage"}),
+        json!({"method": "attachments_delete_all"}),
+    ] {
+        assert!(!phone_allowed(&request(admin_only.clone())), "{admin_only}");
+        #[cfg(not(windows))]
+        assert!(!crate::phone::plain::allow::plain_allowed(
+            &request(admin_only.clone()),
+            true
+        ));
+    }
+    // A send names image ids only: the paths are the daemon's, never the wire's.
+    let send = request(
+        json!({"method": "user_send", "session_id": "claude:x", "message": "",
+        "attachments": [uuid::Uuid::nil()],
+        "attached": [{"id": uuid::Uuid::nil(), "path": "/etc/passwd", "mime": "image/png",
+            "width": 1, "height": 1, "bytes": 1}]}),
+    );
+    let Request::UserSend {
+        attachments,
+        attached,
+        ..
+    } = send
+    else {
+        panic!("not a send");
+    };
+    assert_eq!(attachments, vec![uuid::Uuid::nil()]);
+    assert!(attached.is_empty());
+}
+
+/* REQ-051: phone_info answers whether this phone may send as the user. */
+#[test]
+fn phone_info_answers_send_as_user() {
+    use super::allow::{is_phone_info, phone_info, user_send_probe};
+    assert!(is_phone_info(&json!({"method": "phone_info"})));
+    assert!(!is_phone_info(&json!({"method": "messages"})));
+    assert!(!is_phone_info(&json!({"method": 1})));
+    assert_eq!(
+        phone_info(false),
+        json!({"result": "phone_info", "send_as_user": false})
+    );
+    assert!(phone_allowed(&user_send_probe()));
+    #[cfg(not(windows))]
+    {
+        use crate::phone::plain::allow::plain_allowed;
+        assert!(plain_allowed(&user_send_probe(), true));
+        assert!(!plain_allowed(&user_send_probe(), false));
+    }
+}
+
+/* REQ-051: Image chunks up and down draw from their own bucket only, so an
+upload never spends the page's polling and the polling never fails an
+upload; begin, finish, cancel and thumbnails are reads. */
+#[test]
+fn image_chunks_have_their_own_bucket() {
+    use crate::phone::limits::{Kind, TRANSFER, buckets, kind, rate};
+    let calls = image_calls();
+    let kinds: Vec<Kind> = calls.iter().map(|c| kind(&request(c.clone()))).collect();
+    assert_eq!(
+        kinds,
+        [
+            Kind::Read,
+            Kind::Transfer,
+            Kind::Read,
+            Kind::Read,
+            Kind::Read,
+            Kind::Transfer
+        ]
+    );
+    assert_eq!(buckets(Kind::Transfer), &[Kind::Transfer]);
+    assert_eq!(buckets(Kind::Read), &[Kind::Read]);
+    assert_eq!(buckets(Kind::Send), &[Kind::Read, Kind::Send]);
+    assert_eq!(buckets(Kind::Write), &[Kind::Read, Kind::Write]);
+    assert_eq!(rate(Kind::Transfer), TRANSFER);
+    assert_eq!((TRANSFER.burst, TRANSFER.per_second), (32.0, 32.0));
+}

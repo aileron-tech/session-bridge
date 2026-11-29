@@ -58,6 +58,9 @@ pub struct MessageView {
     /// or why not (REQ-046).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change: Option<crate::edit::ChangeView>,
+    /// The user's images, for thumbnails (REQ-051); never their paths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<crate::attachments::Attachment>,
 }
 
 /// One copy of a message to change, with the version the page showed.
@@ -179,6 +182,13 @@ pub enum Request {
         /// Attach the team table of the session's project (REQ-031).
         #[serde(default)]
         team_report: bool,
+        /// Finished uploads of the same client to attach (REQ-051).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<uuid::Uuid>,
+        /// The claimed images, set by the daemon only: never read from or
+        /// written to the wire.
+        #[serde(skip)]
+        attached: Vec<crate::attachments::Attached>,
     },
     /// Stop this bridge (control socket only; REQ-022).
     Shutdown,
@@ -258,7 +268,50 @@ pub enum Request {
         /// Attach the project's team table (REQ-031).
         #[serde(default)]
         team_report: bool,
+        /// Finished uploads of the same client to attach (REQ-051).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<uuid::Uuid>,
+        /// The claimed images, set by the daemon only.
+        #[serde(skip)]
+        attached: Vec<crate::attachments::Attached>,
     },
+    /// Begin an image upload (REQ-051), admin page and phone only; a begin
+    /// repeated with the same `client_id` answers the same upload.
+    AttachmentBegin {
+        name: String,
+        mime: String,
+        size: u64,
+        sha256: String,
+        #[serde(default)]
+        client_id: Option<uuid::Uuid>,
+    },
+    /// One chunk of an upload: standard padded base64.
+    AttachmentChunk {
+        upload_id: uuid::Uuid,
+        index: u64,
+        data: String,
+    },
+    /// Check, re-encode and store an upload.
+    AttachmentFinish {
+        upload_id: uuid::Uuid,
+    },
+    /// Drop an unfinished upload of the same client.
+    AttachmentCancel {
+        upload_id: uuid::Uuid,
+    },
+    /// An image's thumbnail.
+    AttachmentThumb {
+        id: uuid::Uuid,
+    },
+    /// One chunk of a stored image.
+    AttachmentRead {
+        id: uuid::Uuid,
+        index: u64,
+    },
+    /// The space stored images take; admin page only.
+    AttachmentsUsage,
+    /// Delete every stored image; admin page only (R-2).
+    AttachmentsDeleteAll,
     /// Start a session with a role in a terminal window (REQ-028). Without
     /// `sender` it is the user's (admin page, CLI); a session (MCP) must hold
     /// root, and starts in its own project. `project` is a project name or
@@ -993,6 +1046,39 @@ pub enum Reply {
     },
     Phones {
         phones: crate::phone::view::PhonesView,
+    },
+    /// An upload begun (REQ-051): send `total` chunks of `chunk_max` bytes
+    /// (the last may be shorter) within `expires_in` seconds.
+    AttachmentBegin {
+        upload_id: uuid::Uuid,
+        chunk_max: u64,
+        total: u64,
+        expires_in: u64,
+    },
+    AttachmentChunk {
+        received: u64,
+        total: u64,
+    },
+    /// A stored image.
+    Attachment {
+        attachment: crate::attachments::Attachment,
+    },
+    AttachmentCancel,
+    AttachmentThumb {
+        mime: String,
+        data: String,
+        width: u32,
+        height: u32,
+    },
+    AttachmentRead {
+        mime: String,
+        data: String,
+        index: u64,
+        total: u64,
+    },
+    AttachmentsUsage {
+        count: u64,
+        bytes: u64,
     },
     Error {
         message: String,

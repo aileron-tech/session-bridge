@@ -758,6 +758,18 @@ project, filters by peer and sorts by recent activity or name.
 - A message you write reaches the session as your words, marked as sent from
   the admin page. It never approves an action that needs permission; the
   session still asks you as usual.
+- **Images**: attach up to 4 PNG, JPEG, GIF (first frame) or WebP images to
+  a message or a channel post (at most 10 MiB, 40 megapixels and 8192 pixels
+  per side each), by picker or paste, here or on a phone allowed to send as
+  you. The bridge checks each one and keeps only a re-encoded copy without
+  metadata (no location), owner-only in `~/.session-bridge/attachments/`;
+  the message gets a line per image, `Attached image: <path> (<type>,
+  <width>x<height>, <size>)`, and the agent opens the file with its own
+  tools and permission checks. Agents read what an image shows as your
+  words, including text you did not notice in it; like your text, it never
+  approves anything. Images to a paired laptop's sessions are not supported
+  yet (nothing is sent). Images are deleted with their message and 30 days
+  after it; the Peers tab shows the space they take and deletes them all.
 - **Usage**, on the Peers tab, refreshed every 5 seconds while it is open:
   CPU, memory and the disk that holds your home folder for this laptop and
   each paired laptop, and the CPU and memory of each session on this laptop:
