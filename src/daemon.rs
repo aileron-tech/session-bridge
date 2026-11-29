@@ -39,6 +39,7 @@ mod issues;
 mod kickoff;
 mod requirements;
 mod spawning;
+mod trace;
 mod usage;
 mod waiting;
 mod wake;
@@ -191,6 +192,8 @@ pub struct Control {
     issues: Arc<AsyncMutex<BTreeMap<PathBuf, issues::Slot>>>,
     /// Each project's requirement store, opened on its first call (REQ-044).
     requirements: Arc<AsyncMutex<BTreeMap<PathBuf, requirements::Slot>>>,
+    /// Each project's requirements trace, refreshed off the loop (REQ-044).
+    traces: trace::Slots,
     /// The data folder, which holds the projects' id folders (REQ-043).
     data: PathBuf,
     /// Phone access and paired phones (REQ-036).
@@ -666,6 +669,8 @@ impl Control {
             | Request::Requirements { .. }
             | Request::Requirement { .. }
             | Request::TraceSummary { .. }
+            | Request::Trace { .. }
+            | Request::TraceRequirements { .. }
             | Request::UserSaveRequirement { .. }) => self.requirement_call(request).await?,
             Request::Usage => self.usage().await?,
             Request::SaveSpawnSettings {
@@ -1217,6 +1222,7 @@ pub async fn run(config: Config) -> Result<()> {
         stars_file: config.data.join("stars.json"),
         issues: Arc::new(AsyncMutex::new(BTreeMap::new())),
         requirements: Arc::new(AsyncMutex::new(BTreeMap::new())),
+        traces: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
         data: config.data.clone(),
         schedules: Arc::new(AsyncMutex::new(
             if config.data.join("schedules.json").exists() {
@@ -2043,6 +2049,8 @@ impl Bridge {
             | Request::Requirements { .. }
             | Request::Requirement { .. }
             | Request::TraceSummary { .. }
+            | Request::Trace { .. }
+            | Request::TraceRequirements { .. }
             | Request::UserSaveRequirement { .. }
             | Request::Phones
             | Request::PhoneAccess { .. }

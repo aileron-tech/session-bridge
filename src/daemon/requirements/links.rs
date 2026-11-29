@@ -29,7 +29,8 @@ pub(super) fn plan_links(
     note: &str,
 ) -> Result<Vec<LinkEdit>, String> {
     if !add.is_empty() || !remove.is_empty() {
-        check_long_text("note", note).map_err(|e| format!("issues: {e}"))?;
+        // The longest form the issues record.
+        check_long_text("note", &link_note(id, false, note)).map_err(|e| format!("issues: {e}"))?;
     }
     let id = id.to_string();
     let mut edits: Vec<LinkEdit> = Vec::new();
@@ -60,6 +61,16 @@ pub(super) fn plan_links(
         edits.push(LinkEdit { number, adding });
     }
     Ok(edits)
+}
+
+/// The note an issue's history records for a link: always the requirement,
+/// then the caller's note if any.
+pub(super) fn link_note(id: ReqId, adding: bool, note: &str) -> String {
+    let verb = if adding { "links" } else { "unlinks" };
+    match note.trim() {
+        "" => format!("{verb} {id}"),
+        note => format!("{verb} {id}: {note}"),
+    }
 }
 
 /// What happened to one planned edit.
@@ -168,6 +179,14 @@ mod tests {
             refused.starts_with("issues: #3: ") && refused.contains("at most 20"),
             "{refused}"
         );
+    }
+
+    /* REQ-044: AC-12, an issue's history names the linked requirement even
+    when the caller gives its own note. */
+    #[test]
+    fn the_issue_history_names_the_requirement() {
+        assert_eq!(link_note(id(44), true, ""), "links REQ-044");
+        assert_eq!(link_note(id(44), false, " link "), "unlinks REQ-044: link");
     }
 
     /* REQ-044: AC-12, a link that fails after the requirement and earlier

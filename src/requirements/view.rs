@@ -192,7 +192,7 @@ pub struct Tree {
     pub trace: TraceState,
 }
 
-/// The trace summary on top of the tab (stage 3 fills it).
+/// The trace summary on top of the tab (AC-22).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TraceSummary {
     pub state: String,

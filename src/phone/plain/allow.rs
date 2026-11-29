@@ -72,6 +72,8 @@ pub fn plain_allowed(request: &Request, send_as_user: bool) -> bool {
         | Request::Requirements { .. }
         | Request::Requirement { .. }
         | Request::TraceSummary { .. }
+        | Request::Trace { .. }
+        | Request::TraceRequirements { .. }
         | Request::UserSaveRequirement { .. }
         | Request::Usage
         | Request::Phones

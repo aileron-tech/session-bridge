@@ -413,7 +413,7 @@ async fn linking_issues_writes_on_the_issues() {
     );
 }
 
-/* REQ-044: AC-19..AC-23 on the bridge: the admin page lists a project's requirements with its projects and a revision, shows one, creates and edits as the user (history who user), refuses a stale edit with HTTP 409 and a field rule by name; the control socket cannot write as the user; the trace summary answers "none" until a trace exists. */
+/* REQ-044: AC-19..AC-23 on the bridge: the admin page lists a project's requirements with its projects and a revision, shows one, creates and edits as the user (history who user), refuses a stale edit with HTTP 409 and a field rule by name; the control socket cannot write as the user; a trace that cannot be built is shown as failed, with why. */
 #[tokio::test(flavor = "multi_thread")]
 async fn the_user_edits_on_the_admin_page() {
     let s = setup().await;
@@ -431,7 +431,13 @@ async fn the_user_edits_on_the_admin_page() {
             .any(|p| p["folder"] == json!(s.folder)),
         "{empty}"
     );
-    assert_eq!(empty["trace"], json!({"state": "none", "as_of": null}));
+    // No trace yet: the first read starts one (this folder is no git
+    // repository, so it fails); the list never waits for it.
+    assert_eq!(empty["trace"]["as_of"], json!(null), "{empty}");
+    assert!(
+        ["building", "failed"].contains(&empty["trace"]["state"].as_str().unwrap()),
+        "{empty}"
+    );
 
     let save = |id: Value, version: Value, text: &str, status: &str| {
         json!({"method": "user_save_requirement", "project": s.folder, "id": id, "version": version,
@@ -505,19 +511,31 @@ async fn the_user_edits_on_the_admin_page() {
     let (_, gaps) = page
         .call(json!({"method": "requirements", "project": s.folder, "gap": "G-1"}))
         .await;
-    assert_eq!(
-        (gaps["result"].as_str(), gaps["message"].as_str()),
-        (Some("error"), Some("gaps need the trace (stage 3)")),
-        "no trace yet: a gap filter is refused, not an empty list"
+    assert_eq!(gaps["result"], "error", "{gaps}");
+    assert!(
+        gaps["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("gaps need the trace")),
+        "no trace yet (this folder is no git repository): a gap filter is refused, not an empty list: {gaps}"
     );
     let detail = page
         .ok(json!({"method": "requirement", "project": s.folder, "id": "REQ-001"}))
         .await;
     assert_eq!(detail["requirement"]["text"], "Text kept as text");
-    let summary = page
-        .ok(json!({"method": "trace_summary", "project": s.folder}))
-        .await;
-    assert_eq!(summary["trace"]["state"], "none");
+    // This folder is no git repository: the trace fails and says why.
+    let summary = eventually("the failed trace", async || {
+        let reply = page
+            .ok(json!({"method": "trace_summary", "project": s.folder}))
+            .await;
+        (reply["trace"]["state"] == "failed").then_some(reply)
+    })
+    .await;
+    assert!(
+        summary["trace"]["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("git ls-files")),
+        "{summary}"
+    );
     assert_eq!(summary["trace"]["counts"]["G-9"], 0);
 
     let socket = error(
@@ -881,7 +899,8 @@ async fn concurrent_links_to_one_issue_both_survive() {
 
 /* REQ-044: AC-12: a field resent at its current value with issues to link
 is not a refusal: the requirement stays unchanged and the links are
-written. List gap filters are refused until the trace exists. */
+written. A gap filter needs the trace: here (no git repository) it says
+why the trace failed. */
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unchanged_field_does_not_block_links() {
     let s = setup().await;
@@ -950,5 +969,213 @@ async fn an_unchanged_field_does_not_block_links() {
             })
             .await,
     );
-    assert_eq!(refused, "gaps need the trace (stage 3)");
+    assert!(
+        refused.starts_with("the trace failed: git ls-files"),
+        "a gap filter waits for the trace, which says why it failed: {refused}"
+    );
+}
+
+/// Makes `folder` a git repository tracking `files`.
+fn git_repo(folder: &Path, files: &[(&str, &str)]) {
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(folder)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    git(&["init", "-q"]);
+    for (path, text) in files {
+        let full = folder.join(path);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(full, text).unwrap();
+    }
+    let mut add = vec!["add", "--"];
+    add.extend(files.iter().map(|(p, _)| *p));
+    git(&add);
+    git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "-qm",
+        "fixture",
+    ]);
+}
+
+/* REQ-044: AC-14 (store), AC-22, AC-21, AC-5: the bridge traces a project
+from its store and its issues: `trace --check` fails on G-1, G-6 and G-8
+and names them; the tab's summary counts them, a gap filter lists them, a
+detail shows its tests; the tool gives the same report; nothing is written
+in the project folder. */
+#[tokio::test(flavor = "multi_thread")]
+async fn the_bridge_traces_the_store_and_the_issues() {
+    let s = setup().await;
+    git_repo(
+        &s.folder,
+        &[
+            ("tests/a.rs", "/* REQ-002: kept */\n#[test]\nfn a() {}\n"),
+            (
+                "docs/requirements.md",
+                "# Requirements\n\n- REQ-001: An older text\n",
+            ),
+        ],
+    );
+    let page = AdminPage::open(&s.node).await;
+    assign(&page, &s.writer, "requirements").await;
+    for text in ["Sessions message each other", "Messages are kept"] {
+        let mut request = create(&s.writer, text, "high", None);
+        if let Request::CreateRequirement { status, .. } = &mut request {
+            *status = Some("approved".into());
+        }
+        shown(s.node.rpc(request).await);
+    }
+    let issue = s
+        .node
+        .rpc(Request::CreateIssue {
+            sender: s.reader.clone(),
+            title: "Keep messages".into(),
+            criteria: vec![],
+            owner: None,
+            reviewer: None,
+            qa_owner: None,
+            next_step: String::new(),
+            blocker: String::new(),
+            waits_for: None,
+            requirements: vec!["REQ-002".into()],
+            priority: None,
+            note: String::new(),
+        })
+        .await;
+    assert!(matches!(issue, Reply::IssueShown { .. }), "{issue:?}");
+    let before: Vec<_> = fs::read_dir(&s.folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+
+    let output = s
+        .node
+        .cli_command(&["trace", "--check"])
+        .current_dir(&s.folder)
+        .env("PWD", &s.folder)
+        .output()
+        .await
+        .unwrap();
+    let report = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{report}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for line in [
+        "G-1 REQ-001: approved and verified by test, but no test names it",
+        "G-6 REQ-001: approved, but no issue names it",
+        "G-8 docs/requirements.md: the committed register differs from an export of the store",
+        "REQ-002 high approved [test]; tests: tests/a.rs:1; issues: #1",
+    ] {
+        assert!(report.contains(line), "missing {line:?} in\n{report}");
+    }
+    assert!(!report.contains("Issues not available"), "{report}");
+
+    let summary = eventually("the summary", async || {
+        let reply = page
+            .ok(json!({"method": "trace_summary", "project": s.folder}))
+            .await;
+        (reply["trace"]["state"] == "ready").then_some(reply)
+    })
+    .await;
+    let counts = &summary["trace"]["counts"];
+    assert_eq!(
+        (
+            counts["G-1"].clone(),
+            counts["G-6"].clone(),
+            counts["G-8"].clone()
+        ),
+        (json!(1), json!(1), json!(1)),
+        "{summary}"
+    );
+    assert_eq!(summary["trace"]["mode"], "annotation");
+    let filtered = page
+        .ok(json!({"method": "requirements", "project": s.folder, "gap": "G-6"}))
+        .await;
+    let ids: Vec<&str> = filtered["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["REQ-001"], "{filtered}");
+    let detail = page
+        .ok(json!({"method": "requirement", "project": s.folder, "id": "REQ-002"}))
+        .await;
+    assert_eq!(
+        detail["requirement"]["tests"],
+        json!([{"file": "tests/a.rs", "line": 1}]),
+        "{detail}"
+    );
+    assert_eq!(detail["trace"]["state"], "ready");
+
+    match s
+        .node
+        .rpc(Request::TraceRequirements {
+            sender: s.reader.clone(),
+            format: Some("csv".into()),
+        })
+        .await
+    {
+        Reply::TraceReport { report, fails } => {
+            assert!(fails);
+            assert!(report.starts_with("record,requirement,gap,"), "{report}");
+            assert!(report.contains("gap,REQ-001,G-6,"), "{report}");
+        }
+        other => panic!("expected the report, got {other:?}"),
+    }
+    let after: Vec<_> = fs::read_dir(&s.folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        before, after,
+        "the trace writes nothing in the project folder"
+    );
+    // G-8 compares the committed register: a working copy equal to the
+    // export does not clear it; committing it does.
+    let export = "# Requirements\n\n- REQ-001: Sessions message each other\n\n- REQ-002: Messages are kept\n";
+    fs::write(s.folder.join("docs/requirements.md"), export).unwrap();
+    let trace_text = async || {
+        let output = s
+            .node
+            .cli_command(&["trace"])
+            .current_dir(&s.folder)
+            .env("PWD", &s.folder)
+            .output()
+            .await
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert!(
+        trace_text().await.contains("G-8 docs/requirements.md"),
+        "the working copy alone"
+    );
+    let committed = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&s.folder)
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qam",
+            "export",
+        ])
+        .status()
+        .unwrap();
+    assert!(committed.success());
+    let traced = trace_text().await;
+    assert!(!traced.contains("G-8"), "committed: {traced}");
 }

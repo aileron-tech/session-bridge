@@ -558,6 +558,7 @@ async fn mcp_autoconnects_and_reconnects_to_the_queue() {
             "show_issue",
             "show_requirement",
             "spawn_session",
+            "trace_requirements",
             "update_issue",
             "update_requirement"
         ]

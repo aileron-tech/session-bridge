@@ -2718,12 +2718,20 @@ async function refreshRequirements(force = false) {
 async function refreshReqTrace() {
   const folder = boardFolder();
   if ($("tab-requirements").hidden || !folder) return;
+  const before = reqTrace?.as_of ?? null;
   try {
     reqTrace = (await call({ method: "trace_summary", project: folder })).trace;
   } catch (error) {
     reqTrace = { state: "failed", error: error.message, counts: {} };
   }
   renderReqTrace();
+  // A new trace: the rows' gaps and the detail's tests change with it, so
+  // the list follows at once rather than on its next poll.
+  if ((reqTrace?.as_of ?? null) !== before && reqTrace?.as_of) {
+    refreshRequirements(true);
+    // An open requirement's tests, code and gaps come from the trace too.
+    if (reqDetail && navSelection.requirements === "detail") openReqDetail(reqDetail.id, true);
+  }
 }
 function traceAsOf(trace) {
   return trace?.as_of ? `as of ${since(trace.as_of)}` : "";

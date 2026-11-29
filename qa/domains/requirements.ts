@@ -3,7 +3,9 @@
 // detail, and the user's creates and edits. Requirements are written by a
 // stand-in session with the requirements role over the control socket, as
 // its requirement tools would.
+import { mkdirSync, writeFileSync } from "node:fs";
 import { rename } from "node:fs/promises";
+import { dirname } from "node:path";
 import type { Ctx, Domain } from "../framework/context";
 
 type Json = Record<string, any>;
@@ -30,6 +32,20 @@ async function project(ctx: Ctx) {
     return reply.issue.number as number;
   };
   return { name, folder: s.cwd as string, create, update, issue };
+}
+
+/** Makes `folder` a git repository tracking `files` (path, text). */
+function gitRepo(folder: string, files: [string, string][]) {
+  const git = (...args: string[]) => {
+    const r = Bun.spawnSync(["git", "-C", folder, ...args]);
+    if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.toString()}`);
+  };
+  git("init", "-q");
+  for (const [path, text] of files) {
+    mkdirSync(dirname(`${folder}/${path}`), { recursive: true });
+    writeFileSync(`${folder}/${path}`, text);
+  }
+  git("add", "--", ...files.map(([path]) => path));
 }
 
 async function openTab(ctx: Ctx, folder: string) {
@@ -110,10 +126,10 @@ export const requirements: Domain = {
         await ctx.page.type("#req-query", "");
         await showsIds(ctx, ["REQ-001", "REQ-002", "REQ-003", "REQ-004"], "search cleared");
       });
-      await ctx.step("AC-22: before a trace, the summary says so", async () => {
-        await ctx.eventually("no trace yet", async () => ((await ctx.page.text("#req-trace-state")) === "No trace yet.") || null);
+      await ctx.step("AC-22: a project that is no git repository: the summary says why there is no trace", async () => {
+        await ctx.eventually("the failed trace", async () => (await ctx.page.text("#req-trace-state")).startsWith("The trace failed: git ls-files") || null);
         const gaps = await ctx.page.evaluate(() => (document.getElementById("req-gaps") as HTMLInputElement).disabled);
-        ctx.expect(gaps, "Gaps only is off until a trace exists (the bridge refuses a gap filter)");
+        ctx.expect(gaps, "Gaps only is off without a trace (the bridge refuses a gap filter)");
       });
       await ctx.step("history names an import as an import, not as a session of that name", async () => {
         const who = await ctx.page.evaluate(() => (window as any).reqWhoText({ kind: "import", name: "docs/requirements.md" }));
@@ -210,6 +226,56 @@ export const requirements: Domain = {
         await ctx.eventually("the read-only note", async () =>
           ((await ctx.page.text("#requirements-note")).includes("read-only")) || null, 20_000);
         ctx.expect(!(await ctx.page.isVisible('[data-qa="nav:requirements:new"]')), "no New requirement");
+      });
+    },
+
+    /** AC-22, AC-21: in a git repository the bridge traces the project: the
+     * summary names the mode and counts each gap, a count lists those
+     * requirements, Gaps only works, and a detail shows its tests. */
+    trace: async (ctx) => {
+      const p = await ctx.step("a project in a git repository", async () => {
+        const p = await project(ctx);
+        await p.create("Sessions message each other", { status: "approved" });
+        await p.create("Messages are kept", { status: "approved" });
+        gitRepo(p.folder, [["tests/a.rs", "/* REQ-002: kept */\n#[test]\nfn kept() {}\n"]]);
+        await p.update("REQ-002", { add_issues: [await p.issue("Keep messages")] });
+        return p;
+      });
+      await ctx.step("open the tab on that project", () => openTab(ctx, p.folder));
+      await ctx.step("AC-22: the summary: as of, the mode, a count per gap", async () => {
+        // The trace may lag the store by a refresh (it says "as of"): wait
+        // for the one that read both requirements.
+        const summary = await ctx.eventually("the current trace", async () => {
+          const now = await ctx.page.evaluate(() => ({
+            state: document.getElementById("req-trace-state")!.textContent!,
+            gaps: [...document.querySelectorAll('[data-qa^="req-gap:"]')].map((b) => b.textContent),
+            off: (document.getElementById("req-gaps") as HTMLInputElement).disabled,
+          }));
+          return JSON.stringify(now.gaps) === JSON.stringify(["G-1: 1", "G-6: 1"]) ? now : null;
+        }, 30_000);
+        ctx.expect(summary.state.startsWith("Trace ") && summary.state.includes("annotation mode"), summary.state);
+        ctx.expect(JSON.stringify(summary.gaps) === JSON.stringify(["G-1: 1", "G-6: 1"]), JSON.stringify(summary.gaps));
+        ctx.expect(!summary.off, "Gaps only works once there is a trace");
+        await ctx.eventually("the list shows the gaps with the summary", async () =>
+          (await ctx.page.evaluate(() => [...document.querySelectorAll('[data-qa="req:REQ-001"] .badge')].map((b) => b.textContent).join())).includes("G-1") || null, 5_000);
+      });
+      await ctx.step("AC-22: a count opens the list filtered to that gap", async () => {
+        await ctx.page.click('[data-qa="req-gap:G-6"]');
+        await showsIds(ctx, ["REQ-001"], "G-6 only");
+        await ctx.page.click('[data-qa="req-gap-chip"]');
+        await showsIds(ctx, ["REQ-001", "REQ-002"], "all again");
+        await ctx.page.click('[data-qa="req-gaps"]');
+        await showsIds(ctx, ["REQ-001"], "Gaps only");
+        await ctx.page.click('[data-qa="req-gaps"]');
+        await showsIds(ctx, ["REQ-001", "REQ-002"], "all again");
+      });
+      await ctx.step("AC-21: a detail shows its tests from the trace", async () => {
+        await openDetail(ctx, "REQ-002");
+        const tests = await ctx.eventually("its tests", async () => {
+          const now = await ctx.page.evaluate(() => [...document.querySelectorAll("#req-detail-tests li")].map((li) => li.textContent));
+          return JSON.stringify(now) === JSON.stringify(["tests/a.rs:1"]) ? now : null;
+        }, 10_000);
+        ctx.expect(tests.length === 1, JSON.stringify(tests));
       });
     },
   },

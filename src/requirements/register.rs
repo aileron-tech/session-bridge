@@ -198,6 +198,31 @@ fn read_entry(entry: Entry) -> Result<Imported, ReqError> {
 /// a bad attribute value, or any requirement the rules refuse (parents must
 /// resolve inside the imported set).
 pub fn import(text: &str) -> Result<Vec<Imported>, ReqError> {
+    let out = read(text)?;
+    // The rules over the whole set: parents resolve inside it.
+    let all: Vec<Requirement> = out
+        .iter()
+        .map(|r| Requirement {
+            id: r.id,
+            text: r.text.clone(),
+            level: r.level,
+            parent: r.parent,
+            derived: r.derived,
+            status: r.status,
+            methods: r.methods.clone(),
+            history: Vec::new(),
+        })
+        .collect();
+    for req in &all {
+        check(req, &all).map_err(|e| in_entry(req.id, e))?;
+    }
+    Ok(out)
+}
+
+/// The entries of a register text as written: refused only for a malformed
+/// id line, a duplicate id or a bad attribute value. The rules over the set
+/// (parents) are not applied: the trace reports them as gaps (G-5).
+pub fn read(text: &str) -> Result<Vec<Imported>, ReqError> {
     let mut entries: Vec<Entry> = Vec::new();
     let mut open = false;
     for raw in text.split('\n') {
@@ -234,23 +259,6 @@ pub fn import(text: &str) -> Result<Vec<Imported>, ReqError> {
             });
         }
         out.push(req);
-    }
-    // The rules over the whole set: parents resolve inside it.
-    let all: Vec<Requirement> = out
-        .iter()
-        .map(|r| Requirement {
-            id: r.id,
-            text: r.text.clone(),
-            level: r.level,
-            parent: r.parent,
-            derived: r.derived,
-            status: r.status,
-            methods: r.methods.clone(),
-            history: Vec::new(),
-        })
-        .collect();
-    for req in &all {
-        check(req, &all).map_err(|e| in_entry(req.id, e))?;
     }
     Ok(out)
 }

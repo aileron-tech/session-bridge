@@ -555,6 +555,21 @@ pub enum Request {
     TraceSummary {
         project: std::path::PathBuf,
     },
+    /// `session-bridge trace` (REQ-044): the report of the project in
+    /// `project` (the command's directory), as of now; control socket.
+    Trace {
+        project: std::path::PathBuf,
+        /// "text" (the default), "md" or "csv".
+        #[serde(default)]
+        format: Option<String>,
+    },
+    /// The `trace_requirements` tool: the report of the calling session's
+    /// own project.
+    TraceRequirements {
+        sender: String,
+        #[serde(default)]
+        format: Option<String>,
+    },
     /// The user creates (`id` null) or edits a requirement (admin page
     /// only): every editable field, a full replace; a stale `version` is a
     /// conflict.
@@ -833,6 +848,11 @@ pub enum Reply {
     /// What an edit did to each copy (REQ-046).
     Edited {
         copies: Vec<EditedCopy>,
+    },
+    /// A trace report and whether `--check` fails on it (any gap).
+    TraceReport {
+        report: String,
+        fails: bool,
     },
     /// Session id to what waits for it; sessions with nothing waiting are left out.
     Waiting {

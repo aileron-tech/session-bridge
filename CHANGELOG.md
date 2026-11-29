@@ -5,6 +5,15 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ## Unreleased
 
+### Changes
+
+- Requirements trace: `session-bridge trace` reports which tests and code
+  name each requirement and the gaps (untested, unannotated tests, unknown
+  or deprecated ids, missing parents, requirements no issue names, a stale
+  committed register), with `--check` for CI and `--register` to run
+  without the bridge; the Requirements tab shows the summary and filters by
+  gap; agents use `trace_requirements`.
+
 ## 0.6.1 - 2026-11-29
 
 ### Changes

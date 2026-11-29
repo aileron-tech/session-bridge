@@ -5,7 +5,12 @@
 //! project's `requirements.db` is opened on its first call and kept open,
 //! as issues' stores are. Linked issues are read from, and written on, the
 //! project's issues (REQ-043). Off the message loop.
+use super::trace::{Built, Snapshot};
 use super::{Control, now};
+use crate::trace::{
+    Gap, Mode,
+    report::{Format, render},
+};
 use crate::{
     discovery::Session,
     domain::{Provider, SessionId},
@@ -16,13 +21,13 @@ use crate::{
         Draft, Level, Methods, Patch, ReqError, ReqId, Requirement, Status, Who,
         store::{FILE, Filter, Found, Refusal, ReqStore},
         view::{
-            IssueLink, RequirementRow, RequirementView, TraceState, TraceSummary, Traced, Tree,
-            table,
+            IssueLink, Ref, RequirementRow, RequirementView, TraceState, TraceSummary, Traced,
+            Tree, table,
         },
     },
 };
 use anyhow::{Context, Result};
-use links::{LinkEdit, LinkOutcome, link_report, plan_links};
+use links::{LinkEdit, LinkOutcome, link_note, link_report, plan_links};
 use std::path::Path;
 
 mod links;
@@ -97,30 +102,111 @@ fn links(issues: &[issues::Issue], id: ReqId) -> Vec<IssueLink> {
         })
         .collect()
 }
-fn row(req: &Requirement, snippet: Option<String>, issues: &[issues::Issue]) -> RequirementRow {
+fn row(
+    req: &Requirement,
+    snippet: Option<String>,
+    issues: &[issues::Issue],
+    traced: Option<&Built>,
+) -> RequirementRow {
     let numbers = links(issues, req.id)
         .into_iter()
         .map(|l| l.number)
         .collect();
-    RequirementRow::new(req, snippet, numbers, Vec::new())
+    RequirementRow::new(req, snippet, numbers, gap_codes(traced, req.id))
+}
+/// The gaps the trace found for `id`, as codes.
+fn gap_codes(traced: Option<&Built>, id: ReqId) -> Vec<String> {
+    traced
+        .and_then(|b| b.trace.rows.iter().find(|r| r.id == id))
+        .map(|r| r.gaps.iter().map(|g| g.code().to_owned()).collect())
+        .unwrap_or_default()
+}
+/// What the trace says about `id` for its detail.
+fn traced_view(traced: Option<&Built>, id: ReqId) -> Traced {
+    let refs = |list: &[(String, u32)]| {
+        list.iter()
+            .map(|(file, line)| Ref {
+                file: file.clone(),
+                line: *line,
+            })
+            .collect()
+    };
+    match traced.and_then(|b| b.trace.rows.iter().find(|r| r.id == id)) {
+        Some(r) => Traced {
+            gaps: gap_codes(traced, id),
+            code: refs(&r.code),
+            tests: refs(&r.tests),
+        },
+        None => Traced::default(),
+    }
+}
+/// The trace's state as a list or a detail shows it.
+fn trace_state(now: &Snapshot) -> TraceState {
+    TraceState {
+        state: state_word(now).into(),
+        as_of: now.last.as_ref().map(|b| b.as_of),
+    }
+}
+fn state_word(now: &Snapshot) -> &'static str {
+    match (&now.last, &now.failed, now.refreshing) {
+        (_, _, true) => "building",
+        (_, Some(_), false) => "failed",
+        (Some(_), None, false) => "ready",
+        (None, None, false) => "none",
+    }
+}
+/// The trace summary on top of the Requirements tab (AC-22).
+fn summary(now: &Snapshot) -> TraceSummary {
+    let mut out = TraceSummary::none();
+    out.state = state_word(now).into();
+    out.error = now.failed.clone();
+    if let Some(built) = &now.last {
+        out.as_of = Some(built.as_of);
+        for (gap, n) in built.trace.counts() {
+            out.counts.insert(gap.code().to_owned(), n);
+        }
+        match &built.trace.mode {
+            Mode::Graph => out.mode = Some("graph".into()),
+            Mode::Annotation { reason } => {
+                out.mode = Some("annotation".into());
+                out.reason = Some(reason.clone());
+            }
+        }
+    }
+    out
 }
 
+/// A list's gap filter: from the trace, never an empty list read as "no
+/// gaps" while there is none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gaps {
+    All,
+    Any,
+    Only(Gap),
+}
 /// A list's filters, parsed.
 struct Wanted {
     filter: Filter,
+    gaps: Gaps,
     query: Option<String>,
     limit: usize,
+}
+fn gaps_filter(any: bool, gap: Option<String>) -> Result<Gaps> {
+    Ok(match gap {
+        Some(code) => Gaps::Only(
+            Gap::parse(&code).with_context(|| format!("gap: {code} is not one of G-1..G-9"))?,
+        ),
+        None if any => Gaps::Any,
+        None => Gaps::All,
+    })
 }
 fn wanted(
     level: Option<String>,
     status: Option<String>,
-    gaps: bool,
+    gaps: Gaps,
     query: Option<String>,
     limit: Option<usize>,
 ) -> Result<Wanted> {
-    // No trace exists before stage 3: a gap filter is refused, never an
-    // empty list an agent would read as "no gaps".
-    anyhow::ensure!(!gaps, "gaps need the trace (stage 3)");
     let query = query.filter(|q| !q.trim().is_empty());
     if let Some(query) = &query {
         // A refused query is refused even before the project has requirements.
@@ -131,6 +217,7 @@ fn wanted(
             level: level.as_deref().map(Level::parse).transpose()?,
             status: status.as_deref().map(Status::parse).transpose()?,
         },
+        gaps,
         query,
         limit: match limit {
             Some(_) => board::limit(limit)?,
@@ -142,7 +229,7 @@ fn wanted(
 impl Control {
     /// Runs `work` on the requirements of `folder`: opened (and its id
     /// folder made) on first use when `create`, else `None` while it has none.
-    async fn with_requirements<T>(
+    pub(super) async fn with_requirements<T>(
         &self,
         folder: &Path,
         create: bool,
@@ -176,7 +263,7 @@ impl Control {
     }
 
     /// The project's issues (none while it has no issue store).
-    async fn project_issues(&self, folder: &Path) -> Result<Vec<issues::Issue>> {
+    pub(super) async fn project_issues(&self, folder: &Path) -> Result<Vec<issues::Issue>> {
         Ok(self
             .with_store(folder, false, |store| {
                 store.all().map_err(|e| anyhow::anyhow!("{e}"))
@@ -324,11 +411,17 @@ impl Control {
                 let wanted = wanted(
                     level,
                     status,
-                    gaps,
+                    gaps_filter(gaps, None)?,
                     query,
                     limit.or(Some(board::limit(None)?)),
                 )?;
-                let rows = self.rows(&folder, &wanted).await?;
+                // A gap filter waits for a current trace; else the rows
+                // carry the gaps of the last one.
+                let traced = match wanted.gaps {
+                    Gaps::All => self.trace_now(&folder)?.last,
+                    _ => Some(self.trace_fresh(&folder).await?),
+                };
+                let rows = self.rows(&folder, &wanted, traced.as_deref()).await?;
                 Ok(Reply::RequirementList {
                     table: table(&rows),
                     rows,
@@ -349,8 +442,14 @@ impl Control {
                 limit,
             } => {
                 let folder = project_store::spell(&project)?;
-                let wanted = wanted(level, status, gaps || gap.is_some(), query, limit)?;
-                let rows = self.rows(&folder, &wanted).await?;
+                let wanted = wanted(level, status, gaps_filter(gaps, gap)?, query, limit)?;
+                // The page never waits for the trace (AC-22).
+                let now = self.trace_now(&folder)?;
+                anyhow::ensure!(
+                    wanted.gaps == Gaps::All || now.last.is_some(),
+                    "gaps need the trace; it is being built, try again shortly"
+                );
+                let rows = self.rows(&folder, &wanted, now.last.as_deref()).await?;
                 let revision = self
                     .with_requirements(&folder, false, |store| {
                         Ok(store
@@ -368,7 +467,7 @@ impl Control {
                         project: folder,
                         revision,
                         rows,
-                        trace: TraceState::none(),
+                        trace: trace_state(&now),
                     },
                 })
             }
@@ -377,11 +476,19 @@ impl Control {
                 self.detail(&folder, req_id(&id)?).await
             }
             Request::TraceSummary { project } => {
-                project_store::spell(&project)?;
-                // The trace (stage 3) is not built yet.
+                let folder = project_store::spell(&project)?;
                 Ok(Reply::TraceSummary {
-                    trace: TraceSummary::none(),
+                    trace: summary(&self.trace_now(&folder)?),
                 })
+            }
+            Request::Trace { project, format } => {
+                let folder = project_store::spell(&project)?;
+                self.trace_report(&folder, format).await
+            }
+            Request::TraceRequirements { sender, format } => {
+                let session = caller(&live, &sender)?;
+                let folder = project_store::spell(&session.cwd)?;
+                self.trace_report(&folder, format).await
             }
             Request::UserSaveRequirement {
                 project,
@@ -464,8 +571,18 @@ impl Control {
 
     /// The rows a list shows: ranked matches with a query, else every
     /// requirement by id.
-    async fn rows(&self, folder: &Path, wanted: &Wanted) -> Result<Vec<RequirementRow>> {
+    async fn rows(
+        &self,
+        folder: &Path,
+        wanted: &Wanted,
+        traced: Option<&Built>,
+    ) -> Result<Vec<RequirementRow>> {
         let issues = self.project_issues(folder).await?;
+        let keep = |row: &RequirementRow| match wanted.gaps {
+            Gaps::All => true,
+            Gaps::Any => !row.gaps.is_empty(),
+            Gaps::Only(gap) => row.gaps.iter().any(|g| g == gap.code()),
+        };
         Ok(self
             .with_requirements(folder, false, |store| {
                 Ok(match &wanted.query {
@@ -478,17 +595,19 @@ impl Control {
                                  requirement,
                                  snippet,
                              }| {
-                                row(&requirement, Some(snippet), &issues)
+                                row(&requirement, Some(snippet), &issues, traced)
                             },
                         )
+                        .filter(keep)
                         .collect(),
                     None => store
                         .all()
                         .map_err(refusal)?
                         .iter()
                         .filter(|r| wanted.filter.admits(r))
+                        .map(|r| row(r, None, &issues, traced))
+                        .filter(keep)
                         .take(wanted.limit)
-                        .map(|r| row(r, None, &issues))
                         .collect(),
                 })
             })
@@ -498,6 +617,8 @@ impl Control {
 
     async fn detail(&self, folder: &Path, id: ReqId) -> Result<Reply> {
         let issues = self.project_issues(folder).await?;
+        let now = self.trace_now(folder)?;
+        let traced = now.last.clone();
         let shown = self
             .with_requirements(folder, false, |store| {
                 let all = store.all().map_err(refusal)?;
@@ -509,14 +630,29 @@ impl Control {
                     req,
                     &all,
                     links(&issues, id),
-                    Traced::default(),
+                    traced_view(traced.as_deref(), id),
                 ))
             })
             .await?
             .with_context(|| format!("{id} not found"))?;
         Ok(Reply::Requirement {
             requirement: shown,
-            trace: TraceState::none(),
+            trace: trace_state(&now),
+        })
+    }
+
+    /// The report of `folder`'s trace as of now (`trace`, the tool).
+    async fn trace_report(&self, folder: &Path, format: Option<String>) -> Result<Reply> {
+        let format = match format.as_deref() {
+            None => Format::Text,
+            Some(f) => {
+                Format::parse(f).with_context(|| format!("format: {f} is not text, md or csv"))?
+            }
+        };
+        let built = self.trace_fresh(folder).await?;
+        Ok(Reply::TraceReport {
+            report: render(&built.trace, format),
+            fails: built.trace.fails(),
         })
     }
 
@@ -550,11 +686,7 @@ impl Control {
             }
             let who = issues::Who::Session(session.name.clone());
             let names = names.clone();
-            let note = if note.is_empty() {
-                format!("{} {id}", if edit.adding { "links" } else { "unlinks" })
-            } else {
-                note.to_owned()
-            };
+            let note = link_note(id, edit.adding, note);
             let (number, adding, id_text) = (edit.number, edit.adding, id.to_string());
             // The delta is applied to the issue as it is inside its own write
             // transaction, never a list planned earlier: a link made

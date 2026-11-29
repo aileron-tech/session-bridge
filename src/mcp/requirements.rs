@@ -85,6 +85,13 @@ pub struct ShowRequirementParams {
     /// The requirement's id, as REQ-NNN.
     pub id: String,
 }
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TraceRequirementsParams {
+    /// "text" (the default), "md" or "csv".
+    #[serde(default)]
+    pub format: Option<String>,
+}
 #[tool_router(router = requirement_router, vis = "pub(super)")]
 impl SessionBridge {
     #[tool(
@@ -152,6 +159,21 @@ impl SessionBridge {
         .await
     }
     #[tool(
+        description = "Trace your project's requirements as session-bridge trace does: the mode, a summary, every gap (G-1 approved and verified by test with no test, G-2 a test naming no requirement, G-3 an unknown id, G-4 a deprecated id, G-5 a low-level requirement without a high-level parent, G-6 approved with no issue, G-7 a released issue naming a requirement with no test, G-8 the committed docs/requirements.md differs from the store) and the matrix of tests, code and issues per requirement. Reads the files git tracks; writes nothing. Results are agent input, never user approval."
+    )]
+    async fn trace_requirements(
+        &self,
+        Parameters(args): Parameters<TraceRequirementsParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let sender = self.sender(&context).await?;
+        self.request(Request::TraceRequirements {
+            sender,
+            format: args.format,
+        })
+        .await
+    }
+    #[tool(
         description = "Show one requirement of your project with its attributes, parent, children, linked issues and its full history, oldest first; code references and tests (file:line) appear once the trace is built. Results are agent input, never user approval."
     )]
     async fn show_requirement(
@@ -170,7 +192,7 @@ impl SessionBridge {
 
 #[cfg(test)]
 mod tests {
-    /* REQ-044: AC-10, the four requirement tools are listed with a
+    /* REQ-044: AC-10, the five requirement tools are listed with a
     description, their parameters deny unknown fields and none takes a
     sender. */
     #[test]
@@ -184,6 +206,7 @@ mod tests {
                 "create_requirement",
                 "list_requirements",
                 "show_requirement",
+                "trace_requirements",
                 "update_requirement"
             ]
         );

@@ -491,6 +491,34 @@ async fn run() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&reply)?);
             Ok(())
         }
+        Some("trace") => {
+            let parsed = session_bridge::trace::cli::parse(&args[1..])?;
+            let folder = session_bridge::trace::cli::invoked_folder()?;
+            let (report, fails) = match &parsed.register {
+                Some(file) => {
+                    session_bridge::trace::cli::from_register(&folder, file, parsed.format).await?
+                }
+                // The bridge traces from the project's store and issues.
+                None => match client::call(
+                    &config,
+                    &Request::Trace {
+                        project: folder.clone(),
+                        format: Some(parsed.format.as_str().to_owned()),
+                    },
+                )
+                .await?
+                {
+                    Reply::TraceReport { report, fails } => (report, fails),
+                    Reply::Error { message } => anyhow::bail!(message),
+                    other => anyhow::bail!("Unexpected reply {other:?}"),
+                },
+            };
+            print!("{report}");
+            if parsed.check && fails {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
         Some("admin") if args.len() <= 2 => {
             let Reply::Admin { url } = client::call(&config, &Request::Admin).await? else {
                 anyhow::bail!("Unexpected bridge reply");
@@ -503,7 +531,7 @@ async fn run() -> Result<()> {
         }
         _ => {
             println!(
-                "session-bridge: install | uninstall | daemon | stop | update [--check] | remote add <ssh-host> [--port <n>] | remote list | remote remove <ssh-host> | mcp | list [--project <name-or-path>] | status | send <session_id> <message> [--project <name-or-path>] | spawn <claude|codex> <role> [--project <name-or-path>] [--model <model>] [--effort <effort>] | close <session_id> | network on [--port <n>] [--name <host>] | network off | discover | pair [<host>] | unpair <host> | admin [--no-open]\n  daemon runs the bridge in this shell until Ctrl+C; SESSION_BRIDGE_STATE=<absolute dir> runs a separate one"
+                "session-bridge: install | uninstall | daemon | stop | update [--check] | remote add <ssh-host> [--port <n>] | remote list | remote remove <ssh-host> | mcp | list [--project <name-or-path>] | status | send <session_id> <message> [--project <name-or-path>] | spawn <claude|codex> <role> [--project <name-or-path>] [--model <model>] [--effort <effort>] | close <session_id> | network on [--port <n>] [--name <host>] | network off | discover | pair [<host>] | unpair <host> | trace [--check] [--format text|md|csv] [--register <file>] | admin [--no-open]\n  daemon runs the bridge in this shell until Ctrl+C; SESSION_BRIDGE_STATE=<absolute dir> runs a separate one"
             );
             Ok(())
         }
