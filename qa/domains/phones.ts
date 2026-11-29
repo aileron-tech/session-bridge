@@ -325,6 +325,79 @@ export const phones: Domain = {
       }
     },
 
+    /* REQ-047: No-certificate mode (plain http): the real app page is not a
+    secure context; it pairs, and a text typed into its composer is delivered
+    once and stored as the user's message, with no page error (#26: the send
+    used crypto.randomUUID, which a non-secure page does not have). */
+    "plain.send": async (ctx) => {
+      ctx.needsLan("Phone access");
+      const app = await ctx.phonePage();
+      const name = ctx.uid("phone-plain");
+      try {
+        await ctx.step("No-certificate mode", async () => {
+          const phones = (await ctx.pageOk({ method: "phones" })).phones;
+          if (phones.mode !== "no_certificate") await ctx.pageOk({ method: "phone_mode", mode: "no_certificate", from: phones.mode });
+        });
+        await ctx.step("a session", () => ctx.bridge.addClaude(name, PROJECT));
+        await ctx.step("phone access on", () => enable(ctx));
+        const offer = await ctx.step("a pairing code", async () => (await ctx.pageOk({ method: "phone_offer" })).phones.offer);
+        await ctx.step("the pairing page is plain http and not a secure context", async () => {
+          ctx.expect(offer.url.startsWith("http://"), `pairing link ${offer.url.replace(/#.*/, "")}`);
+          await app.goto(offer.url);
+          const page = await app.evaluate(() => ({ secure: window.isSecureContext, protocol: location.protocol }));
+          ctx.expect(page.secure === false && page.protocol === "http:", `page ${JSON.stringify(page)}`);
+        });
+        await ctx.step("the app pairs; the user accepts the phone", async () => {
+          await app.visible("#pair-form");
+          await app.type("#pair-name", "QA plain phone");
+          await app.click("#pair-form button");
+          const id = await ctx.eventually("the phone confirmed the code", async () => {
+            const current = (await ctx.pageOk({ method: "phones" })).phones.offer;
+            return /confirmed/i.test(JSON.stringify(current?.state ?? "")) ? current.id : null;
+          }, 60_000);
+          await ctx.pageOk({ method: "phone_confirm", id, accept: true });
+          const device = await ctx.eventually("the phone is paired", async () => (await ctx.pageOk({ method: "phones" })).phones.devices?.[0] ?? null, 30_000);
+          await ctx.pageOk({ method: "phone_send_as_user", device_id: device.id, enabled: true });
+        });
+        const text = `From the plain phone ${ctx.uid("m")}`;
+        await ctx.step("a text typed into the app's composer is sent", async () => {
+          // The pairing page moves itself to the app; load it through the
+          // driver so its error collector is installed there too. Errors of
+          // that first, self-started load are not collected: the goto starts
+          // a fresh page with its own collector.
+          await app.waitFor(() => location.pathname === "/" && !!document.getElementById("chat-list"), { message: "the pairing page opened the app", timeout: 60_000 });
+          await app.goto(new URL("/", offer.url).toString());
+          await app.textContains("#chat-list", name, 90_000);
+          ctx.expect((await app.evaluate(() => window.isSecureContext)) === false, "the app page is a secure context");
+          const opened = await app.evaluate((n: string) => {
+            const open = [...document.querySelectorAll("#chat-list button")].find((b) => (b.textContent ?? "").includes(n)) as HTMLElement | undefined;
+            open?.click();
+            return Boolean(open);
+          }, name);
+          ctx.expect(opened, "the session's conversation in the app");
+          await app.visible("#conversation");
+          await app.type("#composer-text", text);
+          await app.evaluate(() => { (document.getElementById("composer") as HTMLFormElement).requestSubmit(); return true; });
+          // Sent (the composer empties) or failed on the page (an error is recorded).
+          await app.waitFor(() => (document.getElementById("composer-text") as HTMLTextAreaElement).value === "" || ((window as any).__qa?.errors ?? []).length > 0, { message: "the composer emptied after the send", timeout: 30_000 });
+          const errors = (await app.evaluate(() => (window as any).__qa?.errors ?? [])) as string[];
+          ctx.expect(errors.length === 0, `the send failed on the page: ${errors.join("; ")}`);
+        });
+        await ctx.step("delivered once, stored as the user's message, no page error", async () => {
+          await ctx.bridge.waitReceived(name, text, 30_000);
+          await Bun.sleep(1_000);
+          const copies = ctx.bridge.received(name).filter((r) => (r.message ?? "").includes(text)).length;
+          ctx.expect(copies === 1, `received ${copies} copies`);
+          const stored = (await ctx.pageOk({ method: "messages" })).messages.find((m: Json) => (m.message ?? "").includes(text));
+          ctx.expect(stored?.sender?.provider === "user", `stored sender ${JSON.stringify(stored?.sender)}`);
+          const errors = (await app.evaluate(() => (window as any).__qa?.errors ?? [])) as string[];
+          ctx.expect(errors.length === 0, `page errors: ${errors.join("; ")}`);
+        });
+      } finally {
+        await reset(ctx);
+      }
+    },
+
     /** Unpairing in the pane ends the phone's session at once. */
     unpair: async (ctx) => {
       ctx.needsLan("Phone access");
