@@ -13,6 +13,12 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+mod thread;
+pub use thread::{
+    Interrupt, StartedThread, ThreadFailure, create_thread, interrupt, started_thread,
+    thread_name_set, thread_start, turn_interrupt,
+};
+
 /// The queued submission id `codex queue` prints:
 /// "Queued message <id> for thread <thread>."
 pub fn queued_submission(stdout: &str) -> Option<String> {
