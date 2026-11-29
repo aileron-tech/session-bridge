@@ -65,6 +65,22 @@ impl Round {
     pub fn any_read(&self) -> bool {
         self.read(&Provider::Codex) || self.read(&Provider::Claude)
     }
+    /// The round with each failed part keeping `latest`'s sessions whose
+    /// process is `alive`: the latest the bridge took in, which a refresh may
+    /// have made newer than the reader's own (REQ-015 A-1, #78). A read
+    /// stands, an empty one too; an agent `latest` lacks keeps its part.
+    pub fn retain(self, latest: &Last, alive: &dyn Fn(u32) -> bool) -> Round {
+        let part = |part: Part, latest: Option<&[Session]>| match (part, latest) {
+            (Part::Kept { why, .. } | Part::Unknown { why }, Some(latest)) => {
+                settle(Err(why), Some(latest), alive)
+            }
+            (part, _) => part,
+        };
+        Round {
+            codex: part(self.codex, latest.codex.as_deref()),
+            claude: part(self.claude, latest.claude.as_deref()),
+        }
+    }
     /// The first failure's reason, Codex's first.
     pub fn why(&self) -> Option<&str> {
         self.codex.why().or(self.claude.why())

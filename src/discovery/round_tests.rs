@@ -168,3 +168,73 @@ fn each_agent_is_discovered_by_its_own_read() {
         }
     );
 }
+
+/* REQ-015: A-1 D-1..D-3 (#78): a failed part keeps the latest sessions the
+bridge took in whose process lives, also when the reader never read that
+agent (unknown) or kept an older list; a read stands, an empty one too; an
+agent the bridge never took in keeps the reader's part. */
+#[test]
+fn a_failed_part_keeps_the_latest_sessions_taken_in() {
+    let latest = Last {
+        codex: Some(vec![codex(1, 10)]),
+        claude: Some(vec![claude(2, 20), claude(3, 500), claude(4, 30)]),
+    };
+    let denied = "Claude session read failed: Permission denied";
+    let first = Round {
+        codex: Part::Read(vec![]),
+        claude: Part::Unknown { why: denied.into() },
+    }
+    .retain(&latest, &alive);
+    assert!(
+        matches!(&first.codex, Part::Read(s) if s.is_empty()),
+        "an empty read stands: {first:?}"
+    );
+    let Part::Kept { sessions, why } = &first.claude else {
+        panic!("{first:?}")
+    };
+    assert_eq!(
+        ids(sessions),
+        ids(&[claude(2, 20), claude(4, 30)]),
+        "the ended one is dropped"
+    );
+    assert_eq!(why, denied);
+    assert!(first.read(&Provider::Claude));
+
+    let older = Round {
+        codex: Part::Kept {
+            sessions: vec![],
+            why: "Codex scan failed: timed out".into(),
+        },
+        claude: Part::Kept {
+            sessions: vec![claude(2, 20)],
+            why: denied.into(),
+        },
+    }
+    .retain(&latest, &alive);
+    assert_eq!(
+        ids(&older.sessions()),
+        ids(&[claude(2, 20), claude(4, 30), codex(1, 10)]),
+        "the latest list, not the reader's older one (sorted by id)"
+    );
+    assert_eq!(older.why(), Some("Codex scan failed: timed out"));
+
+    let read = Round {
+        codex: Part::Read(vec![codex(5, 40)]),
+        claude: Part::Read(vec![]),
+    }
+    .retain(&latest, &alive);
+    assert_eq!(ids(&read.sessions()), ids(&[codex(5, 40)]), "reads stand");
+
+    let untaken = Round {
+        codex: Part::Unknown {
+            why: "Codex state probe failed: x".into(),
+        },
+        claude: Part::Kept {
+            sessions: vec![claude(2, 20)],
+            why: denied.into(),
+        },
+    }
+    .retain(&Last::default(), &alive);
+    assert!(matches!(untaken.codex, Part::Unknown { .. }), "{untaken:?}");
+    assert_eq!(ids(&untaken.sessions()), ids(&[claude(2, 20)]));
+}
