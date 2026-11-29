@@ -412,8 +412,9 @@ Linux), and whoever runs a launch chooses the `claude` or `codex` program it
 starts, so root is a convenience for coordinating agents, not a security
 boundary.
 
-Known issue: Codex sessions started by an agent keep Codex's own title and
-cannot be closed from the bridge yet; close them in their terminal (#82).
+Known issue: Codex sessions the bridge starts on the Codex app server keep
+Codex's own title and cannot be closed or restarted from the bridge yet;
+close them in their terminal (#82).
 
 The **Projects** tab shows this laptop's projects (directories with live
 sessions, and every existing, non-temporary directory the bridge knew a

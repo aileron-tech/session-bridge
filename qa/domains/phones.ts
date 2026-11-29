@@ -207,6 +207,29 @@ export const phones: Domain = {
       }
     },
 
+    /* REQ-036: A-1 AC-7: a corrupt list of dismissed trust hints in this browser's storage counts as none: the admin page still loads and the Phones pane renders. No LAN needed. */
+    "trust.storage": async (ctx) => {
+      const key = "session-bridge:trust-dismissed";
+      await ctx.step("open Phone access", () => openPhones(ctx));
+      try {
+        for (const stored of ["5", '{"a":1}', "not json", "[1,null,\"x@1\"]"]) {
+          await ctx.step(`stored ${stored}: the page loads and the Phones pane renders`, async () => {
+            await ctx.page.evaluate((k: string, v: string) => {
+              localStorage.setItem(k, v);
+              return null;
+            }, key, stored);
+            await openPhones(ctx);
+            await ctx.page.textContains("#phones-status", /Phone access is off|Listening on|Not listening|Starting/);
+          });
+        }
+      } finally {
+        await ctx.page.evaluate((k: string) => {
+          localStorage.removeItem(k);
+          return null;
+        }, key);
+      }
+    },
+
     // Before the API actions, whose sign-ins share this machine's one
     // address and its pre-sign-in budget: the app waits out a 429 too, but
     // runs faster while the budget is fresh.
