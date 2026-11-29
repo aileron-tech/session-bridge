@@ -236,7 +236,10 @@ impl Control {
     pub async fn call(&self, request: Request) -> Reply {
         if matches!(
             request,
-            Request::Issues { .. } | Request::Issue { .. } | Request::UserMoveIssue { .. }
+            Request::Issues { .. }
+                | Request::Issue { .. }
+                | Request::UserMoveIssue { .. }
+                | Request::UserCreateRelease { .. }
         ) {
             return Reply::Error {
                 message: "Only the admin page reads the board and moves cards as the user".into(),
@@ -725,6 +728,7 @@ impl Control {
             | Request::Issues { .. }
             | Request::Issue { .. }
             | Request::UserMoveIssue { .. }
+            | Request::UserCreateRelease { .. }
             | Request::Workflow { .. }
             | Request::WorkflowCheck { .. }
             | Request::UserSaveWorkflow { .. }) => self.issue_call(request).await?,
@@ -2301,6 +2305,7 @@ impl Bridge {
             | Request::Issues { .. }
             | Request::Issue { .. }
             | Request::UserMoveIssue { .. }
+            | Request::UserCreateRelease { .. }
             | Request::Workflow { .. }
             | Request::WorkflowCheck { .. }
             | Request::UserSaveWorkflow { .. }

@@ -79,8 +79,13 @@ pub struct Issue {
     /// An issue or a release card (REQ-052); set at creation.
     #[serde(default, skip_serializing_if = "release::Kind::is_issue")]
     pub kind: release::Kind,
-    /// A release card's version (REQ-052).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// A release card's version (REQ-052); `release_version` on the wire,
+    /// since an issue view's `version` is its history length (AC-24).
+    #[serde(
+        default,
+        rename = "release_version",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub version: Option<release::Version>,
     /// The release an issue is linked to, by its version (REQ-052).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -113,6 +118,16 @@ impl Roster {
     }
     pub fn is_live(&self, name: &str) -> bool {
         self.0.contains_key(name)
+    }
+    /// `who` as a mover, with the role it acts in (none when not live).
+    pub fn mover(&self, who: &Who) -> Mover {
+        match who {
+            Who::User => Mover::User,
+            Who::Session(name) => Mover::Session {
+                name: name.clone(),
+                roles: self.0.get(name).cloned().flatten().into_iter().collect(),
+            },
+        }
     }
     /// Each session with its acting role, by name.
     pub fn entries(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
@@ -199,6 +214,9 @@ pub enum IssueError {
         field: &'static str,
         reason: String,
     },
+    /// A release rule refused it (REQ-052); the text says which and why.
+    #[error("{0}")]
+    Release(String),
     #[error("Issue #{0} not found")]
     NotFound(u32),
     #[error("Issue #{0} cannot wait for itself")]

@@ -502,6 +502,26 @@ moved issue gets one `workflow` entry in its history. `show_issue` and the
 board list the moves an issue can make (`moves`, with what each needs), and
 `list_issues` lists the open states by default.
 
+A release is an issue of kind `release` with a version (`create_issue`
+with `kind: "release"` and `version`, or on the admin page's Issues
+tab), created and moved only by a release manager: a session acting as
+`project-manager`, the session that holds root, or you. Issues join it with
+`release` (its version) while it is `planning`; `frozen` takes no new
+issues, an issue leaves it only with a note by a release manager, and while
+a release is frozen no other issue enters the workflow's release state
+(the state marked `release`; the default marks `released`). Publishing
+(`frozen -> released`, with result pass, evidence and the commit) moves
+every linked issue that is still open into the release state in one
+change, and is refused, naming each issue, unless every one is a move away
+from it; closing a release unlinks its open issues. An issue of a published
+release that moves out of the release state again is recorded on the
+release card ("#N reopened") and counted as reopened; the release stays
+released. `show_issue` on a
+release lists its issues, how many are ready and released, and what blocks
+it; `list_issues` lists releases apart, and filters by `kind` and
+`release`. Publishing records the release; it commits, pushes and
+publishes nothing.
+
 The issues of a project live in the data folder as
 `~/.session-bridge/<project-id>/issues.db` (SQLite, owner-only), never in the
 project folder; `project.json` beside it names the folder. A moved folder is

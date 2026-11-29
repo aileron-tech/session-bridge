@@ -12,11 +12,27 @@ pub struct Filter {
     pub blocked: Option<bool>,
     /// Adds issues in states that are not open (released and closed).
     pub include_closed: bool,
+    /// Issues (the default) or release cards (REQ-052).
+    pub kind: Option<super::release::Kind>,
+    /// Only those linked to this release (REQ-052).
+    pub release: Option<super::release::Version>,
 }
 impl Filter {
     /// Whether `issue`, with its blocker mark, passes.
     pub fn admits(&self, workflow: &Workflow, issue: &Issue, blocked: bool) -> bool {
-        (self.include_closed || workflow.is_open(&issue.state))
+        let kind = self.kind.unwrap_or_default();
+        let open = match issue.kind {
+            super::release::Kind::Issue => workflow.is_open(&issue.state),
+            super::release::Kind::Release => {
+                super::release::ReleaseState::of(&issue.state).is_some_and(|s| !s.is_final())
+            }
+        };
+        issue.kind == kind
+            && self
+                .release
+                .as_ref()
+                .is_none_or(|r| issue.release.as_ref() == Some(r))
+            && (self.include_closed || open)
             && self.state.as_ref().is_none_or(|s| s == &issue.state)
             && self
                 .owner
