@@ -160,6 +160,16 @@ pub fn listed_restart(
     Ok(())
 }
 
+/// The listed restart view of a session that holds root (REQ-057, N-4):
+/// marked, refused with the one text, never offered. Pure.
+pub fn root_view(name: &str) -> crate::discovery::RestartView {
+    crate::discovery::RestartView {
+        ok: None,
+        refused: Some(RestartRefusal::from(super::stop::HoldsRoot(name.to_owned())).to_string()),
+        holds_root: Some(true),
+    }
+}
+
 /// How long a restarting session is away, not ended (M-1): the claim window.
 pub const RESTART_WINDOW_SECS: u64 = 120;
 

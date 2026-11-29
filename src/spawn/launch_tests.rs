@@ -121,6 +121,28 @@ fn a_root_holder_is_refused_restart_with_the_close_text() {
     assert_eq!(super::super::SpawnError::from(holds).to_string(), text);
 }
 
+/* REQ-057: AC-3 (N-4): a listing marks the session that holds root and
+gives the one text, with no restart offered; other views carry no flag. */
+#[test]
+fn a_root_holder_is_listed_as_holding_root() {
+    assert_eq!(
+        serde_json::to_value(root_view("boss")).unwrap(),
+        serde_json::json!({
+            "holds_root": true,
+            "refused": "boss holds root; the bridge does not close or restart it"
+        })
+    );
+    let offered = crate::discovery::RestartView {
+        ok: Some(true),
+        refused: None,
+        holds_root: None,
+    };
+    assert_eq!(
+        serde_json::to_value(offered).unwrap(),
+        serde_json::json!({"ok": true})
+    );
+}
+
 proptest! {
     /* REQ-049: AC-3: a session that is not live is restarting exactly
     within its window: its messages wait before the deadline and it has

@@ -1700,6 +1700,20 @@ fn claude_pid(home: &Path, session_id: &str) -> u32 {
         .unwrap() as u32
 }
 
+/// A session's restart view as the admin page's listing shows it.
+async fn listed_view(page: &AdminPage, session_id: &str) -> serde_json::Value {
+    let listed = page
+        .ok(serde_json::json!({"method": "list", "sender": null, "project": null}))
+        .await;
+    listed["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["session_id"] == session_id)
+        .unwrap_or_else(|| panic!("{session_id} not listed: {listed}"))["restart"]
+        .clone()
+}
+
 /// The root session is listed, live and never "restarting".
 async fn still_running(r: &RootNode, after: &str) {
     assert!(discovery::is_alive(r.root_pid), "signalled after {after}");
@@ -1711,12 +1725,12 @@ async fn still_running(r: &RootNode, after: &str) {
     assert_ne!(root.status, "restarting", "after {after}");
 }
 
-/* REQ-057: AC-2: the user's restart of the session that holds root is
-refused before any signal, with the close text: the preview says so (no pid,
-no record), the restart is refused, the process keeps running and the session
-never shows "restarting". A session that only took root's name is not
-refused for root, and once root holds another role the preview offers the
-restart again. */
+/* REQ-057: AC-2, AC-3 (N-4): the user's restart of the session that holds
+root is refused before any signal, with the close text: the listing marks it
+as holding root with that text, the preview says so (no pid, no record), the
+restart is refused, the process keeps running and the session never shows
+"restarting". A session that only took root's name is not marked or refused
+for root, and once root holds another role it is offered a restart again. */
 #[tokio::test]
 async fn nobody_restarts_the_session_that_holds_root() {
     let mut r = root_node("rr").await;
@@ -1727,6 +1741,11 @@ async fn nobody_restarts_the_session_that_holds_root() {
     assert_eq!(preview["refused"], HOLDS_ROOT, "{preview}");
     assert_eq!(preview["pid"], 0, "{preview}");
     assert!(preview["record"].is_null(), "{preview}");
+    // AC-3 (N-4): the listing marks it, so the page offers no Close or Restart.
+    assert_eq!(
+        listed_view(&r.page, &r.root.session_id).await,
+        serde_json::json!({"holds_root": true, "refused": HOLDS_ROOT})
+    );
     let (_, refused) = r
         .page
         .call(
@@ -1770,6 +1789,8 @@ async fn nobody_restarts_the_session_that_holds_root() {
             .starts_with("No launch record"),
         "{preview}"
     );
+    let view = listed_view(&r.page, &taker.session_id).await;
+    assert!(view.get("holds_root").is_none(), "{view}");
     impostor.kill().unwrap();
     impostor.wait().unwrap();
     r.page
@@ -1783,6 +1804,10 @@ async fn nobody_restarts_the_session_that_holds_root() {
         .await;
     assert!(preview["refused"].is_null(), "{preview}");
     assert_eq!(preview["pid"], r.root_pid, "{preview}");
+    assert_eq!(
+        listed_view(&r.page, &r.root.session_id).await,
+        serde_json::json!({"ok": true})
+    );
     r.node.stop().await;
 }
 
