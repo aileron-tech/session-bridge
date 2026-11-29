@@ -160,13 +160,13 @@ impl Bridge {
         Party {
             id: id.clone(),
             label: self.label(id),
-            ended: self.ended(id),
+            ended: self.party_ended(id),
         }
     }
     /// A session that is no longer live. The user and channels never end;
     /// nor is a paired laptop's session called ended: its laptop reports
     /// its sessions only when listed, so this bridge cannot tell (M-4, M-7).
-    fn ended(&self, id: &SessionId) -> bool {
+    fn party_ended(&self, id: &SessionId) -> bool {
         let key = id.to_string();
         let remote = self.known.get(&key).is_some_and(|s| s.host.is_some());
         id.provider != Provider::User && !remote && !self.live.iter().any(|s| s.session_id == key)
@@ -185,12 +185,13 @@ impl Bridge {
         let gone = kept.is_none();
         let shown = kept.unwrap_or(first);
         let view = self.message_view(shown, app_server);
-        let pair =
-            (!placed.kind.is_post() && !self.ended(&first.sender) && !self.ended(&first.recipient))
-                .then(|| Pair {
-                    a: first.sender.clone(),
-                    b: first.recipient.clone(),
-                });
+        let pair = (!placed.kind.is_post()
+            && !self.party_ended(&first.sender)
+            && !self.party_ended(&first.recipient))
+        .then(|| Pair {
+            a: first.sender.clone(),
+            b: first.recipient.clone(),
+        });
         Some(ChannelLine {
             kind: placed.kind,
             ids: copies.iter().map(|m| m.message_id).collect(),
@@ -204,7 +205,7 @@ impl Bridge {
                     Copy {
                         id: m.recipient.clone(),
                         label: self.label(&m.recipient),
-                        ended: self.ended(&m.recipient),
+                        ended: self.party_ended(&m.recipient),
                         delivery: m.delivery.clone(),
                         message_id: m.message_id,
                         version: view.version,
