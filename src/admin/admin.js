@@ -1099,7 +1099,8 @@ function renderSessionActions(known) {
   const local = party?.session && !party.session.host && party.session.agent !== "user";
   $("spawn-open").hidden = !project;
   if (!project) $("spawn-form").hidden = true;
-  $("close-session").hidden = !local;
+  // REQ-057: nothing closes the session that holds root.
+  $("close-session").hidden = !local || holdsRoot(party.session);
   // REQ-049: offered from the session's view (restart.js).
   setRestartButton($("restart-session"), local ? party.session : null, () => $("composer-hint"));
   const chat = selected?.kind === "dm" || selected?.kind === "channel";
@@ -1968,11 +1969,18 @@ function renderProjects() {
       if (s.name === project.master) name.append(badge(masterWord.toLowerCase(), "master"));
       row.append(name, cell(s.agent), cell(s.status));
       const actions = document.createElement("td");
-      const close = element("button", "button button--danger schedule__action", "Close");
-      close.type = "button";
-      close.dataset.qa = "project-close";
-      close.addEventListener("click", () => closeFromProjects(s));
-      actions.append(restartRowButton(s), close);
+      if (holdsRoot(s)) {
+        // REQ-057: no Close or Restart for the session that holds root.
+        const held = element("span", "project__held", "Holds root: the bridge does not close or restart it");
+        held.dataset.qa = "project-holds-root";
+        actions.append(held);
+      } else {
+        const close = element("button", "button button--danger schedule__action", "Close");
+        close.type = "button";
+        close.dataset.qa = "project-close";
+        close.addEventListener("click", () => closeFromProjects(s));
+        actions.append(restartRowButton(s), close);
+      }
       row.append(actions);
       body.append(row);
     }
