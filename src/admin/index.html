@@ -357,7 +357,7 @@
       </div>
       <nav id="issues-nav" aria-label="Lanes"></nav>
     </div>
-    <div class="split__main">
+    <div class="split__main" data-view-scroll>
     <section class="panel">
       <div class="panel__head">
         <h2 class="panel__title" id="issues-title">Issues</h2>
@@ -431,16 +431,10 @@
       </section>
     </section>
     </div>
-    </div>
-    <dialog class="issue-dialog" id="issue-detail" data-qa="issue-detail" aria-labelledby="issue-detail-title">
-      <header class="issue-dialog__head">
-        <div>
-          <p class="issue-dialog__state" id="issue-detail-state"></p>
-          <h2 class="issue-dialog__title" id="issue-detail-title"></h2>
-        </div>
-        <button class="button button--quiet button--small" type="button" id="issue-detail-close" data-qa="issue-detail-close">Close</button>
-      </header>
-      <div class="issue-dialog__body" id="issue-detail-body"></div>
+    <!-- The issue's detail (REQ-054 C-5): a third column of the split while
+         open; Views.detail draws its head and sections and keeps the Move
+         form below them. -->
+    <aside class="issue-dialog" id="issue-detail" data-qa="issue-detail" hidden>
       <form class="issue-move" id="issue-move" data-qa="issue-move" hidden>
         <fieldset class="issue-move__set">
           <legend id="issue-move-legend">Move</legend>
@@ -459,7 +453,8 @@
           </div>
         </fieldset>
       </form>
-    </dialog>
+    </aside>
+    </div>
     </div>
 
     <div class="tab" id="tab-requirements" role="tabpanel" aria-labelledby="tabbtn-requirements" hidden>
@@ -471,7 +466,7 @@
       </div>
       <nav id="requirements-nav" aria-label="Requirements"></nav>
     </div>
-    <div class="split__main">
+    <div class="split__main" data-view-scroll>
     <p class="split__status" id="requirements-note" role="status"></p>
     <section class="panel" data-pane="all">
       <div class="panel__head">
@@ -491,22 +486,17 @@
       <p class="panel__empty" id="req-empty" data-qa="req-empty" hidden>No requirements match.</p>
       <ul class="req-tree" id="req-tree" data-qa="req-tree" aria-label="Requirements"></ul>
     </section>
-    <section class="panel req-detail" id="req-detail" data-qa="req-detail" data-pane="detail">
-      <div class="panel__head">
-        <h2 class="panel__title" id="req-detail-title"></h2>
-        <button class="button button--quiet" type="button" id="req-edit" data-qa="req-edit">Edit</button>
-      </div>
+    <!-- One requirement (REQ-054 C-5): Views.detail draws the head and puts
+         these parts in its sections. -->
+    <section class="panel req-detail" id="req-detail" data-qa="req-detail" data-pane="detail" hidden>
       <p class="req-detail__text" id="req-detail-text"></p>
       <dl class="req-attrs" id="req-detail-attrs"></dl>
-      <h3 class="req-detail__heading">Issues</h3>
       <ul class="req-links" id="req-detail-issues"></ul>
-      <h3 class="req-detail__heading">Tests</h3>
       <ul class="req-refs" id="req-detail-tests"></ul>
-      <h3 class="req-detail__heading">Code</h3>
       <ul class="req-refs" id="req-detail-code"></ul>
       <p class="schedule-form__hint" id="req-detail-trace"></p>
-      <h3 class="req-detail__heading">History</h3>
       <ol class="req-history" id="req-detail-history"></ol>
+      <button class="button button--quiet" type="button" id="req-edit" data-qa="req-edit">Edit</button>
     </section>
     <section class="panel" data-pane="form">
       <div class="panel__head">

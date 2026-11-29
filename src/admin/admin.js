@@ -1694,8 +1694,10 @@ async function runSchedule(entry) {
   }
 }
 
-// Tabs: Chats, Cron, Peers, Roles; the choice survives a reload.
-function showTab(name) {
+// Tabs: Chats, Cron, Peers, Roles; the choice survives a reload. `how`
+// writes the address: "push" (a click), "replace" (the start), "none" (the
+// address itself chose the tab).
+function showTab(name, how = "push") {
   for (const button of document.querySelectorAll(".tabs__tab")) {
     const active = button.dataset.tab === name;
     button.classList.toggle("tabs__tab--active", active);
@@ -1709,6 +1711,8 @@ function showTab(name) {
   document.body.classList.add("app-full");
   renderNavFor(name);
   sessionStorage.setItem("session-bridge-tab", name);
+  if (!VIEW_TABS.includes(name)) plainTab = name;
+  if (how !== "none") writeTabAddress(name, how === "push");
   if (name === "peers") {
     refreshUsage();
     refreshPhones();
@@ -1720,6 +1724,121 @@ function showTab(name) {
     refreshRequirements(true);
     refreshReqTrace();
   }
+}
+
+// The Issues and Requirements tabs keep their view in the address (REQ-054
+// C-3): `#issues?project=...&owner=...&sel=%236`. Back and Forward step
+// through them; a reload or a shared link opens the same view. Other tabs
+// keep no address.
+const VIEW_TABS = ["issues", "requirements"];
+let plainTab = "chats"; // the last other tab, for Back to it
+let appliedHash = null; // the address the page shows, written or applied
+let viewsStarted = false;
+
+/** The address state of a view tab, read from what it shows. */
+function viewState(tab) {
+  const state = Views.emptyState(tab);
+  if (tab === "issues") {
+    state.project = boardFolder();
+    state.filters.owner = boardOwner === NO_OWNER ? "-" : boardOwner || null;
+    state.sel = openCard ? `#${openCard.number}` : issueMissing;
+  } else {
+    state.project = reqProject ?? boardFolder();
+    state.q = $("req-query").value.trim() || null;
+    state.filters.level = $("req-level").value || null;
+    state.filters.status = $("req-status").value ? [$("req-status").value] : [];
+    state.filters.gap = reqGap;
+    state.sel = navSelection.requirements === "detail" ? reqDetail?.id ?? reqMissingId : null;
+  }
+  return state;
+}
+// Whether the entry on screen was pushed by opening an item from the view
+// below it (a card or a row): Close then steps back to that entry instead
+// of leaving two identical ones. Any other write or Back clears it.
+let openedHere = false;
+/** Opens an item of the view on screen (a card, a row): a navigation. */
+function openHere(state) {
+  Views.go(state, { push: true });
+  openedHere = true;
+}
+/** The address after Close: back to the view the item was opened from,
+ * else that view without `sel`. */
+function closeAddress(tab) {
+  if (openedHere) {
+    openedHere = false;
+    history.back();
+  } else writeView(tab);
+}
+/** Writes a view tab's state: push for a navigation (opening an item),
+ * replace for a filter or a close. */
+function writeView(tab, push = false) {
+  if (!VIEW_TABS.includes(tab) || $(`tab-${tab}`).hidden) return;
+  const state = viewState(tab);
+  const hash = Views.formatHash(state);
+  appliedHash = hash;
+  openedHere = false;
+  Views.go(state, { push: push && hash !== location.hash });
+}
+function writeTabAddress(name, push) {
+  if (VIEW_TABS.includes(name)) return writeView(name, push);
+  if (!location.hash) return;
+  appliedHash = null;
+  const plain = location.pathname + location.search;
+  if (push) history.pushState(null, "", plain);
+  else history.replaceState(null, "", plain);
+}
+/** Shows what the address names (a reload, a link, Back): the tab, its
+ * project and filters, and the item's detail from its own call (X-1). */
+function applyView(state, how) {
+  openedHere = false;
+  if (!VIEW_TABS.includes(state.tab)) {
+    appliedHash = null;
+    // Back to another tab's entry.
+    if (viewsStarted && VIEW_TABS.some((tab) => !$(`tab-${tab}`).hidden)) showTab(plainTab, "none");
+    return;
+  }
+  const hash = Views.formatHash(state);
+  if (hash === appliedHash) return;
+  appliedHash = hash;
+  const project = state.project ?? boardFolder();
+  if (state.tab === "issues") {
+    if (project && project !== boardFolder()) chooseBoardFolder(project);
+    boardOwner = state.filters.owner === "-" ? NO_OWNER : state.filters.owner ?? "";
+    $("issues-owner").dataset.key = "";
+    if ($("tab-issues").hidden) showTab("issues", "none");
+    else refreshIssues(true);
+    const number = state.sel?.startsWith("#") ? Number(state.sel.slice(1)) : null;
+    if (number) openIssueDialog(project, number);
+    else closeIssuePanel();
+  } else {
+    closeIssuePanel();
+    if (project && project !== reqProject) {
+      chooseBoardFolder(project);
+      reqProject = project;
+      reqDetail = null;
+      reqEditing = null;
+    }
+    $("req-query").value = state.q ?? "";
+    $("req-level").value = state.filters.level ?? "";
+    $("req-status").value = state.filters.status[0] ?? "";
+    reqGap = state.filters.gap;
+    renderGapChip();
+    if ($("tab-requirements").hidden) showTab("requirements", "none");
+    else {
+      refreshRequirements(true);
+      refreshReqTrace();
+    }
+    if (state.sel) openReqDetail(state.sel);
+    else closeReqPanel();
+  }
+  requestAnimationFrame(() => Views.restoreScroll(how.scroll));
+  // Again once the tab's refresh has drawn its list (a long list would clamp it now).
+  pendingScroll = typeof how.scroll === "number" ? { scroll: how.scroll, until: Date.now() + 3000 } : null;
+}
+let pendingScroll = null; // { scroll, until }: the offset Back handed over
+function restorePendingScroll() {
+  if (pendingScroll && Date.now() < pendingScroll.until) Views.restoreScroll(pendingScroll.scroll);
+  pendingScroll = null;
 }
 
 // Arrow keys, Home and End move focus along the tab list; Enter or Space
@@ -2335,7 +2454,8 @@ document.addEventListener("DOMContentLoaded", () => {
     for (const tab of document.querySelectorAll(".tabs__tab")) tab.tabIndex = tab.getAttribute("aria-selected") === "true" ? 0 : -1;
   });
   $("projects-search").addEventListener("input", renderProjectsNav);
-  showTab(sessionStorage.getItem("session-bridge-tab") || "chats");
+  // A view address (a reload, a shared link) chooses the tab itself: Views.onState applies it.
+  if (!VIEW_TABS.includes(Views.parseHash(location.hash).tab)) showTab(sessionStorage.getItem("session-bridge-tab") || "chats", "replace");
   for (const id of ["group-by", "peer-filter", "sort-by"]) {
     $(id).addEventListener("change", () => { shownSidebar = ""; renderSidebar(); });
   }
@@ -2721,10 +2841,12 @@ function chooseReqFolder(folder) {
   chooseBoardFolder(folder);
   reqProject = folder;
   reqDetail = null;
+  reqMissingId = null;
   reqEditing = null;
   navSelection.requirements = "all";
   refreshRequirements(true);
   refreshReqTrace();
+  writeView("requirements");
 }
 function reqMissing() {
   return reqProjects.find((p) => p.folder === reqProject)?.missing === true;
@@ -2767,6 +2889,7 @@ async function refreshRequirements(force = false) {
       renderReqTree();
       renderRequirementsNav();
     }
+    restorePendingScroll();
     $("requirements-note").textContent = reqMissing() ? `This project's folder no longer exists; its requirements are read-only.` : "";
     // The open requirement follows a change made elsewhere, by an agent too (AC-24).
     const row = reqDetail && reqRows.find((r) => r.id === reqDetail.id);
@@ -2827,14 +2950,18 @@ function renderReqTrace() {
   box.closest("label").title = traced ? "" : "Gaps need the trace; none is built yet.";
   if (!traced && box.checked) box.checked = false;
 }
+function renderGapChip() {
+  const chip = $("req-gap-chip");
+  chip.hidden = !reqGap;
+  chip.textContent = reqGap ? `${reqGap}: ${GAP_NAMES[reqGap] ?? ""} (clear)` : "";
+}
 function setReqGap(gap) {
   reqGap = gap;
-  const chip = $("req-gap-chip");
-  chip.hidden = !gap;
-  chip.textContent = gap ? `${gap}: ${GAP_NAMES[gap] ?? ""} (clear)` : "";
+  renderGapChip();
   navSelection.requirements = "all";
   renderReqTrace();
   refreshRequirements(true);
+  writeView("requirements");
 }
 
 // Search snippets mark matches as [word]: shown as <mark>, built from text.
@@ -2861,7 +2988,7 @@ function reqItem(row, children, orphan) {
     button.append(mark);
   }
   if (orphan) button.append(element("span", "req-row__note", row.parent ? `parent ${row.parent} not shown` : "no parent"));
-  button.addEventListener("click", () => openReqDetail(row.id));
+  button.addEventListener("click", () => openHere({ ...viewState("requirements"), sel: row.id }));
   li.append(button);
   if (children.length) {
     const list = element("ul", "req-tree req-tree--children");
@@ -2889,60 +3016,127 @@ function renderReqTree() {
 }
 
 function renderRequirementsNav() {
-  const items = [{ key: "all", label: "All requirements", sub: `${reqRows.length} shown`, pane: "all" }];
-  if (reqDetail) items.push({ key: "detail", label: reqDetail.id, sub: reqDetail.status, pane: "detail" });
+  const items = [{ key: "all", label: "All requirements", sub: `${reqRows.length} shown`, pane: "all", open: () => writeView("requirements") }];
+  if (reqDetail) items.push({ key: "detail", label: reqDetail.id, sub: reqDetail.status, pane: "detail", open: () => writeView("requirements") });
+  else if (reqMissingId) items.push({ key: "detail", label: reqMissingId, sub: "not found", pane: "detail" });
   if (reqEditing) items.push({ key: "edit", label: `Edit ${reqEditing.id}`, pane: "form" });
   const actions = reqMissing() ? [] : [{ key: "new", label: "New requirement", pane: "form", open: () => startReqForm(null) }];
   renderNav("requirements", [{ items }, { items: actions }]);
 }
 
+// The requirement the address named that its call did not find, or null.
+let reqMissingId = null;
+// The detail's parts, kept as nodes: Views.detail moves them into its
+// sections, so they are filled even while out of the page.
+const reqParts = {};
+const reqPart = (name) => (reqParts[name] ??= $(name === "edit" ? "req-edit" : `req-detail-${name}`));
+// All of them at start, while still in the page: Views.detail replaces the
+// panel's children, so a part first asked for after a "not found" panel
+// would be gone.
+const REQ_PARTS = ["text", "attrs", "issues", "tests", "code", "trace", "history", "edit"];
+document.addEventListener("DOMContentLoaded", () => REQ_PARTS.forEach(reqPart));
+
+// From the requirement's own call, so one the filters hide opens too and
+// one that does not exist says so (X-1, AC-6). `quiet`: a refresh of the
+// open one, which keeps the focus where it is.
+let reqAsk = 0;
 async function openReqDetail(id, quiet = false) {
+  // A refresh of the open one does not count as an open.
+  const asked = quiet ? reqAsk : ++reqAsk;
   try {
-    const reply = await call({ method: "requirement", project: reqProject, id });
+    const reply = await call({ method: "requirement", project: reqProject ?? boardFolder(), id });
+    if (asked !== reqAsk) return;
     reqDetail = reply.requirement;
     reqDetailTrace = reply.trace;
-    renderReqDetail();
-    if (!quiet) openNavItem("requirements", "detail");
-    else renderRequirementsNav();
+    reqMissingId = null;
+    // The pane is on screen before focus moves into it.
+    if (quiet) {
+      renderReqDetail();
+      renderRequirementsNav();
+    } else {
+      openNavItem("requirements", "detail");
+      renderReqDetail(true);
+    }
   } catch (error) {
-    $("requirements-note").textContent = error.message;
+    if (asked !== reqAsk) return;
+    if (quiet) {
+      $("requirements-note").textContent = error.message;
+      return;
+    }
+    reqDetail = null;
+    reqMissingId = id;
+    openNavItem("requirements", "detail");
+    const panel = $("req-detail");
+    panel.hidden = true;
+    const edit = reqPart("edit");
+    edit.hidden = true;
+    Views.detail(panel, {
+      title: id,
+      sections: [{ nodes: [element("p", "req-detail__text", error.message)] }],
+      actions: [edit],
+      onBack: Views.openedByLink() ? () => history.back() : null,
+      onClose: reqClosed,
+    });
   }
 }
-/** Opens a requirement of a project, from an issue card (ui-ux-1's Issues tab). */
+// Closed by Close or Esc: back to the list, the address without `sel`.
+function reqClosed() {
+  reqAsk++;
+  reqDetail = null;
+  reqMissingId = null;
+  navSelection.requirements = "all";
+  renderRequirementsNav();
+  closeAddress("requirements");
+}
+// Closed by the address (Back, a link to another view). Focus inside the
+// panel goes to the requirement's row, not to a hidden node.
+function closeReqPanel() {
+  reqAsk++;
+  const panel = $("req-detail");
+  const hadFocus = !panel.hidden && panel.contains(document.activeElement);
+  const id = reqDetail?.id;
+  reqDetail = null;
+  reqMissingId = null;
+  panel.hidden = true;
+  navSelection.requirements = "all";
+  renderRequirementsNav();
+  if (hadFocus && id) document.querySelector(`#req-tree [data-qa="req:${id}"]`)?.focus();
+}
+/** Opens a requirement of a project, from an issue card: a navigation only
+ * (X-5), keeping the Requirements tab's filters (X-4, AC-6). */
 function openRequirement(folder, id) {
-  showTab("requirements");
-  if (folder !== reqProject) chooseReqFolder(folder);
-  openReqDetail(id);
+  Views.go({ ...viewState("requirements"), project: folder, sel: id }, { push: true, fromLink: true });
 }
 function reqLink(id) {
   const button = element("button", "link-button", id);
   button.type = "button";
   button.dataset.qa = `req-link:${id}`;
-  button.addEventListener("click", () => openReqDetail(id));
+  button.addEventListener("click", () => Views.go({ ...viewState("requirements"), sel: id }, { push: true, fromLink: true }));
   return button;
 }
 function refItems(refs, traced) {
   if (!refs.length) return [element("li", "req-refs__none", traced ? "None found." : "Not traced yet.")];
   return refs.map((ref) => element("li", "mono", `${ref.file}:${ref.line}`));
 }
-function renderReqDetail() {
+// `open`: a requirement opened now, so focus moves into the panel; else a
+// refresh, drawn only while the panel is on screen.
+function renderReqDetail(open = false) {
   const r = reqDetail;
   if (!r) return;
-  $("req-detail-title").replaceChildren(document.createTextNode(`${r.id} `), badge(r.status, `req-${r.status}`), badge(`${r.level} level`, "req-level"));
-  $("req-detail-text").textContent = r.text;
-  $("req-edit").hidden = reqMissing();
+  reqPart("text").textContent = r.text;
+  reqPart("edit").hidden = reqMissing();
   const attrs = [
     ["Parent", r.parent ? [reqLink(r.parent)] : [document.createTextNode(r.derived ? "none (derived)" : "none")]],
     ["Children", r.children.length ? r.children.flatMap((id, i) => (i ? [document.createTextNode(", "), reqLink(id)] : [reqLink(id)])) : [document.createTextNode("none")]],
     ["Verified by", [document.createTextNode(r.verification.join(", "))]],
     ["Gaps", [document.createTextNode(r.gaps.length ? r.gaps.map((g) => `${g} (${GAP_NAMES[g] ?? g})`).join("; ") : "none")]],
   ];
-  $("req-detail-attrs").replaceChildren(...attrs.flatMap(([name, nodes]) => {
+  reqPart("attrs").replaceChildren(...attrs.flatMap(([name, nodes]) => {
     const dd = element("dd");
     dd.append(...nodes);
     return [element("dt", null, name), dd];
   }));
-  $("req-detail-issues").replaceChildren(...(r.issues.length ? r.issues.map((issue) => {
+  reqPart("issues").replaceChildren(...(r.issues.length ? r.issues.map((issue) => {
     const li = element("li");
     const label = `#${issue.number} ${issue.title} (${issue.state})`;
     const button = element("button", "link-button", label);
@@ -2953,13 +3147,31 @@ function renderReqDetail() {
     return li;
   }) : [element("li", "req-refs__none", "No issue names it.")]));
   const traced = reqDetailTrace?.state === "ready" || Boolean(reqDetailTrace?.as_of);
-  $("req-detail-tests").replaceChildren(...refItems(r.tests, traced));
-  $("req-detail-code").replaceChildren(...refItems(r.code, traced));
-  $("req-detail-trace").textContent = traced ? `Tests, code and gaps from the trace ${traceAsOf(reqDetailTrace)}.` : "Tests, code and gaps appear once the trace is built.";
-  $("req-detail-history").replaceChildren(...r.history.map((entry) => {
+  reqPart("tests").replaceChildren(...refItems(r.tests, traced));
+  reqPart("code").replaceChildren(...refItems(r.code, traced));
+  reqPart("trace").textContent = traced ? `Tests, code and gaps from the trace ${traceAsOf(reqDetailTrace)}.` : "Tests, code and gaps appear once the trace is built.";
+  reqPart("history").replaceChildren(...r.history.map((entry) => {
     const changes = entry.fields.map((f) => `${f.field}: ${f.old ?? "none"} -> ${f.new ?? "none"}`).join("; ");
     return element("li", null, `${since(entry.at)}, ${Views.whoText(entry.who)}: ${changes || "no field changed"}${entry.note ? `. ${entry.note}` : ""}`);
   }));
+  const panel = $("req-detail");
+  if (open) panel.hidden = true; // an open: Views.detail moves focus in
+  else if (panel.hidden || panel.classList.contains("pane--off")) return;
+  // The shared panel (C-5): header, fields, linked issues, trace, history.
+  Views.detail(panel, {
+    title: r.id,
+    badges: [badge(r.status, `req-${r.status}`), badge(`${r.level} level`, "req-level")],
+    sections: [
+      { nodes: [reqPart("text"), reqPart("attrs")] },
+      { heading: "Issues", nodes: [reqPart("issues")] },
+      { heading: "Tests", nodes: [reqPart("tests")] },
+      { heading: "Code", nodes: [reqPart("code"), reqPart("trace")] },
+      { heading: "History", nodes: [reqPart("history")] },
+    ],
+    actions: [reqPart("edit")],
+    onBack: Views.openedByLink() ? () => history.back() : null,
+    onClose: reqClosed,
+  });
 }
 
 // Create and edit (AC-23): every field is sent (a full replace); an edit
@@ -3044,8 +3256,9 @@ async function saveReq(event) {
     reqDetail = reply.requirement;
     reqEditing = null;
     $("requirements-note").textContent = `${reqDetail.id} saved.`;
-    renderReqDetail();
     openNavItem("requirements", "detail");
+    renderReqDetail(true);
+    writeView("requirements");
     refreshRequirements(true);
   } catch (error) {
     if (error.status === 409 && reqEditing) {
@@ -3081,9 +3294,17 @@ document.addEventListener("DOMContentLoaded", () => {
   let typing = null;
   $("req-query").addEventListener("input", () => {
     clearTimeout(typing);
-    typing = setTimeout(() => refreshRequirements(true), 250);
+    typing = setTimeout(() => {
+      refreshRequirements(true);
+      writeView("requirements");
+    }, 250);
   });
-  for (const id of ["req-level", "req-status", "req-gaps"]) $(id).addEventListener("change", () => refreshRequirements(true));
+  for (const id of ["req-level", "req-status", "req-gaps"]) {
+    $(id).addEventListener("change", () => {
+      refreshRequirements(true);
+      writeView("requirements");
+    });
+  }
   $("req-filters").addEventListener("submit", (event) => event.preventDefault());
   $("req-gap-chip").addEventListener("click", () => setReqGap(null));
   $("req-edit").addEventListener("click", () => startReqForm(reqDetail));
@@ -3184,6 +3405,7 @@ async function refreshIssues(force = false) {
     }
     board = await call({ method: "issues", project: folder, include_closed: closedOpen });
     renderBoard(force);
+    restorePendingScroll();
     // An open card follows the board (AC-22): read again when it changed.
     const card = openCard && board.cards.find((c) => c.number === openCard.number);
     if (openCard && openCard.folder === board.project && card && card.version !== openCard.view.version) {
@@ -3211,10 +3433,7 @@ function reqChip(folder, id) {
   button.type = "button";
   button.dataset.qa = `issue-req:${id}`;
   button.title = `Open ${id} on the Requirements tab`;
-  button.addEventListener("click", () => {
-    $("issue-detail").close();
-    openRequirement(folder, id);
-  });
+  button.addEventListener("click", () => openRequirement(folder, id));
   return button;
 }
 
@@ -3278,7 +3497,7 @@ function issueCard(card) {
     label: `#${card.number}`,
     title: card.title,
     modifiers: card.blocked ? ["blocked"] : [],
-    onOpen: () => openIssueDialog(board.project, card.number),
+    onOpen: () => openHere({ ...viewState("issues"), sel: `#${card.number}` }),
     meta,
   });
 }
@@ -3294,7 +3513,10 @@ function renderBoard(force = false) {
   const projects = board?.projects ?? [];
   renderProjectPicker($("issues-project"), projects, () => {
     closedOpen = false;
+    // Another project's board: the open issue belongs to the old one.
+    closeIssuePanel();
     refreshIssues(true);
+    writeView("issues");
   });
   const project = projects.find((p) => p.folder === board?.project);
   const name = project ? boardLabel(project, projects) : "";
@@ -3389,22 +3611,70 @@ async function loadIssue(folder, number) {
   renderIssueDialog();
 }
 
+// The issue named by the address that its call did not find, or null.
+let issueMissing = null;
+// The Move form: one node, kept below the detail's sections.
+let issueMoveForm = null;
+const moveForm = () => (issueMoveForm ??= $("issue-move"));
+
+// Opens an issue's detail from its own call, so an issue the filters hide
+// opens too, and one that does not exist says so (X-1, AC-6).
+// Each open or close counts: a reply for an open that was closed or
+// replaced meanwhile (Back while it loads) is dropped.
+let issueAsk = 0;
 async function openIssueDialog(folder, number) {
+  moveTarget = null;
+  const asked = ++issueAsk;
   try {
-    moveTarget = null;
-    await loadIssue(folder, number);
-    const dialog = $("issue-detail");
-    if (!dialog.open) dialog.showModal();
+    const view = (await call({ method: "issue", project: folder, number })).issue;
+    if (asked !== issueAsk) return;
+    openCard = { folder, number, view };
+    renderIssueDialog();
+    issueMissing = null;
   } catch (error) {
-    showError(error);
+    if (asked !== issueAsk) return;
+    openCard = null;
+    issueMissing = `#${number}`;
+    const form = moveForm();
+    form.hidden = true;
+    Views.detail($("issue-detail"), {
+      title: `#${number}`,
+      sections: [{ nodes: [element("p", "issue-dialog__missing", error.message)] }],
+      actions: [form],
+      onBack: Views.openedByLink() ? () => history.back() : null,
+      onClose: issueClosed,
+    });
   }
 }
+// Closed by Close or Esc: the address loses its `sel`; focus goes back to
+// the card, which a refresh may have drawn anew.
+function issueClosed() {
+  issueAsk++;
+  const number = openCard?.number;
+  openCard = null;
+  issueMissing = null;
+  resetMoveForm();
+  closeAddress("issues");
+  if (number !== undefined) $(`issue-open-${number}`)?.focus();
+}
+// Closed by the address (Back, another tab's link). Focus inside the panel
+// goes to the card, not to a hidden node.
+function closeIssuePanel() {
+  issueAsk++;
+  const panel = $("issue-detail");
+  const hadFocus = !panel.hidden && panel.contains(document.activeElement);
+  const number = openCard?.number;
+  openCard = null;
+  issueMissing = null;
+  resetMoveForm();
+  panel.hidden = true;
+  if (hadFocus && number !== undefined) $(`issue-open-${number}`)?.focus();
+}
 
-// For the Requirements tab's issue links (REQ-044).
+// For the Requirements tab's issue links (REQ-044): a navigation only
+// (X-5), keeping the Issues tab's filters (X-4, AC-6).
 function openIssue(folder, number) {
-  if (folder !== boardFolder()) chooseBoardFolder(folder);
-  showTab("issues");
-  openIssueDialog(folder, number);
+  Views.go({ ...viewState("issues"), project: folder, sel: `#${number}` }, { push: true, fromLink: true });
 }
 
 
@@ -3432,8 +3702,8 @@ function cardReadOnly() {
 function renderIssueDialog() {
   const view = openCard.view;
   const missing = cardReadOnly();
-  $("issue-detail-state").textContent = `#${view.number} - ${stateLabel(view.state)}${missing ? " - read-only" : ""}`;
-  $("issue-detail-title").textContent = view.title;
+  const state = element("span", "issue-dialog__state", `#${view.number} - ${stateLabel(view.state)}${missing ? " - read-only" : ""}`);
+  state.id = "issue-detail-state";
   const body = [];
   if (view.blocked) {
     const blocked = element("p", "issue-dialog__blocked");
@@ -3457,23 +3727,25 @@ function renderIssueDialog() {
   fact("Requirements", reqs);
   fact("Priority", String(view.priority));
   body.push(facts);
-  const criteria = element("section", "issue-dialog__section");
-  criteria.append(element("h3", null, "Acceptance criteria"));
+  let criteria;
   if (view.criteria.length) {
-    const list = element("ol", "issue-criteria");
-    list.append(...view.criteria.map((c) => element("li", null, c)));
-    criteria.append(list);
+    criteria = element("ol", "issue-criteria");
+    criteria.append(...view.criteria.map((c) => element("li", null, c)));
   } else {
-    criteria.append(element("p", "lane__empty", "None yet: work cannot start without them."));
+    criteria = element("p", "lane__empty", "None yet: work cannot start without them.");
   }
-  body.push(criteria);
-  const history = element("section", "issue-dialog__section");
-  history.append(element("h3", null, "History"));
-  const list = element("ol", "issue-history");
-  list.append(...view.history.map(historyItem));
-  history.append(list);
-  body.push(history);
-  $("issue-detail-body").replaceChildren(...body);
+  const changes = element("ol", "issue-history");
+  changes.append(...view.history.map(historyItem));
+  // The shared panel (C-5): header, fields, linked requirements, criteria,
+  // history oldest first, then the Move form.
+  Views.detail($("issue-detail"), {
+    title: view.title,
+    badges: [state],
+    sections: [{ nodes: body }, { heading: "Acceptance criteria", nodes: [criteria] }, { heading: "History", nodes: [changes] }],
+    actions: [moveForm()],
+    onBack: Views.openedByLink() ? () => history.back() : null,
+    onClose: issueClosed,
+  });
   renderMoveForm();
 }
 
@@ -4258,17 +4530,10 @@ document.addEventListener("DOMContentLoaded", () => {
     changed(true);
     $("wf-transitions").querySelector("tr:last-child select")?.focus();
   });
-  $("issue-detail-close").addEventListener("click", () => $("issue-detail").close());
   $("issues-owner").addEventListener("change", (event) => {
     boardOwner = event.target.value;
     renderBoard(true);
-  });
-  $("issue-detail").addEventListener("close", () => {
-    const number = openCard?.number;
-    openCard = null;
-    resetMoveForm();
-    // Back to the card, which a refresh may have drawn anew.
-    if (number !== undefined) $(`issue-open-${number}`)?.focus();
+    writeView("issues");
   });
   $("issue-move").addEventListener("submit", submitMove);
   $("issue-move-cancel").addEventListener("click", () => {
@@ -4277,6 +4542,10 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   setInterval(() => refreshIssues(), 2000);
   setInterval(() => refreshWorkflow(), 5000);
+  // Last, once every tab's controls are wired: the address's view, then
+  // each Back and Forward (REQ-054 C-3).
+  Views.onState(applyView);
+  viewsStarted = true;
 });
 
 // Phone access (Peers tab): the HTTPS listener for the phone app, its

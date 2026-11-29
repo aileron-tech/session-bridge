@@ -142,9 +142,26 @@
   // handed back on Back.
 
   const listeners = [];
+  // The scroller of the view on screen: a hidden tab's scroller has no box.
+  function scroller() {
+    if (!root.document) return null;
+    return [...root.document.querySelectorAll("[data-view-scroll]")].find((v) => v.getClientRects().length) || null;
+  }
   function scrollOf() {
-    const view = root.document && root.document.querySelector("[data-view-scroll]:not([hidden])");
+    const view = scroller();
     return view ? view.scrollTop : root.scrollY || 0;
+  }
+  /** Whether the entry on screen was opened by a cross-link: its panel then
+   * offers Back (X-2). */
+  function openedByLink() {
+    return Boolean(root.history && root.history.state && root.history.state.panelFromLink);
+  }
+  /** Puts back the scroll offset a history entry kept (Back, X-2). */
+  function restoreScroll(scroll) {
+    if (typeof scroll !== "number") return;
+    const view = scroller();
+    if (view) view.scrollTop = scroll;
+    else if (root.scrollTo) root.scrollTo(0, scroll);
   }
   function go(state, options) {
     const push = Boolean(options && options.push);
@@ -486,6 +503,10 @@
   function detail(panel, spec) {
     const opener = panel.hidden ? root.document.activeElement : panel.__opener;
     panel.__opener = opener;
+    // A re-render (new data) keeps the focus on a node it puts back, such as
+    // a form passed in `actions`, with the caret where it was.
+    const had = !panel.hidden && panel.contains(root.document.activeElement) ? root.document.activeElement : null;
+    const caret = had && typeof had.selectionStart === "number" ? [had.selectionStart, had.selectionEnd] : null;
     panel.replaceChildren();
     panel.classList.add("view-detail");
     panel.setAttribute("role", "region");
@@ -506,6 +527,8 @@
     }
     const close = el("button", "button button--quiet view-detail__close", "Close");
     close.type = "button";
+    // The panel's own qa hook names its Close too (`issue-detail-close`).
+    if (panel.dataset.qa) close.dataset.qa = `${panel.dataset.qa}-close`;
     const closePanel = () => {
       panel.hidden = true;
       if (spec.onClose) spec.onClose();
@@ -530,6 +553,10 @@
     const wasHidden = panel.hidden;
     panel.hidden = false;
     if (wasHidden) title.focus();
+    else if (had && had.isConnected && root.document.activeElement !== had) {
+      had.focus({ preventScroll: true });
+      if (caret) had.setSelectionRange(caret[0], caret[1]);
+    }
     return { close: closePanel };
   }
 
@@ -554,7 +581,7 @@
   }
 
   const api = {
-    KEYS, emptyState, parseHash, formatHash, go, onState,
+    KEYS, emptyState, parseHash, formatHash, go, onState, restoreScroll, openedByLink,
     sortRows, label, relative, whoText,
     switcher, filterBar, table, board, card, detail, issueLink, reqLink,
   };

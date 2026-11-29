@@ -7,6 +7,14 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Changes
 
+- The Issues and Requirements tabs keep what they show in the page address
+  (project, filters and the open issue or requirement), so a reload or a
+  shared link opens the same view and Back and Forward step through views.
+  An issue number on Requirements opens that issue beside its board, a
+  requirement id on an issue opens that requirement, and the panel's Back
+  returns to where you came from; an issue or requirement that does not
+  exist says so. The issue's detail is now a side panel next to the board
+  instead of a dialog over it.
 - A message refused because its session ended now names the live session
   of the same project that holds that name, if any ("A live session has
   that name now: <id>."), so the sender knows whom to address; nothing is
