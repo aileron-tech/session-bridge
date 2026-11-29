@@ -29,9 +29,15 @@ fn private_dir() -> (tempfile::TempDir, PathBuf) {
     session_bridge::store::ensure_private_dir(&dir).unwrap();
     (sockets, dir)
 }
-/// A socket file nobody listens on: a send to it stays pending.
+/// An inbox that refuses every connection: a send to it stays pending.
+// A regular file, not a socket: discovery lists the session, since the path
+// exists (src/discovery/native.rs:420), and every connect is refused before
+// any connect(2) (src/platform/unix.rs:92, :64-71), so its messages stay
+// pending (src/transport.rs:127-133). A listener bound and dropped instead
+// can be inherited by a parallel test's child on macOS, which has no
+// SOCK_CLOEXEC, and then accepts (#89).
 fn closed_inbox(path: &Path) {
-    drop(std::os::unix::net::UnixListener::bind(path).unwrap());
+    fs::write(path, "").unwrap();
 }
 fn open_inbox(path: &Path) -> UnixListener {
     let _ = fs::remove_file(path);

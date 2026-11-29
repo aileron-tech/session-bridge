@@ -523,8 +523,14 @@ async fn a_failed_first_discovery_refuses_no_pending_message() {
     };
     // The recipient's inbox exists but accepts nothing yet, so a message to
     // it stays pending; the sender is a second live session.
-    let (closed, inbox) = bind("in.sock");
-    drop(closed);
+    // A regular file, not a socket: discovery lists the session, since the path
+    // exists (src/discovery/native.rs:420), and every connect is refused before
+    // any connect(2) (src/platform/unix.rs:92, :64-71), so its messages stay
+    // pending (src/transport.rs:127-133). A listener bound and dropped instead
+    // can be inherited by a parallel test's child on macOS, which has no
+    // SOCK_CLOEXEC, and then accepts (#89).
+    let inbox = dir.join("in.sock");
+    std::fs::write(&inbox, "").unwrap();
     let (_sender_inbox, sender_path) = bind("from.sock");
     let sleeper = Command::new("/bin/sleep")
         .arg("300")
