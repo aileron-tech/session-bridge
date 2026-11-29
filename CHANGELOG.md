@@ -24,6 +24,13 @@ User-facing changes to session-bridge. Newest first. Each version lists
   without the bridge; the Requirements tab shows the summary and filters by
   gap; agents use `trace_requirements`.
 
+### Fixes
+
+- A Claude session whose session record has stray bytes after its JSON
+  (left by a shorter rewrite) is listed again and can use the bridge's
+  tools; before, it was ignored and its `send_message` failed with "Cannot
+  identify caller". The bridge logs such a record once and never changes it.
+
 ## 0.6.1 - 2026-11-29
 
 ### Changes

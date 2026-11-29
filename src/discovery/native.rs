@@ -5,8 +5,10 @@ use crate::domain::{Provider, SessionId};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
+    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
+    sync::{LazyLock, Mutex},
     time::Duration,
 };
 use tokio::{
@@ -41,6 +43,90 @@ impl ClaudeRecord {
             .flatten()
     }
 }
+/// Reads a Claude session record from its first complete JSON value, which
+/// must be an object, and returns it with the count of bytes after it that
+/// were ignored (0 when only whitespace follows). A shorter rewrite of a
+/// record can leave the tail of an earlier version behind it (REQ-053). Pure.
+fn read_claude_record(raw: &[u8]) -> Result<(ClaudeRecord, usize), serde_json::Error> {
+    use serde::de::Error as _;
+    match raw.iter().find(|b| !b.is_ascii_whitespace()) {
+        Some(b'{') => {}
+        Some(_) => return Err(serde_json::Error::custom("not a JSON object")),
+        None => return Err(serde_json::Error::custom("empty record")),
+    }
+    let mut values = serde_json::Deserializer::from_slice(raw).into_iter::<ClaudeRecord>();
+    let record = values
+        .next()
+        .unwrap_or_else(|| Err(serde_json::Error::custom("empty record")))?;
+    let rest = &raw[values.byte_offset()..];
+    let trailing = if rest.iter().all(u8::is_ascii_whitespace) {
+        0
+    } else {
+        rest.len()
+    };
+    Ok((record, trailing))
+}
+
+/// The damaged Claude session records already reported, by path and a hash
+/// of the content reported, so each is logged once per process until it
+/// changes (REQ-053).
+#[derive(Debug, Default)]
+struct RecordReports(HashMap<PathBuf, u64>);
+impl RecordReports {
+    /// Whether this content of the record at `path` is reported for the
+    /// first time; remembers it.
+    fn first(&mut self, path: &Path, raw: &[u8]) -> bool {
+        let mut hasher = DefaultHasher::new();
+        raw.hash(&mut hasher);
+        let content = hasher.finish();
+        self.0.insert(path.to_path_buf(), content) != Some(content)
+    }
+    /// Forgets a record that reads clean again.
+    fn clear(&mut self, path: &Path) {
+        self.0.remove(path);
+    }
+    /// Forgets the records no longer present.
+    fn keep_only(&mut self, present: &[PathBuf]) {
+        self.0.retain(|path, _| present.contains(path));
+    }
+}
+static RECORD_REPORTS: LazyLock<Mutex<RecordReports>> = LazyLock::new(Mutex::default);
+
+/// What reading a record leaves to log, if anything: a warning for a tail
+/// after its first value, or why it was ignored (REQ-053). Pure.
+fn record_report(
+    path: &Path,
+    read: &Result<(ClaudeRecord, usize), serde_json::Error>,
+) -> Option<String> {
+    match read {
+        Ok((_, 0)) => None,
+        Ok((_, trailing)) => Some(format!(
+            "Warning: ignoring {trailing} trailing bytes in Claude session record {}",
+            path.display()
+        )),
+        Err(e) => Some(format!(
+            "Ignoring unsupported Claude session record {}: {e}",
+            path.display()
+        )),
+    }
+}
+
+/// Reads one record file and logs, once per content, what was ignored.
+fn read_claude_record_at(path: &Path, raw: &[u8]) -> Option<ClaudeRecord> {
+    let read = read_claude_record(raw);
+    let report = record_report(path, &read);
+    let mut reports = RECORD_REPORTS.lock().unwrap_or_else(|e| e.into_inner());
+    match report {
+        None => reports.clear(path),
+        Some(line) => {
+            if reports.first(path, raw) {
+                eprintln!("{line}");
+            }
+        }
+    }
+    read.ok().map(|(record, _)| record)
+}
+
 #[derive(Deserialize)]
 struct IndexEntry {
     id: Uuid,
@@ -309,24 +395,22 @@ pub(super) async fn discover_claude(sources: &Sources) -> Result<Vec<Session>> {
         Err(e) => return Err(e.into()),
     };
     let mut sessions = Vec::new();
+    let mut present = Vec::new();
     while let Some(entry) = entries.next_entry().await? {
-        if entry.path().extension().is_none_or(|v| v != "json") {
+        let path = entry.path();
+        if path.extension().is_none_or(|v| v != "json") {
             continue;
         }
-        let raw = match fs::read_to_string(entry.path()).await {
+        // Bytes, not a string: invalid UTF-8 in a tail must not fail the read.
+        let raw = match fs::read(&path).await {
             Ok(raw) => raw,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e.into()),
         };
-        let record: ClaudeRecord = match serde_json::from_str(&raw) {
-            Ok(record) => record,
-            Err(e) => {
-                eprintln!(
-                    "Ignoring unsupported Claude session record {}: {e}",
-                    entry.path().display()
-                );
-                continue;
-            }
+        let record = read_claude_record_at(&path, &raw);
+        present.push(path);
+        let Some(record) = record else {
+            continue;
         };
         if record.session_bridge || !is_alive(record.pid) {
             continue;
@@ -356,6 +440,10 @@ pub(super) async fn discover_claude(sources: &Sources) -> Result<Vec<Session>> {
             });
         }
     }
+    RECORD_REPORTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .keep_only(&present);
     Ok(sessions)
 }
 
@@ -396,6 +484,163 @@ mod tests {
             None
         );
         assert_eq!(record("").waiting(), None);
+    }
+
+    fn record_json(pid: u32, socket: &Path) -> String {
+        format!(
+            r#"{{"pid": {pid}, "sessionId": "{}", "cwd": "/w/mono", "messagingSocketPath": "{}"}}"#,
+            Uuid::new_v4(),
+            socket.display()
+        )
+    }
+
+    /* REQ-053: AC-1: A complete record followed by a tail (a JSON fragment,
+    a second object, garbage, NULs, non-UTF-8 bytes) yields exactly what its
+    first value says; a whitespace-only tail counts as clean. */
+    #[test]
+    fn reads_a_record_from_its_first_json_value() {
+        let id = Uuid::new_v4();
+        let clean = format!(
+            r#"{{"pid": 7, "sessionId": "{id}", "cwd": "/w/mono", "messagingSocketPath": "/s/in.sock", "name": "dev", "status": "busy", "kind": "interactive"}}"#
+        );
+        let tails: [&[u8]; 7] = [
+            b"",
+            b" \n\t",
+            b"}",
+            b", \"name\": \"other\"}",
+            br#"{"pid": 8, "sessionId": "00000000-0000-0000-0000-000000000000", "cwd": "/x"}"#,
+            b"\0\0\0garbage",
+            b"\xff\xfe\x80}",
+        ];
+        for tail in tails {
+            let mut raw = clean.clone().into_bytes();
+            raw.extend_from_slice(tail);
+            let (record, trailing) = read_claude_record(&raw).unwrap();
+            let clean_tail = tail.iter().all(u8::is_ascii_whitespace);
+            assert_eq!(
+                trailing,
+                if clean_tail { 0 } else { tail.len() },
+                "{tail:?}"
+            );
+            assert_eq!(record.pid, 7);
+            assert_eq!(record.session_id, id);
+            assert_eq!(record.cwd, Path::new("/w/mono"));
+            assert_eq!(
+                record.messaging_socket_path.as_deref(),
+                Some(Path::new("/s/in.sock"))
+            );
+            assert_eq!(record.name.as_deref(), Some("dev"));
+            assert_eq!(record.status.as_deref(), Some("busy"));
+            assert_eq!(record.kind.as_deref(), Some("interactive"));
+        }
+    }
+
+    /* REQ-053: AC-3: A record that is empty, cut short, not an object, not
+    UTF-8 inside its first value, or missing or mistyping pid, sessionId or
+    cwd is refused with the parser's reason. */
+    #[test]
+    fn refuses_a_record_without_a_complete_first_object() {
+        let id = Uuid::nil();
+        let clean = format!(r#"{{"pid": 7, "sessionId": "{id}", "cwd": "/w"}}"#);
+        let refused: Vec<Vec<u8>> = vec![
+            b"".to_vec(),
+            b"  \n".to_vec(),
+            clean.as_bytes()[..clean.len() / 2].to_vec(),
+            format!("[{clean}]").into_bytes(),
+            format!(r#"[7, "{id}", "/w"]"#).into_bytes(),
+            b"\x01{}".to_vec(),
+            br#""text""#.to_vec(),
+            format!(r#"{{"sessionId": "{id}", "cwd": "/w"}}"#).into_bytes(),
+            br#"{"pid": 7, "cwd": "/w"}"#.to_vec(),
+            format!(r#"{{"pid": 7, "sessionId": "{id}"}}"#).into_bytes(),
+            format!(r#"{{"pid": "7", "sessionId": "{id}", "cwd": "/w"}}"#).into_bytes(),
+            br#"{"pid": 7, "sessionId": "not-a-uuid", "cwd": "/w"}"#.to_vec(),
+            format!(r#"{{"pid": 7, "sessionId": "{id}", "cwd": 3}}"#).into_bytes(),
+            [
+                format!(r#"{{"pid": 7, "sessionId": "{id}", "cwd": "/w"#).as_bytes(),
+                b"\xff\"}",
+            ]
+            .concat(),
+            b"\xff\xfe{}".to_vec(),
+        ];
+        for raw in refused {
+            let reason = read_claude_record(&raw).err().map(|e| e.to_string());
+            assert!(reason.is_some_and(|e| !e.is_empty()), "{raw:?}");
+        }
+    }
+
+    /* REQ-053: AC-4: A whitespace-only tail logs nothing; another tail logs
+    one warning with the path and the byte count; an ignored record logs its
+    path and the parser's reason. */
+    #[test]
+    fn reports_a_tail_with_its_path_and_byte_count() {
+        let path = Path::new("/c/sessions/41.json");
+        let clean = format!(
+            r#"{{"pid": 7, "sessionId": "{}", "cwd": "/w"}}"#,
+            Uuid::nil()
+        );
+        let report = |raw: &str| record_report(path, &read_claude_record(raw.as_bytes()));
+        assert_eq!(report(&clean), None);
+        assert_eq!(report(&format!("{clean}\n  ")), None);
+        assert_eq!(
+            report(&format!("{clean}\"}}")).as_deref(),
+            Some("Warning: ignoring 2 trailing bytes in Claude session record /c/sessions/41.json")
+        );
+        let ignored = report(&clean[..10]).unwrap();
+        assert!(
+            ignored
+                .starts_with("Ignoring unsupported Claude session record /c/sessions/41.json: EOF"),
+            "{ignored}"
+        );
+    }
+
+    /* REQ-053: AC-5: A damaged record is reported once per file and process
+    until its content changes; a record that reads clean or is gone forgets it. */
+    #[test]
+    fn reports_a_damaged_record_once_until_it_changes() {
+        let mut reported = RecordReports::default();
+        let a = Path::new("/c/sessions/1.json");
+        let b = Path::new("/c/sessions/2.json");
+        assert!(reported.first(a, b"x}"));
+        assert!(!reported.first(a, b"x}"));
+        assert!(reported.first(b, b"x}"));
+        assert!(reported.first(a, b"y}"));
+        assert!(!reported.first(a, b"y}"));
+        reported.clear(a);
+        assert!(reported.first(a, b"y}"));
+        reported.keep_only(&[b.to_path_buf()]);
+        assert!(reported.first(a, b"y}"));
+        assert!(!reported.first(b, b"x}"));
+    }
+
+    /* REQ-053: AC-1, AC-3: A record with trailing bytes (an extra brace,
+    invalid UTF-8) still lists its session, and the ignored records next to it
+    take out no other session, on every discovery. */
+    #[tokio::test]
+    async fn discovers_sessions_next_to_damaged_records() {
+        let home = tempfile::tempdir().unwrap();
+        let records = home.path().join("sessions");
+        std::fs::create_dir(&records).unwrap();
+        let socket = home.path().join("inbox.sock");
+        std::fs::write(&socket, b"").unwrap();
+        let pid = std::process::id();
+        let clean = record_json(pid, &socket);
+        let mut damaged = format!("{}}}", record_json(pid, &socket)).into_bytes();
+        damaged.extend_from_slice(b"\xff tail");
+        std::fs::write(records.join("1.json"), &clean).unwrap();
+        std::fs::write(records.join("2.json"), &damaged).unwrap();
+        std::fs::write(records.join("3.json"), b"").unwrap();
+        std::fs::write(records.join("4.json"), &clean.as_bytes()[..20]).unwrap();
+        std::fs::write(records.join("5.json"), b"\xff\xfe").unwrap();
+        let sources = Sources {
+            codex_home: home.path().join("codex"),
+            claude_home: home.path().to_path_buf(),
+        };
+        for _ in 0..2 {
+            let sessions = discover_claude(&sources).await.unwrap();
+            assert_eq!(sessions.len(), 2);
+            assert!(sessions.iter().all(|s| s.pid == pid && s.project == "mono"));
+        }
     }
 
     /* REQ-015: Codex metadata is read while Codex has checkpointed its WAL

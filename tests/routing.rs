@@ -808,3 +808,93 @@ async fn a_waiting_claude_session_tells_the_sender() {
     stop(&mut child).await;
     target_process.kill().await.unwrap();
 }
+
+/* REQ-053: AC-2, AC-6: Claude sessions whose records carry a tail after
+their JSON (an extra brace, bytes that are not UTF-8) are discovered: the
+sender is identified as the caller of its MCP send_message, the message is
+delivered to the target as to any live Claude session, and discovery leaves
+the bytes of every record unchanged. */
+#[tokio::test]
+async fn sessions_with_a_tail_after_their_record_are_identified() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let h = Harness::new();
+    // The target runs in a process of its own, so the MCP server started by
+    // this test speaks for the sender alone.
+    let mut target_process = Command::new("/bin/sleep")
+        .arg("300")
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let target_pid = target_process.id().unwrap();
+    let records = h.home.path().join(".claude/sessions");
+    let target = json!({"pid":target_pid,"sessionId":h.target_id.strip_prefix("claude:").unwrap(),"cwd":"/work/mono","messagingSocketPath":h.target_path,"name":"target","status":"idle","kind":"interactive"});
+    let mut target_bytes = serde_json::to_vec(&target).unwrap();
+    target_bytes.extend_from_slice(b"}\xff\xfe stale");
+    fs::write(records.join("target.json"), &target_bytes).unwrap();
+    let mut sender_bytes = fs::read(records.join("sender.json")).unwrap();
+    sender_bytes.extend_from_slice(b", \"kind\": \"old\"}}");
+    fs::write(records.join("sender.json"), &sender_bytes).unwrap();
+    let mut daemon = h.start().await;
+
+    let mut mcp = Command::new(env!("CARGO_BIN_EXE_session-bridge"))
+        .arg("mcp")
+        .env("HOME", h.home.path())
+        .env("CODEX_HOME", h.home.path().join(".codex"))
+        .env("CLAUDE_CONFIG_DIR", h.home.path().join(".claude"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut input = mcp.stdin.take().unwrap();
+    let mut output = BufReader::new(mcp.stdout.take().unwrap()).lines();
+    let requests = [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"tail-test","version":"1"}}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"send_message","arguments":{"session_id":h.target_id,"message":"Despite the tail"}}}),
+    ];
+    for request in requests {
+        input
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+    }
+    let content = loop {
+        let line = timeout(limit(), output.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let response: serde_json::Value = serde_json::from_str(&line).unwrap();
+        if response["id"] == 2 {
+            assert!(response.get("error").is_none(), "{response}");
+            assert_ne!(response["result"]["isError"], true, "{response}");
+            break response["result"]["content"].clone();
+        }
+    };
+    let result: serde_json::Value =
+        serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        result["receipt"]["sender"]["id"]
+            .as_str()
+            .map(|id| format!("claude:{id}")),
+        Some(h.sender_id.clone()),
+        "{content}"
+    );
+    assert_eq!(
+        result["receipt"]["delivery"]["state"], "queued",
+        "{content}"
+    );
+    let sent = receive(h.target.as_ref().unwrap()).await;
+    assert!(
+        format!("{:?}", sent.message).contains("Despite the tail"),
+        "{sent:?}"
+    );
+    drop(input);
+    timeout(limit(), mcp.wait()).await.unwrap().unwrap();
+    stop(&mut daemon).await;
+    assert_eq!(fs::read(records.join("target.json")).unwrap(), target_bytes);
+    assert_eq!(fs::read(records.join("sender.json")).unwrap(), sender_bytes);
+    target_process.kill().await.unwrap();
+}
