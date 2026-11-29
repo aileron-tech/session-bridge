@@ -198,10 +198,29 @@ fn allowed(request: &Request) -> bool {
             | Request::AttachmentRead { .. }
             | Request::AttachmentsUsage
             | Request::AttachmentsDeleteAll
+            | Request::ChannelPage { .. }
+            | Request::SessionPage { .. }
     )
 }
 
 /// The page's view of a reply: message text also comes as Markdown blocks.
+/// A channel or stream line with its Markdown blocks, as the page reads it.
+#[derive(Serialize)]
+struct PageLine {
+    #[serde(flatten)]
+    line: crate::channel::ChannelLine,
+    blocks: Vec<markdown::Block>,
+}
+fn with_blocks(lines: Vec<crate::channel::ChannelLine>) -> Vec<PageLine> {
+    lines
+        .into_iter()
+        .map(|line| PageLine {
+            blocks: markdown::parse(&line.text),
+            line,
+        })
+        .collect()
+}
+
 pub(crate) fn page_reply(reply: Reply) -> serde_json::Value {
     #[derive(Serialize)]
     struct PageMessage {
@@ -220,6 +239,32 @@ pub(crate) fn page_reply(reply: Reply) -> serde_json::Value {
                     view,
                 })
                 .collect::<Vec<_>>(),
+        }),
+        // A channel page's lines carry their Markdown blocks too (#42).
+        Reply::ChannelPage {
+            lines,
+            older,
+            states,
+            notice,
+        } => serde_json::json!({
+            "result": "channel_page",
+            "lines": with_blocks(lines),
+            "older": older,
+            "states": states,
+            "notice": notice,
+        }),
+        // A session's stream, the same way (M-20).
+        Reply::SessionPage {
+            session_id,
+            lines,
+            older,
+            states,
+        } => serde_json::json!({
+            "result": "session_page",
+            "session_id": session_id,
+            "lines": with_blocks(lines),
+            "older": older,
+            "states": states,
         }),
         other => serde_json::to_value(other).unwrap_or_else(|e| {
             serde_json::json!({"result": "error", "message": format!("Reply not serializable: {e}")})
@@ -466,6 +511,7 @@ mod tests {
             team_report: false,
             attachments: Vec::new(),
             attached: Vec::new(),
+            post: None,
         }));
         assert!(allowed(&Request::Schedules));
         assert!(allowed(&Request::ChannelSend {
