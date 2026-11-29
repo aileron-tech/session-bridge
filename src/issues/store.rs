@@ -278,6 +278,9 @@ impl IssueStore {
                         created_at: time(r.get(11)?)?,
                         updated_at: time(r.get(12)?)?,
                         history: Vec::new(),
+                        kind: Default::default(),
+                        version: None,
+                        release: None,
                     })
                 },
             )

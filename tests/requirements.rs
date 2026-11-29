@@ -359,6 +359,9 @@ async fn linking_issues_writes_on_the_issues() {
             requirements: vec![],
             priority: None,
             note: String::new(),
+            kind: None,
+            version: None,
+            release: None,
         })
         .await;
     assert!(matches!(issue, Reply::IssueShown { .. }), "{issue:?}");
@@ -635,6 +638,9 @@ async fn a_locked_issue_store_is_reported_step_by_step() {
                 requirements: vec![],
                 priority: None,
                 note: String::new(),
+                kind: None,
+                version: None,
+                release: None,
             })
             .await;
         assert!(matches!(issue, Reply::IssueShown { .. }), "{issue:?}");
@@ -856,6 +862,9 @@ async fn concurrent_links_to_one_issue_both_survive() {
                 requirements: vec![],
                 priority: None,
                 note: String::new(),
+                kind: None,
+                version: None,
+                release: None,
             })
             .await;
         assert!(matches!(issue, Reply::IssueShown { .. }), "{issue:?}");
@@ -926,6 +935,9 @@ async fn an_unchanged_field_does_not_block_links() {
             requirements: vec![],
             priority: None,
             note: String::new(),
+            kind: None,
+            version: None,
+            release: None,
         })
         .await;
     assert!(matches!(issue, Reply::IssueShown { .. }), "{issue:?}");
@@ -1048,6 +1060,9 @@ async fn the_bridge_traces_the_store_and_the_issues() {
             requirements: vec!["REQ-002".into()],
             priority: None,
             note: String::new(),
+            kind: None,
+            version: None,
+            release: None,
         })
         .await;
     assert!(matches!(issue, Reply::IssueShown { .. }), "{issue:?}");

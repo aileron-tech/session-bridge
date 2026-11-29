@@ -1,5 +1,6 @@
 //! What issue calls answer (REQ-043): the shapes the MCP tools and the
 //! admin page's Issues tab read. Pure.
+use super::release::{ReleaseState, Version};
 use super::{Issue, StateId};
 use crate::workflow::{AssignRule, Workflow};
 use serde::{Deserialize, Serialize};
@@ -237,4 +238,21 @@ impl RosterEntry {
             })
             .collect()
     }
+}
+
+/// A release card in the board's band and `list_issues` (REQ-052).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseRow {
+    pub number: u32,
+    pub title: String,
+    pub version: Version,
+    pub state: ReleaseState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    pub linked: usize,
+    pub ready: usize,
+    pub released: usize,
+    pub blockers: Vec<String>,
+    /// The card's version for a page move (its history length, AC-24).
+    pub card_version: usize,
 }
