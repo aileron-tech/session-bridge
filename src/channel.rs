@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use uuid::Uuid;
 
 /// What a channel line is (M-1, M-3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LineKind {
     /// A channel post, shown once for all its copies.
@@ -23,6 +23,26 @@ impl LineKind {
     pub fn is_post(self) -> bool {
         matches!(self, Self::Post | Self::Answer)
     }
+    pub const ALL: [LineKind; 4] = [Self::Post, Self::Answer, Self::Agent, Self::User];
+    /// A message's kind, fixed when it is filed: a post when its sender is
+    /// a channel's address, an answer when its recipient is, between the
+    /// user and a session, or between two sessions.
+    pub fn of(
+        sender: &SessionId,
+        recipient: &SessionId,
+        sender_is_channel: bool,
+        recipient_is_channel: bool,
+    ) -> Self {
+        if sender_is_channel {
+            Self::Post
+        } else if recipient_is_channel {
+            Self::Answer
+        } else if sender.provider == Provider::User || recipient.provider == Provider::User {
+            Self::User
+        } else {
+            Self::Agent
+        }
+    }
 }
 
 /// Which lines a page shows (M-5).
@@ -35,6 +55,10 @@ pub enum Kind {
     Agents,
 }
 impl Kind {
+    /// The line kinds this filter reads.
+    pub fn kinds(self) -> impl Iterator<Item = LineKind> {
+        LineKind::ALL.into_iter().filter(move |k| self.admits(*k))
+    }
     pub fn admits(self, line: LineKind) -> bool {
         match self {
             Self::Both => true,
@@ -57,6 +81,10 @@ pub enum StreamKind {
     Posts,
 }
 impl StreamKind {
+    /// The line kinds this filter reads.
+    pub fn kinds(self) -> impl Iterator<Item = LineKind> {
+        LineKind::ALL.into_iter().filter(move |k| self.admits(*k))
+    }
     pub fn admits(self, line: LineKind) -> bool {
         match self {
             Self::All => true,
@@ -99,11 +127,7 @@ pub fn placements(
     if let Some(project) = channel_of(recipient) {
         return vec![at(project, LineKind::Answer)];
     }
-    let kind = if sender.provider == Provider::User || recipient.provider == Provider::User {
-        LineKind::User
-    } else {
-        LineKind::Agent
-    };
+    let kind = LineKind::of(sender, recipient, false, false);
     let party = |id: &SessionId| {
         (id.provider != Provider::User)
             .then(|| project_of(id))
@@ -134,15 +158,17 @@ pub fn placements(
 pub type Key = (u64, u64, Uuid);
 
 /// The keys a page is read from, by channel, by session and by recorded
-/// project (design section 2). A message is filed under every set it may
-/// show from; a page checks each candidate's placements at read time. A
-/// channel post's copy and an answer to a post are also filed under their
-/// session, for that session's stream (M-20).
+/// project (design section 2), the session and recorded sets also by line
+/// kind, so a filtered view reads only what it can show (AC-6). A message
+/// is filed under every set it may show from; a page checks each
+/// candidate's placements at read time. A channel post's copy and an
+/// answer to a post are also filed under their session, for that session's
+/// stream (M-20).
 #[derive(Debug, Clone, Default)]
 pub struct Index {
     by_channel: BTreeMap<String, BTreeSet<Key>>,
-    by_party: BTreeMap<String, BTreeSet<Key>>,
-    by_recorded: BTreeMap<String, BTreeSet<Key>>,
+    by_party: BTreeMap<(String, LineKind), BTreeSet<Key>>,
+    by_recorded: BTreeMap<(String, LineKind), BTreeSet<Key>>,
     keys: BTreeMap<Uuid, Key>,
 }
 impl Index {
@@ -156,22 +182,23 @@ impl Index {
         channel_of: &dyn Fn(&SessionId) -> Option<String>,
     ) {
         self.keys.insert(key.2, key);
-        let channel = channel_of(sender).or_else(|| channel_of(recipient));
+        let (from, to) = (channel_of(sender), channel_of(recipient));
+        let kind = LineKind::of(sender, recipient, from.is_some(), to.is_some());
         for party in [sender, recipient] {
             if party.provider != Provider::User {
                 self.by_party
-                    .entry(party.to_string())
+                    .entry((party.to_string(), kind))
                     .or_default()
                     .insert(key);
             }
         }
-        if let Some(project) = channel {
+        if let Some(project) = from.or(to) {
             self.by_channel.entry(project).or_default().insert(key);
             return;
         }
         if let Some(project) = recorded {
             self.by_recorded
-                .entry(project.to_owned())
+                .entry((project.to_owned(), kind))
                 .or_default()
                 .insert(key);
         }
@@ -179,27 +206,45 @@ impl Index {
     pub fn key(&self, id: &Uuid) -> Option<Key> {
         self.keys.get(id).copied()
     }
-    /// The set a session's stream reads (M-20): every message it sent or
-    /// received, channel copies included.
-    pub fn session_source(&self, session: &str) -> Vec<&BTreeSet<Key>> {
-        self.by_party.get(session).into_iter().collect()
+    /// The sets a session's stream reads (M-20): the messages of `kind` it
+    /// sent or received, channel copies included.
+    pub fn session_source(&self, session: &str, kind: StreamKind) -> Vec<&BTreeSet<Key>> {
+        kind.kinds()
+            .filter_map(|k| self.by_party.get(&(session.to_owned(), k)))
+            .collect()
     }
-    /// The sets a page of `project` reads: its channel, its recorded
-    /// messages, and each of `sessions` (the project's sessions, or the
-    /// filtered ones).
+    /// The sets a page of `project` reads for `kind`. With a session
+    /// filter, only those sessions' sets of the kinds shown: every line a
+    /// filter admits has a selected session as a party. Without one, the
+    /// channel's posts, its recorded messages and each of `sessions` (the
+    /// project's sessions) for the other kinds.
     pub fn sources<'a>(
         &'a self,
         project: &str,
         sessions: &[String],
+        filtered: bool,
         kind: Kind,
     ) -> Vec<&'a BTreeSet<Key>> {
         let mut out = Vec::new();
-        if kind != Kind::Agents {
+        if filtered {
+            for session in sessions {
+                out.extend(
+                    kind.kinds()
+                        .filter_map(|k| self.by_party.get(&(session.clone(), k))),
+                );
+            }
+            return out;
+        }
+        if kind.admits(LineKind::Post) {
             out.extend(self.by_channel.get(project));
         }
-        if kind != Kind::Posts {
-            out.extend(self.by_recorded.get(project));
-            out.extend(sessions.iter().filter_map(|s| self.by_party.get(s)));
+        for k in kind.kinds().filter(|k| !k.is_post()) {
+            out.extend(self.by_recorded.get(&(project.to_owned(), k)));
+            out.extend(
+                sessions
+                    .iter()
+                    .filter_map(|s| self.by_party.get(&(s.clone(), k))),
+            );
         }
         out
     }
