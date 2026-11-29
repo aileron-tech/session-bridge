@@ -263,6 +263,9 @@ pub fn create(
         priority: new.priority.unwrap_or(i64::from(number)),
         created_at: at,
         updated_at: at,
+        kind: super::release::Kind::Issue,
+        version: None,
+        release: None,
         history: vec![Change {
             at,
             who,

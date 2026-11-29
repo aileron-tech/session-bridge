@@ -161,6 +161,9 @@ fn create(sender: &str, title: &str, owner: Option<&str>) -> Request {
         requirements: vec!["REQ-043".into()],
         priority: None,
         note: "found in QA".into(),
+        kind: None,
+        version: None,
+        release: None,
     }
 }
 fn moving(
@@ -257,7 +260,7 @@ async fn sessions_track_issues_in_their_own_project() {
     assert_eq!(qa["history"][3]["who"]["name"], REVIEWER);
 
     // Rows and the table, and a ranked search with a snippet.
-    let Reply::IssueList { rows, table } = s
+    let Reply::IssueList { rows, table, .. } = s
         .node
         .rpc(Request::ListIssues {
             sender: s.dev.clone(),
@@ -267,6 +270,8 @@ async fn sessions_track_issues_in_their_own_project() {
             include_closed: false,
             query: Some("cart".into()),
             limit: None,
+            kind: None,
+            release: None,
         })
         .await
     else {

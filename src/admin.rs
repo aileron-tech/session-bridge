@@ -511,7 +511,8 @@ mod tests {
         let project = std::path::PathBuf::from("/w/shop");
         assert!(allowed(&Request::Issues {
             project: project.clone(),
-            include_closed: true
+            include_closed: true,
+            release: None,
         }));
         assert!(allowed(&Request::Issue {
             project: project.clone(),

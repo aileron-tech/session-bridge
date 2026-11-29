@@ -161,6 +161,9 @@ impl Control {
                 requirements,
                 priority,
                 note,
+                kind: _,
+                version: _,
+                release: _,
             } => {
                 let session = caller(&live, &sender)?;
                 let folder = project_store::spell(&session.cwd)?;
@@ -205,6 +208,7 @@ impl Control {
                 requirements,
                 priority,
                 note,
+                release: _,
             } => {
                 let session = caller(&live, &sender)?;
                 let folder = project_store::spell(&session.cwd)?;
@@ -285,6 +289,8 @@ impl Control {
                 include_closed,
                 query,
                 limit,
+                kind: _,
+                release: _,
             } => {
                 let session = caller(&live, &sender)?;
                 let folder = project_store::spell(&session.cwd)?;
@@ -327,6 +333,7 @@ impl Control {
                 Ok(Reply::IssueList {
                     table: board::table(&rows),
                     rows,
+                    releases: Vec::new(),
                 })
             }
             Request::ShowIssue { sender, number } => {
@@ -341,6 +348,7 @@ impl Control {
             Request::Issues {
                 project,
                 include_closed,
+                release: _,
             } => self.board(&project, include_closed).await,
             Request::UserMoveIssue {
                 project,

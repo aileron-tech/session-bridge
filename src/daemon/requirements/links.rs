@@ -124,6 +124,9 @@ mod tests {
             created_at: 0,
             updated_at: 0,
             history: vec![],
+            kind: Default::default(),
+            version: None,
+            release: None,
         }
     }
     fn id(n: u32) -> ReqId {

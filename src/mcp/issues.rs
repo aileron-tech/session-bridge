@@ -116,6 +116,9 @@ impl SessionBridge {
             requirements: args.requirements,
             priority: args.priority,
             note: args.note,
+            kind: None,
+            version: None,
+            release: None,
         })
         .await
     }
@@ -142,6 +145,7 @@ impl SessionBridge {
             requirements: args.requirements,
             priority: args.priority,
             note: args.note,
+            release: None,
         })
         .await
     }
@@ -182,6 +186,8 @@ impl SessionBridge {
             include_closed: args.include_closed,
             query: args.query,
             limit: args.limit,
+            kind: None,
+            release: None,
         })
         .await
     }

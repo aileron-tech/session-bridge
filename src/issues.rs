@@ -3,6 +3,7 @@
 //! store (`issues::store`) applies a checked change in one transaction.
 pub mod board;
 pub mod fields;
+pub mod release;
 pub mod store;
 pub mod view;
 
@@ -75,6 +76,15 @@ pub struct Issue {
     pub created_at: u64,
     pub updated_at: u64,
     pub history: Vec<Change>,
+    /// An issue or a release card (REQ-052); set at creation.
+    #[serde(default, skip_serializing_if = "release::Kind::is_issue")]
+    pub kind: release::Kind,
+    /// A release card's version (REQ-052).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<release::Version>,
+    /// The release an issue is linked to, by its version (REQ-052).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<release::Version>,
 }
 impl Issue {
     /// The version a page move carries: the history length (AC-24).
