@@ -23,6 +23,9 @@ jobs:
         run: cargo test --locked --test messaging --test peer_auth -- --test-threads=1
       - name: LAN discovery, pairing and admin tests
         run: cargo test --locked --test lan --test lan_messaging --test admin_messaging --test shell_daemon --test update --test remote --test spawn --test usage --test codex_wake
+      - name: Remaining suites (check branch only, not for merge)
+        if: runner.os == 'macOS'
+        run: cargo test --locked --no-fail-fast --test attachments --test editing --test issues --test phone_plain --test phone --test requirements --test trace --test workflow --test working_on
   ui:
     # The admin page end to end (qa/, headless Chrome, a test bridge with
     # stand-in agents). Observe mode: it reports but does not block yet; the
