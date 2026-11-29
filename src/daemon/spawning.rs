@@ -440,6 +440,8 @@ impl Control {
                             name: pending.name.clone(),
                             prompt: pending.prompt.clone(),
                             last_seen: now,
+                            client_pid: None,
+                            closed_at: None,
                         })),
                     },
                 );
