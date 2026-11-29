@@ -209,7 +209,7 @@ HTTPS by the laptop's LAN address under a pinned per-bridge root to LAN sources 
 root also downloadable over plain HTTP; a phone pairs with a one-time code and the laptop's confirmation, signs in with
 its key, calls only the phone allowlist (never root, no local paths), has a repeated client_id
 answered once and a reused one refused (also on the admin page), and is shut out after unpairing
-and when phone access is turned off. */
+and when phone access is turned off. REQ-051: AC-13: the app's policy shows images only from itself or blobs. */
 #[tokio::test]
 async fn phone_pairs_signs_in_and_calls_the_allowlist() {
     let Some(lan) = lan_address() else {
@@ -299,6 +299,8 @@ async fn phone_pairs_signs_in_and_calls_the_allowlist() {
             .contains("content-security-policy: default-src 'none'"),
         "{head}"
     );
+    // REQ-051 AC-13: images only from the page or blobs of the bridge's bytes.
+    assert!(head.contains("img-src 'self' blob:;"), "{head}");
     let (status, _, _) = phone
         .raw("GET", "/", &format!("{host}:{port}"), &Value::Null)
         .await;

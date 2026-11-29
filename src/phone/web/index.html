@@ -67,11 +67,26 @@
       <form id="composer" class="composer">
         <p id="waiting-note" class="hint" hidden></p>
         <p id="send-state" class="hint" role="status" hidden></p>
+        <ul id="attach-list" class="attach-list" aria-label="Images to send" hidden></ul>
+        <button type="button" id="attach-button" class="secondary attach-button" aria-describedby="attach-note">Photo</button>
+        <input type="file" id="attach-input" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
         <label for="composer-text" class="visually-hidden">Message</label>
-        <textarea id="composer-text" rows="2" required placeholder="Message"></textarea>
-        <button type="submit">Send</button>
+        <textarea id="composer-text" rows="2" placeholder="Message"></textarea>
+        <button type="submit" id="send-button">Send</button>
+        <p id="attach-note" class="hint attach-note">Up to 4 images. Agents read what an image shows as your words.</p>
+        <p id="attach-remote" class="hint attach-note" hidden></p>
+        <p id="attach-blocked" class="hint attach-note" hidden>Remove the images that did not upload.</p>
+        <p id="send-off" class="hint attach-note" hidden>Sending as you is off for this phone; turn it on in the admin page's Phones tab.</p>
       </form>
     </section>
+    <dialog id="image-viewer" class="viewer" aria-labelledby="image-viewer-title" closedby="any">
+      <div class="viewer__bar">
+        <h2 id="image-viewer-title" class="viewer__title"></h2>
+        <form method="dialog"><button type="submit" class="secondary">Close</button></form>
+      </div>
+      <p id="image-viewer-state" class="hint" role="status"></p>
+      <img id="image-viewer-img" class="viewer__img" alt="" hidden>
+    </dialog>
 
     <section id="cron" class="pane" hidden aria-labelledby="cron-title">
       <h2 id="cron-title">Schedules</h2>
