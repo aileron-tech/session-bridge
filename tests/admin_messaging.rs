@@ -246,6 +246,7 @@ async fn only_the_admin_page_writes_as_the_user() {
             team_report: false,
             attachments: Vec::new(),
             attached: Vec::new(),
+            post: None,
         })
         .await;
     assert!(
