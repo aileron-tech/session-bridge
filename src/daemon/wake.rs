@@ -475,7 +475,7 @@ mod tests {
         }
     }
 
-    /* REQ-032: #64: Codex takes queued input within a second, so a sweep
+    /* REQ-032: A-1 AC-1: Codex takes queued input within a second, so a sweep
     may never see a message's item: a post whose recorded item is absent
     from a successful read is taken at once; one whose item is still queued
     is not; a post without a recorded item still needs to be seen first. */
@@ -542,7 +542,7 @@ mod tests {
         );
     }
 
-    /* REQ-032, REQ-046: #64: an edited message re-queued as a new item is
+    /* REQ-032, REQ-046: A-1 AC-2: an edited message re-queued as a new item is
     not taken while its new item is queued; its old item leaving is reported
     by the old id, which no longer applies to the message. */
     #[test]
