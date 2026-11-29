@@ -343,6 +343,7 @@ impl Control {
                 result,
                 evidence,
                 commit,
+                assign: _,
             } => {
                 let folder = project_store::spell(&project)?;
                 anyhow::ensure!(

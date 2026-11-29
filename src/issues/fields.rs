@@ -29,6 +29,43 @@ pub struct NewIssue {
     pub note: String,
 }
 
+/// Assignees a page move sets with the move (REQ-048 A-1, D-11): a name
+/// sets, `null` clears, an absent field stays.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Assignees {
+    #[serde(
+        default,
+        deserialize_with = "given",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub owner: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "given",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reviewer: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "given",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub qa_owner: Option<Option<String>>,
+}
+impl Assignees {
+    pub fn is_empty(&self) -> bool {
+        self == &Assignees::default()
+    }
+}
+/// A field that is present: `null` is `Some(None)`, not absent.
+fn given<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    serde::Deserialize::deserialize(deserializer).map(Some)
+}
+
 /// An edit: each field given is replaced; `Some(None)` clears a session
 /// field or `waits_for`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
