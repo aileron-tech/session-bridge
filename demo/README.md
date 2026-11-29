@@ -81,6 +81,18 @@ docker compose -f demo/compose.yml down --rmi local     # containers, network, i
 
 The demo uses no volumes; all state ends with its containers.
 
+## Feature screenshots without Docker
+
+`demo/media/features.sh` (bun, ffmpeg, Google Chrome) refreshes the README
+media of the newer features: the Issues board with assignees, an issue, the
+workflow graph, the Requirements tab and a requirement's trace, and the
+Restart dialog, plus `features.mp4` and `features.gif`. It starts its own
+bridge (`SB_BIN`, default `target/debug/session-bridge`) with a separate
+HOME and SESSION_BRIDGE_STATE under `/tmp` and stand-in sessions, seeds an
+invented shop project, and drives headless Chrome; nothing is read from
+this machine's bridge. `bun demo/media/features.ts issues workflow` retakes
+single shots into `$MEDIA_OUT/shots`.
+
 ## How the stand-ins work
 
 - `agents/agent.py --kind claude` writes `~/.claude/sessions/<pid>.json` and

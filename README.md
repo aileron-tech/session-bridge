@@ -8,7 +8,8 @@ your laptops, remote hosts and your phone.
 
 [Watch the 40-second demo (MP4)](docs/media/demo.mp4). The demo runs three
 simulated machines in Docker ([demo/](demo/README.md)) with scripted stand-in
-agents.
+agents. [Watch the issues, workflow, requirements and restart tour
+(MP4)](docs/media/features.mp4).
 
 ## Features
 
@@ -58,6 +59,12 @@ agents.
 | ![Session waiting for its user](docs/media/waiting.png) | ![Usage](docs/media/usage.png) |
 | **Scheduled posts** | **Session: Kickoff, Send role and Close** |
 | ![Cron tab](docs/media/cron.png) | ![Session](docs/media/session.png) |
+| **Issues: lanes, assignees and their live state** | **An issue: criteria, history and its moves** |
+| ![Issues tab](docs/media/issues.png) | ![Issue](docs/media/issue.png) |
+| **Workflow: states and moves as a graph** | **Restart a session with new arguments** |
+| ![Workflow](docs/media/workflow.png) | ![Restart dialog](docs/media/restart.png) |
+| **Requirements with the trace's gaps** | **A requirement: its issues and tests** |
+| ![Requirements tab](docs/media/requirements.png) | ![Requirement and its trace](docs/media/trace.png) |
 | **Phone: iPhone install page** | **Phone app: a channel** |
 | <img src="docs/media/phone-install.png" alt="iPhone install page" width="300"> | <img src="docs/media/phone-app.png" alt="Phone app channel" width="300"> |
 
