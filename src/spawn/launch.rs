@@ -167,6 +167,29 @@ pub fn restarting(until: Option<u64>, now: u64) -> bool {
     until.is_some_and(|until| now < until)
 }
 
+/// Why ending a session for its restart failed (R-4, D-6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StopFailure {
+    /// It ignored SIGTERM for 10 s.
+    DidNotExit,
+    /// Signalling or watching it failed, with the cause.
+    Other(String),
+}
+
+/// What a restart whose stop failed says, saying "nothing else was
+/// changed" once: still running, it was not restarted; ended anyway, it
+/// did not restart. Pure.
+pub fn stop_failure_text(name: &str, still_alive: bool, failure: &StopFailure) -> String {
+    match (still_alive, failure) {
+        (true, StopFailure::DidNotExit) => RestartRefusal::DidNotExit(name.to_owned()).to_string(),
+        (true, StopFailure::Other(cause)) => {
+            format!("{name} was not restarted; nothing else was changed: {cause}")
+        }
+        (false, StopFailure::DidNotExit) => format!("{name} ended and did not restart"),
+        (false, StopFailure::Other(cause)) => format!("{name} ended and did not restart: {cause}"),
+    }
+}
+
 /// How long the page is told that a restart did not come back (M-2).
 pub const FAILED_SHOWN_SECS: u64 = 600;
 /// The listed status of a session whose restart did not come back (M-2).

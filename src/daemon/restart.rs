@@ -9,7 +9,10 @@ use crate::{
     protocol::Reply,
     spawn::{
         self, Agent, choice,
-        launch::{LaunchRecord, RestartRefusal, Resume, ResumeLaunch, restart_pick},
+        launch::{
+            LaunchRecord, RestartRefusal, Resume, ResumeLaunch, StopFailure, restart_pick,
+            stop_failure_text,
+        },
         process,
         service::Launch,
     },
@@ -262,14 +265,15 @@ impl Control {
         .await;
         if let Err(e) = stopped {
             self.events.send(cancel()).await?;
-            return Err(if crate::discovery::is_alive(target.pid) {
-                e.context(format!(
-                    "{} was not restarted; nothing else was changed",
-                    target.name
-                ))
-            } else {
-                e.context(format!("{} ended and did not restart", target.name))
-            });
+            let failure = match e.downcast_ref::<RestartRefusal>() {
+                Some(RestartRefusal::DidNotExit(_)) => StopFailure::DidNotExit,
+                _ => StopFailure::Other(format!("{e:#}")),
+            };
+            anyhow::bail!(stop_failure_text(
+                &target.name,
+                crate::discovery::is_alive(target.pid),
+                &failure
+            ));
         }
 
         let token = Uuid::new_v4();

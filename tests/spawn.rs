@@ -1286,11 +1286,8 @@ async fn the_user_restarts_a_started_session() {
     let (_, kept) = page
         .call(serde_json::json!({"method": "user_restart", "session_id": stubborn.session_id, "pid": stubborn_pid, "role": "stubborn"}))
         .await;
-    assert!(
-        kept["message"]
-            .as_str()
-            .unwrap()
-            .contains("did not exit within 10 s"),
+    assert_eq!(
+        kept["message"], "mono-stubborn-1 did not exit within 10 s; nothing else was changed",
         "{kept}"
     );
     assert!(discovery::is_alive(stubborn_pid));

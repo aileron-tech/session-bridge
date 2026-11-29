@@ -189,3 +189,32 @@ fn a_restart_keeps_only_picks_made_at_the_start() {
     .unwrap();
     assert_eq!(Chosen::of(&choice).0, Some(picked("mine", Source::Spawn)));
 }
+
+/* REQ-049: AC-8, D-6: a restart whose session ignores SIGTERM says once
+that nothing else was changed; another failed stop names its cause; a
+session that ended anyway says it did not restart. */
+#[test]
+fn a_failed_stop_says_nothing_else_was_changed_once() {
+    let stubborn = stop_failure_text("mono-qa-1", true, &StopFailure::DidNotExit);
+    assert_eq!(
+        stubborn,
+        "mono-qa-1 did not exit within 10 s; nothing else was changed"
+    );
+    assert_eq!(stubborn.matches("nothing else was changed").count(), 1);
+    assert_eq!(
+        stop_failure_text(
+            "mono-qa-1",
+            true,
+            &StopFailure::Other("No such process".into())
+        ),
+        "mono-qa-1 was not restarted; nothing else was changed: No such process"
+    );
+    assert_eq!(
+        stop_failure_text("mono-qa-1", false, &StopFailure::DidNotExit),
+        "mono-qa-1 ended and did not restart"
+    );
+    assert_eq!(
+        stop_failure_text("mono-qa-1", false, &StopFailure::Other("gone".into())),
+        "mono-qa-1 ended and did not restart: gone"
+    );
+}
