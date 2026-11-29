@@ -718,3 +718,26 @@ button.assignee:focus-visible { outline: 2px solid var(--accent); outline-offset
 .restart__prompt textarea { width: 100%; resize: vertical; font: inherit; }
 .restart__status { font-size: 13px; color: var(--muted); }
 .restart__status:empty { display: none; }
+
+/* Assignment rules and the release mark (REQ-048 A-1): rule lines in a
+   state's row, the tag over a state, the move dialog's assignees. */
+.wf-rules { display: grid; gap: 4px; margin-top: 6px; justify-items: start; }
+.wf-rule { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.wf-rule select { width: auto; }
+.wf-rule[data-error] select, .wf-rule[data-error] .wf-rule__summary { border-color: var(--bad); }
+.wf-rule__roles { position: relative; }
+.wf-rule__summary { cursor: pointer; padding: 3px 8px; border: 1px solid var(--field); border-radius: 6px; font-size: 12px; list-style: none; white-space: nowrap; }
+.wf-rule__summary::-webkit-details-marker { display: none; }
+.wf-rule__summary::after { content: " \25BE"; color: var(--muted); }
+.wf-rule__roles[open] .wf-rule__summary { border-color: var(--accent); }
+.wf-rule__roles[open] { z-index: 2; }
+.wf-rule__roles > .wf-rule__role { display: flex; gap: 6px; align-items: center; padding: 2px 8px; font-size: 12px; background: var(--panel); white-space: nowrap; }
+.wf-rule__roles[open] > .wf-rule__role:last-child { padding-bottom: 6px; }
+.wf-rule__problem:empty { display: none; }
+.wf-rule[data-warning]:not([data-error]) .wf-rule__problem { color: var(--warn); }
+.wf-rules__add { font-size: 12px; }
+.wf-editor__tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.wf-tag--rules { fill: var(--role); font-weight: 600; }
+.wf__move--state .wf__pair { font-weight: 600; }
+.issue-move__assign { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr)); }
+.issue-move__assign[hidden] { display: none; }
