@@ -7,6 +7,14 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Changes
 
+- Issues tab List: switch the Issues tab between Board and List. The List
+  holds every issue, closed and released ones included, with its number,
+  title, state, owner, reviewer, QA owner, requirements, release and last
+  change. Search it as `list_issues` searches, narrow it by state, owner
+  and requirement, sort any column both ways, and page through it 100 rows
+  at a time; the page address keeps the view, search, filters and sort. A
+  row opens its issue, and the link under the board opens the finished
+  issues in the List, newest first.
 - The Issues and Requirements tabs keep what they show in the page address
   (project, filters and the open issue or requirement), so a reload or a
   shared link opens the same view and Back and Forward step through views.
