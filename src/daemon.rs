@@ -235,6 +235,7 @@ impl Control {
             request,
             Request::Issues { .. }
                 | Request::Issue { .. }
+                | Request::IssueRows { .. }
                 | Request::UserMoveIssue { .. }
                 | Request::UserCreateRelease { .. }
         ) {
@@ -833,6 +834,7 @@ impl Control {
             | Request::ShowIssue { .. }
             | Request::Issues { .. }
             | Request::Issue { .. }
+            | Request::IssueRows { .. }
             | Request::UserMoveIssue { .. }
             | Request::UserCreateRelease { .. }
             | Request::Workflow { .. }
@@ -2401,6 +2403,7 @@ impl Bridge {
             | Request::ShowIssue { .. }
             | Request::Issues { .. }
             | Request::Issue { .. }
+            | Request::IssueRows { .. }
             | Request::UserMoveIssue { .. }
             | Request::UserCreateRelease { .. }
             | Request::Workflow { .. }

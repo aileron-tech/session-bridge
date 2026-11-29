@@ -74,6 +74,7 @@ pub fn phone_allowed(request: &Request) -> bool {
         | Request::ShowIssue { .. }
         | Request::Issues { .. }
         | Request::Issue { .. }
+        | Request::IssueRows { .. }
         | Request::UserMoveIssue { .. }
         | Request::UserCreateRelease { .. }
         | Request::Workflow { .. }
