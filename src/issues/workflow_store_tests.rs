@@ -220,7 +220,7 @@ fn migrates_a_v1_database_unchanged() {
     drop(v1);
 
     let mut store = IssueStore::open(dir.path()).unwrap();
-    assert_eq!(user_version(&store.db), 3);
+    assert_eq!(user_version(&store.db), 4, "v2, v3, then the goal table");
     assert_eq!(dump(&store.db), before);
     let found: Vec<u32> = store
         .search("quokka wombat started", &board::Filter::default(), 20)
@@ -274,7 +274,7 @@ fn migrates_a_v1_database_unchanged() {
     );
     drop(store);
     let again = IssueStore::open(dir.path()).unwrap();
-    assert_eq!(user_version(&again.db), 3);
+    assert_eq!(user_version(&again.db), 4);
     assert_eq!(again.get(4).unwrap().history.len(), 2);
 }
 
