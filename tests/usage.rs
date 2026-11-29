@@ -287,4 +287,65 @@ mod local {
         std::fs::set_permissions(&records, std::fs::Permissions::from_mode(0o700)).unwrap();
         a.stop().await;
     }
+
+    /* REQ-015: A-1 D-1 (#78): a session the bridge took in by a refresh,
+    before its background discovery read it, stays listed with the others
+    while the records then cannot be read. */
+    #[tokio::test]
+    async fn keeps_a_refreshed_session_while_discovery_fails() {
+        let sockets = tempfile::Builder::new()
+            .prefix("sb-us-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let path = sockets.path().join("a.sock");
+        let _inbox = tokio::net::UnixListener::bind(&path).unwrap();
+        let mut a = Node::new("a", Some(&path));
+        a.start().await;
+        let page = AdminPage::open(&a).await;
+        let listed = |reply: &Value, id: &str| {
+            reply["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["session_id"] == id)
+        };
+
+        // A second session starts; listing as it makes the bridge refresh
+        // at once, ahead of the next background round.
+        let records = a.home.path().join(".claude/sessions");
+        let second = uuid::Uuid::new_v4();
+        let other = sockets.path().join("b.sock");
+        let _other = tokio::net::UnixListener::bind(&other).unwrap();
+        let record = json!({
+            "pid": std::process::id(),
+            "sessionId": second,
+            "cwd": format!("/work/{}", common::PROJECT),
+            "messagingSocketPath": other,
+            "name": "b-session",
+            "status": "idle",
+            "kind": "interactive"
+        });
+        std::fs::write(records.join("b.json"), record.to_string()).unwrap();
+        let second = format!("claude:{second}");
+        let reply = page
+            .ok(json!({"method": "list", "sender": second, "project": null}))
+            .await;
+        assert!(listed(&reply, &second), "{reply}");
+
+        std::fs::set_permissions(&records, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(
+            std::fs::read_dir(&records).map(|_| ()).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied,
+            "the records must be unreadable for this test"
+        );
+        // More than one background round (every 3 s) fails meanwhile.
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        let reply = page
+            .ok(json!({"method": "list", "sender": null, "project": null}))
+            .await;
+        assert!(listed(&reply, &a.session), "{reply}");
+        assert!(listed(&reply, &second), "{reply}");
+        std::fs::set_permissions(&records, std::fs::Permissions::from_mode(0o700)).unwrap();
+        a.stop().await;
+    }
 }

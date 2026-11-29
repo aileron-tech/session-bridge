@@ -1580,6 +1580,9 @@ pub async fn run(config: Config) -> Result<()> {
                 },
                 Event::RemoteSeen(sessions)=>if let Err(e)=bridge.remember_remote(sessions){eprintln!("Could not record remote sessions: {e:#}");},
                 Event::Discovered(round)=>{
+                    // A failed part keeps what the bridge took in last, which
+                    // a refresh may have made newer than the watcher's (#78).
+                    let round=round.retain(&bridge.last_round(),&discovery::is_alive);
                     log_round(&round,false);
                     if round.any_read() && let Err(e)=bridge.apply(round).await {eprintln!("Applying discovered sessions failed: {e:#}");}
                 },
