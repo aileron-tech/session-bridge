@@ -35,6 +35,10 @@ pub struct Envelope {
     /// the message can be taken out of that queue to edit it (REQ-046).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_item: Option<String>,
+    /// The Codex queue store (`queue_<n>.sqlite`) that item was added to
+    /// (REQ-032 A-1 C-1): its absence counts only in that same store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_store: Option<u32>,
 }
 /// A text the user replaced, and when.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -429,6 +433,7 @@ mod tests {
             edited: false,
             previous: Vec::new(),
             codex_item: None,
+            codex_store: None,
         };
         store.save(&e).unwrap();
         drop(store);
@@ -456,6 +461,7 @@ mod tests {
             edited: false,
             previous: Vec::new(),
             codex_item: None,
+            codex_store: None,
         }
     }
     /* REQ-039: History is one JSONL file, appended per save; the last line of
@@ -794,6 +800,7 @@ mod tests {
                 edited: false,
                 previous: Vec::new(),
                 codex_item: None,
+                codex_store: None,
             })
             .collect();
         for envelope in &sent {

@@ -799,6 +799,8 @@ function renderThread() {
       const text = multiple && fromYou ? `${delivery.label}: ${state}` : state;
       const badge = element("span", `state state--${tones[delivery.delivery.state] ?? "muted"} msg__state`, text);
       if (delivery.delivery.reason) badge.title = delivery.delivery.reason;
+      // REQ-032 A-1 C-3: for Codex, delivered means taken from its queue.
+      else if (delivery.codex && delivery.delivery.state === "delivered") badge.title = "taken from the session's queue, not proof of reading";
       head.append(badge);
     }
     // REQ-046: the user's own messages can be edited or deleted while
@@ -1068,7 +1070,7 @@ function groupPosts(messages) {
   for (const m of messages) {
     // Each copy keeps what a change needs (REQ-046): its id, version and
     // whether it can change.
-    const delivery = { label: m.recipient_label, delivery: m.delivery, message_id: m.message_id, version: m.version, change: m.change, edited: !!m.edited };
+    const delivery = { label: m.recipient_label, delivery: m.delivery, codex: m.recipient.provider === "codex", message_id: m.message_id, version: m.version, change: m.change, edited: !!m.edited };
     const key = m.channel ? `${address(m.sender)}|${m.message}` : null;
     const post = key ? posts.get(key) : null;
     if (post && m.created_at - post.created_at <= 5) {

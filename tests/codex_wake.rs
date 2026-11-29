@@ -1100,3 +1100,77 @@ async fn a_conflict_after_a_take_keeps_the_taken_copy() {
     .await;
     s.node.stop().await;
 }
+
+/* REQ-032: A-1 AC-3: Codex takes a queued message within a second, before
+any sweep sees it in its queue: the bridge's own queue call returned the
+item, the item is absent from the same store at the next sweep, so the
+message becomes delivered and the sender's receipt says so. */
+#[tokio::test]
+async fn a_message_codex_took_at_once_becomes_delivered() {
+    // A Claude session of the node sends: its inbox listens.
+    let sockets = tempfile::Builder::new()
+        .prefix("sb-wk-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let dir = sockets.path().join("inboxes");
+    session_bridge::store::ensure_private_dir(&dir).unwrap();
+    let inbox = dir.join("a.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&inbox).unwrap();
+    fs::set_permissions(&inbox, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut s = setup(Some(&inbox));
+    let _requests = app_server(
+        &s.codex_home
+            .join("app-server-control/app-server-control.sock"),
+        agreeing,
+    );
+    // Codex's queue store exists and is empty: whatever is queued is taken.
+    codex_queue_ids(&s.codex_home, &s.thread, &[]);
+    s.node.start().await;
+    let page = AdminPage::open(&s.node).await;
+    let session = format!("codex:{}", s.thread);
+    wait_for_session(&page, &session).await;
+    let sent = s
+        .node
+        .rpc(Request::Send {
+            sender: s.node.session.clone(),
+            session_id: session.clone(),
+            message: "Taken at once".into(),
+            project: None,
+        })
+        .await;
+    let Reply::Receipt { receipt } = sent else {
+        panic!("{sent:?}")
+    };
+    assert_eq!(receipt.delivery, session_bridge::domain::Delivery::Queued);
+    // The sweep runs 30 s after the bridge started.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(50);
+    loop {
+        let listed = s
+            .node
+            .rpc(Request::List {
+                sender: Some(s.node.session.clone()),
+                project: None,
+            })
+            .await;
+        let Reply::Sessions {
+            recent_messages, ..
+        } = listed
+        else {
+            panic!("{listed:?}")
+        };
+        let mine = recent_messages
+            .iter()
+            .find(|r| r.message_id == receipt.message_id)
+            .expect("the receipt is listed");
+        if mine.delivery == session_bridge::domain::Delivery::Delivered {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "still {:?} after the sweep",
+            mine.delivery
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    s.node.stop().await;
+}

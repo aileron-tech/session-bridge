@@ -176,6 +176,7 @@ mod tests {
             edited: false,
             previous: Vec::new(),
             codex_item: None,
+            codex_store: None,
         }
     }
 

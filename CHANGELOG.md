@@ -5,6 +5,11 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ## Unreleased
 
+### Fixes
+
+- A message to a Codex session now shows delivered once Codex takes it,
+  also when it took it within seconds (before, most stayed `queued`).
+
 ## 0.6.3 - 2026-11-29
 
 ### Fixes

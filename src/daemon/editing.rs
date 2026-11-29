@@ -177,6 +177,7 @@ impl Bridge {
             if done.taken.contains(&id) || matches!(op, Op::Save | Op::Cancel) {
                 // Its old queue item is gone; a new one is recorded on dispatch.
                 updated.codex_item = None;
+                updated.codex_store = None;
             }
             updated.delivery = next;
             self.store.save(&updated)?;
@@ -215,6 +216,7 @@ impl Bridge {
         let mut updated = message;
         updated.delivery = next;
         updated.codex_item = None;
+        updated.codex_store = None;
         self.store.save(&updated)?;
         self.messages.insert(id, updated);
         Ok(())

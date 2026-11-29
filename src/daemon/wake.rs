@@ -38,40 +38,69 @@ pub(super) struct QueuedPost {
     pub from_user: bool,
     pub scheduled: bool,
     pub text: String,
+    /// The item Codex printed when it queued this message (REQ-046), if
+    /// the bridge recorded one, and the queue store it went into.
+    pub codex_item: Option<String>,
+    pub codex_store: Option<u32>,
 }
 
 /// One thread's queued bridge messages: the user's own (id, created at),
-/// which may be started, and all of them, which are watched for delivery.
-type Watched = (Vec<(Uuid, u64)>, Vec<Uuid>);
+/// which may be started, and all of them with their recorded queue item,
+/// which are watched for delivery.
+type Watched = (Vec<(Uuid, u64)>, Vec<Post>);
+/// A watched message, its recorded queue item and that item's store.
+pub(super) type Post = (Uuid, Option<String>, Option<u32>);
 
-/// The bridge messages (`posts`, one thread's) that were seen in Codex's
-/// queue before (`seen`, as message and queued item) and are gone now: Codex
-/// took them into the session (REQ-032). A message never seen in the queue
-/// is not counted: absence alone proves nothing (no queue yet, removed
-/// elsewhere). Each answer names the queued item that left, so an outcome
-/// applies only while that item is still the message's own (REQ-046: an
-/// edited message is queued again as a new item). Updates `seen`.
+/// The bridge messages (`posts`, one thread's, with the queue item and
+/// store the bridge recorded for each) that Codex took into the session
+/// (REQ-032), from one successful read of its queue (`read`):
+/// - a post whose recorded item is not in the store it was added to: Codex
+///   took it, also when no read ever saw it there (Codex takes input within
+///   a second, #64; REQ-032 A-1 C-1). An item with no recorded store (queued
+///   before stores were recorded) counts only when the read store is the
+///   only one;
+/// - a post without a recorded item: only one seen in the queue before
+///   (`seen`) and gone now; absence alone proves nothing for it.
+///
+/// Each answer names the queued item that left, so an outcome applies only
+/// while that item is still the message's own (REQ-046: an edited message
+/// is queued again as a new item). Updates `seen`.
 pub(super) fn taken(
-    posts: &[Uuid],
+    posts: &[Post],
     seen: &mut BTreeSet<(Uuid, String)>,
-    queued: &[crate::codex_queue::QueuedItem],
+    read: &crate::codex_queue::QueueRead,
 ) -> Vec<(Uuid, String)> {
+    let queued = &read.items;
+    let same_store = |store: &Option<u32>| match store {
+        Some(store) => *store == read.store,
+        None => read.only_store,
+    };
     let present = |id: &Uuid, item: &str| {
         queued
             .iter()
             .any(|q| q.message_id == Some(*id) && q.id == item)
     };
-    let gone: Vec<(Uuid, String)> = seen
+    let watched = |id: &Uuid| posts.iter().any(|(p, _, _)| p == id);
+    let mut gone: Vec<(Uuid, String)> = seen
         .iter()
-        .filter(|(id, item)| posts.contains(id) && !present(id, item))
+        .filter(|(id, item)| watched(id) && !present(id, item))
         .cloned()
         .collect();
+    for (id, item, store) in posts {
+        if let Some(item) = item
+            && same_store(store)
+            && !queued.iter().any(|q| q.id == *item)
+            && !gone.iter().any(|(g, i)| g == id && i == item)
+        {
+            gone.push((*id, item.clone()));
+        }
+    }
     for pair in &gone {
         seen.remove(pair);
     }
     seen.extend(queued.iter().filter_map(|q| {
         let id = q.message_id?;
-        posts.contains(&id).then(|| (id, q.id.clone()))
+        watched(&id).then(|| (id, q.id.clone()))
     }));
     gone
 }
@@ -220,7 +249,9 @@ impl Control {
         let mut watched: BTreeMap<Uuid, Watched> = BTreeMap::new();
         for post in posts.iter().filter(|p| live.contains(&p.thread)) {
             let entry = watched.entry(post.thread).or_default();
-            entry.1.push(post.message_id);
+            entry
+                .1
+                .push((post.message_id, post.codex_item.clone(), post.codex_store));
             if post.from_user {
                 entry.0.push((post.message_id, post.created_at));
             }
@@ -231,7 +262,7 @@ impl Control {
             let (home, readers) = (self.codex_home.clone(), readers.clone());
             reads.spawn(async move {
                 let _turn = readers.acquire_owned().await;
-                let queued = crate::codex_queue::queue(&home, &thread).await;
+                let queued = crate::codex_queue::queue_read(&home, &thread).await;
                 (thread, (messages, all), queued)
             });
         }
@@ -242,12 +273,13 @@ impl Control {
             match tokio::time::timeout_at(deadline, reads.join_next()).await {
                 // Without a queue database nothing can be told about this thread.
                 Ok(Some(Ok((_, _, Ok(None))))) => {}
-                Ok(Some(Ok((thread, (messages, all), Ok(Some(queued)))))) => {
+                Ok(Some(Ok((thread, (messages, all), Ok(Some(read)))))) => {
                     outcomes.extend(
-                        taken(&all, seen, &queued)
+                        taken(&all, seen, &read)
                             .into_iter()
                             .map(|(id, item)| (id, Some(item), crate::domain::Delivery::Delivered)),
                     );
+                    let queued = read.items;
                     // Items Codex no longer holds need no record.
                     steered
                         .retain(|id, h| h.thread != thread || queued.iter().any(|q| q.id == *id));
@@ -430,6 +462,120 @@ mod tests {
     /* REQ-015: Of the user's scheduled posts with the same text in one
     thread, only the newest stays queued; posts the user typed, agents'
     posts and other threads are never collapsed. */
+    /// Posts with no recorded queue item: the seen-then-gone rule.
+    fn plain(ids: &[Uuid]) -> Vec<Post> {
+        ids.iter().map(|id| (*id, None, None)).collect()
+    }
+    /// A successful read of store 1, the only one.
+    fn read(items: &[crate::codex_queue::QueuedItem]) -> crate::codex_queue::QueueRead {
+        crate::codex_queue::QueueRead {
+            store: 1,
+            only_store: true,
+            items: items.to_vec(),
+        }
+    }
+
+    /* REQ-032: #64: Codex takes queued input within a second, so a sweep
+    may never see a message's item: a post whose recorded item is absent
+    from a successful read is taken at once; one whose item is still queued
+    is not; a post without a recorded item still needs to be seen first. */
+    #[test]
+    fn a_recorded_item_absent_from_the_queue_was_taken() {
+        let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let item = |id: &str, message: Uuid| crate::codex_queue::QueuedItem {
+            id: id.into(),
+            created_at_ms: 0,
+            text: String::new(),
+            message_id: Some(message),
+        };
+        let posts = [
+            (a, Some("q1".to_owned()), Some(1)),
+            (b, Some("q2".to_owned()), Some(1)),
+            (c, None, None),
+        ];
+        let mut seen = BTreeSet::new();
+        // The first read ever: q1 is already gone, q2 is queued, c unknown.
+        let queued = [item("q2", b)];
+        assert_eq!(
+            taken(&posts, &mut seen, &read(&queued)),
+            [(a, "q1".to_owned())]
+        );
+        // Taken once: a later read does not report it again from `seen`.
+        assert_eq!(taken(&posts[1..], &mut seen, &read(&queued)), []);
+        // c without a recorded item: absence alone proves nothing.
+        assert_eq!(taken(&[(c, None, None)], &mut seen, &read(&[])), []);
+        // q2 leaves: taken, reported once, by its own item.
+        assert_eq!(
+            taken(&posts[1..2], &mut seen, &read(&[])),
+            [(b, "q2".to_owned())]
+        );
+    }
+
+    /* REQ-032: A-1 AC-2, C-1: an item's absence counts only in the store it
+    was added to: a read of another store infers nothing; an item queued
+    before stores were recorded counts only when the read store is the
+    only one. */
+    #[test]
+    fn absence_counts_only_in_the_items_store() {
+        let a = Uuid::new_v4();
+        let other = crate::codex_queue::QueueRead {
+            store: 2,
+            only_store: false,
+            items: Vec::new(),
+        };
+        let mut seen = BTreeSet::new();
+        assert_eq!(
+            taken(&[(a, Some("q1".to_owned()), Some(1))], &mut seen, &other),
+            []
+        );
+        assert_eq!(
+            taken(&[(a, Some("q1".to_owned()), None)], &mut seen, &other),
+            []
+        );
+        assert_eq!(
+            taken(&[(a, Some("q1".to_owned()), None)], &mut seen, &read(&[])),
+            [(a, "q1".to_owned())]
+        );
+        assert_eq!(
+            taken(&[(a, Some("q1".to_owned()), Some(2))], &mut seen, &other),
+            [(a, "q1".to_owned())]
+        );
+    }
+
+    /* REQ-032, REQ-046: #64: an edited message re-queued as a new item is
+    not taken while its new item is queued; its old item leaving is reported
+    by the old id, which no longer applies to the message. */
+    #[test]
+    fn an_edited_message_with_its_new_item_queued_is_not_taken() {
+        let a = Uuid::new_v4();
+        let item = |id: &str| crate::codex_queue::QueuedItem {
+            id: id.into(),
+            created_at_ms: 0,
+            text: String::new(),
+            message_id: Some(a),
+        };
+        let mut seen = BTreeSet::from([(a, "q1".to_owned())]);
+        let taken_now = taken(
+            &[(a, Some("q9".to_owned()), Some(1))],
+            &mut seen,
+            &read(&[item("q9")]),
+        );
+        assert_eq!(taken_now, [(a, "q1".to_owned())]);
+        assert!(!super::super::codex_outcome_applies(
+            Some("q9"),
+            Some("q1"),
+            true
+        ));
+        assert_eq!(
+            taken(
+                &[(a, Some("q9".to_owned()), Some(1))],
+                &mut seen,
+                &read(&[])
+            ),
+            [(a, "q9".to_owned())]
+        );
+    }
+
     /* REQ-032: A queued bridge message Codex no longer holds was taken into
     the session; one still in the queue, or Codex's own items, are not. */
     #[test]
@@ -444,12 +590,18 @@ mod tests {
         let mut seen = BTreeSet::new();
         // First look: a and b are queued, c never was: nothing is taken.
         let first = [item("q1", Some(a)), item("q2", Some(b)), item("q3", None)];
-        assert!(taken(&[a, b, c], &mut seen, &first).is_empty());
+        assert!(taken(&plain(&[a, b, c]), &mut seen, &read(&first)).is_empty());
         // Later a is gone: taken. c, never seen, is not.
         let later = [item("q2", Some(b))];
-        assert_eq!(taken(&[a, b, c], &mut seen, &later), [(a, "q1".to_owned())]);
-        assert!(taken(&[b, c], &mut seen, &later).is_empty());
-        assert_eq!(taken(&[b], &mut seen, &[]), [(b, "q2".to_owned())]);
+        assert_eq!(
+            taken(&plain(&[a, b, c]), &mut seen, &read(&later)),
+            [(a, "q1".to_owned())]
+        );
+        assert!(taken(&plain(&[b, c]), &mut seen, &read(&later)).is_empty());
+        assert_eq!(
+            taken(&plain(&[b]), &mut seen, &read(&[])),
+            [(b, "q2".to_owned())]
+        );
     }
 
     /* REQ-046: an edited message is queued again as a new item: the old
@@ -465,10 +617,10 @@ mod tests {
             message_id: Some(a),
         };
         let mut seen = BTreeSet::new();
-        assert!(taken(&[a], &mut seen, &[item("q1")]).is_empty());
+        assert!(taken(&plain(&[a]), &mut seen, &read(&[item("q1")])).is_empty());
         // The edit took q1 out; the saved text is queued as q9.
         assert_eq!(
-            taken(&[a], &mut seen, &[item("q9")]),
+            taken(&plain(&[a]), &mut seen, &read(&[item("q9")])),
             [(a, "q1".to_owned())]
         );
         assert!(!super::super::codex_outcome_applies(
@@ -490,7 +642,10 @@ mod tests {
             "an edited copy re-queued without an id is not marked by an old item"
         );
         // q9 is now the seen item: when Codex takes it, it is reported.
-        assert_eq!(taken(&[a], &mut seen, &[]), [(a, "q9".to_owned())]);
+        assert_eq!(
+            taken(&plain(&[a]), &mut seen, &read(&[])),
+            [(a, "q9".to_owned())]
+        );
     }
 
     #[test]
@@ -503,6 +658,8 @@ mod tests {
             from_user,
             scheduled,
             text: text.into(),
+            codex_item: None,
+            codex_store: None,
         };
         let posts = vec![
             post(a, 10, true, true, "Kick off"),

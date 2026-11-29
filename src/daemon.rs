@@ -1548,7 +1548,7 @@ pub async fn run(config: Config) -> Result<()> {
                 Event::QueuedCodexPosts(reply)=>{
                     let posts=bridge.messages.values()
                         .filter(|e| e.delivery==Delivery::Queued && e.recipient.provider==Provider::Codex)
-                        .map(|e| wake::QueuedPost{thread:e.recipient.id,message_id:e.message_id,created_at:e.created_at,from_user:e.sender.provider==Provider::User,scheduled:e.scheduled,text:e.message.clone()}).collect();
+                        .map(|e| wake::QueuedPost{thread:e.recipient.id,message_id:e.message_id,created_at:e.created_at,from_user:e.sender.provider==Provider::User,scheduled:e.scheduled,text:e.message.clone(),codex_item:e.codex_item.clone(),codex_store:e.codex_store}).collect();
                     if reply.send(posts).is_err(){eprintln!("Codex queue check stopped before its answer");}
                 },
                 Event::CodexOutcomes(outcomes)=>for (id,item,delivery) in outcomes {
@@ -2048,6 +2048,7 @@ impl Bridge {
             edited: false,
             previous: Vec::new(),
             codex_item: None,
+            codex_store: None,
         };
         self.store.save(&envelope)?;
         self.first_seen.note(envelope.message_id);
@@ -2430,6 +2431,7 @@ impl Bridge {
             edited: false,
             previous: Vec::new(),
             codex_item: None,
+            codex_store: None,
         };
         self.store.save(&envelope)?;
         self.first_seen.note(id);
@@ -2578,9 +2580,20 @@ impl Bridge {
                     message.sender.provider == Provider::User,
                 )
                 .await;
+                // The store the item went into (REQ-032 A-1 C-1): its absence
+                // counts only there.
+                let store = match &item {
+                    Some(_) => crate::codex_queue::newest_store(&self.config.sources.codex_home)
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|(store, _, _)| store),
+                    None => None,
+                };
                 // Saved with the delivery below (REQ-046: take it out to edit).
                 if let Some(envelope) = self.messages.get_mut(&id) {
                     envelope.codex_item = item;
+                    envelope.codex_store = store;
                 }
                 delivery
             }
@@ -2760,6 +2773,7 @@ impl Bridge {
             edited: false,
             previous: Vec::new(),
             codex_item: None,
+            codex_store: None,
         };
         self.store.save(&envelope)?;
         self.first_seen.note(id);

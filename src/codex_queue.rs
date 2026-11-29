@@ -89,7 +89,23 @@ pub async fn waiting(codex_home: &Path, thread: &Uuid) -> Result<Vec<QueuedItem>
 /// told about what Codex took.
 #[cfg(unix)]
 pub async fn queue(codex_home: &Path, thread: &Uuid) -> Result<Option<Vec<QueuedItem>>> {
+    Ok(queue_read(codex_home, thread).await?.map(|read| read.items))
+}
+
+/// A read of Codex's newest queue store: which store (`queue_<n>`), whether
+/// it is the only one, and the thread's items (REQ-032 A-1 C-1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueRead {
+    pub store: u32,
+    pub only_store: bool,
+    pub items: Vec<QueuedItem>,
+}
+
+/// The newest queue store in `codex_home` and how many there are.
+#[cfg(unix)]
+pub async fn newest_store(codex_home: &Path) -> Result<Option<(u32, std::path::PathBuf, usize)>> {
     let mut newest: Option<(u32, std::path::PathBuf)> = None;
+    let mut count = 0;
     let mut entries = match tokio::fs::read_dir(codex_home).await {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -102,24 +118,46 @@ pub async fn queue(codex_home: &Path, thread: &Uuid) -> Result<Option<Vec<Queued
             .and_then(|n| n.strip_prefix("queue_"))
             .and_then(|n| n.strip_suffix(".sqlite"))
             .and_then(|v| v.parse::<u32>().ok())
-            && newest
+        {
+            count += 1;
+            if newest
                 .as_ref()
                 .is_none_or(|(current, _)| version > *current)
-        {
-            newest = Some((version, entry.path()));
+            {
+                newest = Some((version, entry.path()));
+            }
         }
     }
-    let Some((_, database)) = newest else {
+    Ok(newest.map(|(v, p)| (v, p, count)))
+}
+#[cfg(not(unix))]
+pub async fn newest_store(_codex_home: &Path) -> Result<Option<(u32, std::path::PathBuf, usize)>> {
+    Ok(None)
+}
+
+/// The thread's items in the newest queue store, with that store.
+#[cfg(unix)]
+pub async fn queue_read(codex_home: &Path, thread: &Uuid) -> Result<Option<QueueRead>> {
+    let Some((store, database, count)) = newest_store(codex_home).await? else {
         return Ok(None);
     };
     // Only a parsed UUID enters the SQL; the database is opened read-only.
     let query = format!(
         "SELECT id, created_at_ms, payload_json FROM queued_items WHERE thread_id='{thread}' ORDER BY queue_order"
     );
-    parse_items(&crate::discovery::native::query_metadata(&database, &query).await?).map(Some)
+    let items = parse_items(&crate::discovery::native::query_metadata(&database, &query).await?)?;
+    Ok(Some(QueueRead {
+        store,
+        only_store: count == 1,
+        items,
+    }))
 }
 #[cfg(not(unix))]
 pub async fn queue(_codex_home: &Path, _thread: &Uuid) -> Result<Option<Vec<QueuedItem>>> {
+    Ok(None)
+}
+#[cfg(not(unix))]
+pub async fn queue_read(_codex_home: &Path, _thread: &Uuid) -> Result<Option<QueueRead>> {
     Ok(None)
 }
 
