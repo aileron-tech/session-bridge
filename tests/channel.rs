@@ -201,7 +201,8 @@ async fn the_channel_shows_all_of_its_communication() {
     receive(&b_inbox).await;
     let inside_q = send(&a, &q, &r, "q only", None).await;
     receive(&r_inbox).await;
-    let fake = send(
+    // A text that fakes a second header; it is read back cleaned (AC-15).
+    send(
         &a,
         &b,
         &a.session,
