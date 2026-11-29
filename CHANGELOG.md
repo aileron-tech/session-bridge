@@ -5,6 +5,8 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ## Unreleased
 
+## 0.7.0 - 2026-11-30
+
 ### Changes
 
 - Issues tab List: switch the Issues tab between Board and List. The List
