@@ -454,6 +454,9 @@ function sessionBadges(address, known, { localPeer = true, long = false } = {}) 
   const out = localPeer || peer !== selfName ? [badge(peer, "peer")] : [];
   const asking = askingBadge(party?.session, long);
   if (asking) out.unshift(asking);
+  // REQ-049 P-2: away for a restart, not ended.
+  if (party?.session?.status === "restarting") out.unshift(badge("restarting", "restarting"));
+  else if (party?.session?.status === "did not come back") out.unshift(badge("did not come back", "lost"));
   const name = party?.session?.name;
   const role = name && roleBook.assignments[name];
   if (role) out.push(badge(role, "role"));
@@ -1073,6 +1076,8 @@ function renderSessionActions(known) {
   $("spawn-open").hidden = !project;
   if (!project) $("spawn-form").hidden = true;
   $("close-session").hidden = !local;
+  // REQ-049: offered from the session's view (restart.js).
+  setRestartButton($("restart-session"), local ? party.session : null, () => $("composer-hint"));
   const chat = selected?.kind === "dm" || selected?.kind === "channel";
   $("composer-kickoff").hidden = !chat;
   $("composer-rebalance").hidden = !chat;
@@ -1702,7 +1707,7 @@ async function refreshProjects() {
 
 function renderProjects() {
   const byId = new Map(sessions.map((s) => [s.session_id, s]));
-  const key = JSON.stringify([projectViews, roleBook, sessions.map((s) => [s.session_id, s.waiting_for])]);
+  const key = JSON.stringify([projectViews, roleBook, sessions.map((s) => [s.session_id, s.waiting_for, s.status, s.restart])]);
   if (key === shownProjects) return;
   // Not in the middle of an input-method composition: it ends first, then
   // the tab is rebuilt (compositionend calls back here).
@@ -1771,7 +1776,7 @@ function renderProjects() {
       close.type = "button";
       close.dataset.qa = "project-close";
       close.addEventListener("click", () => closeFromProjects(s));
-      actions.append(close);
+      actions.append(restartRowButton(s), close);
       row.append(actions);
       body.append(row);
     }

@@ -5,17 +5,21 @@
  * serves a private Unix-socket inbox, confirms each delivery ("delivered"),
  * and appends every received message to received/<name>.log. */
 export const CLAUDE = `#!/usr/bin/env python3
-import json, os, socket, sys, uuid
+import json, os, signal, socket, sys, uuid
 args = sys.argv[1:]
 name = args[args.index("-n") + 1] if "-n" in args else "claude-" + str(os.getpid())
-prompt = args[-1] if args else ""
+# The prompt follows "-n <name>"; a resume (REQ-049) may have none.
+after = args[args.index("-n") + 2:] if "-n" in args else args
+prompt = after[-1] if after else ""
+# "--resume <id>" keeps the session id, as Claude does.
+resumed = args[args.index("--resume") + 1] if "--resume" in args else None
 home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.environ["HOME"], ".claude")
 qa = os.environ.get("SB_QA_DIR", home)
 os.makedirs(os.path.join(qa, "received"), exist_ok=True)
 with open(os.path.join(qa, "received", name + ".args"), "w") as f:
     json.dump(args[: args.index("-n")] if "-n" in args else args, f)
 with open(os.path.join(qa, "received", name + ".log"), "a") as f:
-    f.write(json.dumps({"first_prompt": prompt}) + "\\n")
+    f.write(json.dumps({"resumed": resumed, "first_prompt": prompt} if resumed else {"first_prompt": prompt}) + "\\n")
 inbox_dir = os.path.join(home, "i")
 os.makedirs(inbox_dir, mode=0o700, exist_ok=True)
 inbox = os.path.join(inbox_dir, name + ".sock")
@@ -29,10 +33,18 @@ server.listen(8)
 mute = os.environ.get("SB_QA_MUTE") == "1"
 if mute:
     server.close()
-record = {"pid": os.getpid(), "sessionId": os.environ.get("SB_QA_SESSION_ID") or str(uuid.uuid4()),
+record = {"pid": os.getpid(), "sessionId": resumed or os.environ.get("SB_QA_SESSION_ID") or str(uuid.uuid4()),
           "cwd": os.getcwd(), "messagingSocketPath": inbox, "name": name, "status": "idle", "kind": "interactive"}
-with open(os.path.join(home, "sessions", f"{os.getpid()}.json"), "w") as f:
+record_path = os.path.join(home, "sessions", f"{os.getpid()}.json")
+with open(record_path, "w") as f:
     json.dump(record, f)
+def _end(*_):
+    # A stop signal (close, restart) leaves no record behind.
+    try:
+        os.unlink(record_path)
+    finally:
+        os._exit(0)
+signal.signal(signal.SIGTERM, _end)
 while mute:
     import time
     time.sleep(1)

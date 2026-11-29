@@ -690,3 +690,22 @@ button.assignee:focus-visible { outline: 2px solid var(--accent); outline-offset
 /* The lane's width bounds the card: a long name ends in an ellipsis, never widens it. */
 .lane__cards, .issue { grid-template-columns: minmax(0, 1fr); }
 .issue__assignees { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; max-width: 100%; }
+
+/* Restarting a session (REQ-049): the button, its badge, the dialog. */
+.button[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
+.button[aria-disabled="true"]:hover { filter: none; background: transparent; }
+.badge--restarting { color: var(--warn); border: 1px solid var(--warn-line); background: var(--warn-bg); }
+.badge--lost { color: var(--bad); border: 1px solid var(--bad); }
+.restart-dialog { width: min(40rem, calc(100vw - 32px)); max-height: calc(100dvh - 32px); }
+.restart__what { margin: 0 0 12px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.restart__form { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: 10px; align-items: start; }
+.restart__agent, .restart__resend, .restart__prompt, .restart__form .run-agent__preview, .restart__form .field__problem, .restart__status, .restart__form .dialog__actions { grid-column: 1 / -1; margin: 0; }
+.restart__agent { font-size: 13px; }
+.restart__agent strong { margin-right: 8px; }
+.restart__agent .field__hint { display: inline; }
+.restart__prompt { display: grid; gap: 6px; justify-items: start; }
+.restart__prompt[hidden] { display: none; }
+.restart__prompt .schedule-form__field { width: 100%; }
+.restart__prompt textarea { width: 100%; resize: vertical; font: inherit; }
+.restart__status { font-size: 13px; color: var(--muted); }
+.restart__status:empty { display: none; }

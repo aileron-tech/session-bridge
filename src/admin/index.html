@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/admin.css">
   <script src="/workflow.js" defer></script>
   <script src="/admin.js" defer></script>
+  <script src="/restart.js" defer></script>
 </head>
 <body>
   <main class="admin">
@@ -66,6 +67,7 @@
           <div class="chat__actions">
             <button class="button button--quiet" type="button" id="spawn-open" hidden>New session</button>
             <button class="button button--quiet" type="button" id="send-role" hidden title="Send this session its role instructions again">Send role</button>
+            <button class="button button--quiet" type="button" id="restart-session" data-qa="restart-session" hidden>Restart</button>
             <button class="button button--danger" type="button" id="close-session" hidden>Close session</button>
           </div>
         </header>
@@ -619,6 +621,32 @@
     </div>
     </div>
     </div>
+    <dialog class="dialog restart-dialog" id="restart-dialog" data-qa="restart-dialog" aria-labelledby="restart-title" aria-describedby="restart-what">
+      <h1 class="dialog__title" id="restart-title">Restart</h1>
+      <p class="restart__what" id="restart-what" data-qa="restart-what"></p>
+      <form class="restart__form" id="restart-form" novalidate>
+        <p class="restart__agent">Agent <strong id="restart-agent"></strong><small class="field__hint">A restart keeps the agent.</small></p>
+        <label class="schedule-form__field">Role <select id="restart-role" data-qa="restart-role" autofocus></select></label>
+        <label class="schedule-form__field">Model <input id="restart-model" data-qa="restart-model" autocomplete="off" spellcheck="false" maxlength="100" pattern="[A-Za-z0-9][A-Za-z0-9._:/@\-]{0,99}" title="Letters, digits, . _ : / @ or -, starting with a letter or digit" aria-describedby="restart-model-hint"><small class="field__hint" id="restart-model-hint"></small></label>
+        <label class="schedule-form__field">Effort <select id="restart-effort" data-qa="restart-effort"></select></label>
+        <label class="schedule-form__field">Extra flags <input id="restart-flags" data-qa="restart-flags" autocomplete="off" spellcheck="false" aria-describedby="restart-flags-hint"><small class="field__hint" id="restart-flags-hint">Added to the Run tab's settings; the same flags are allowed.</small></label>
+        <div class="restart__resend">
+          <label class="run-agent__check"><input type="checkbox" id="restart-resend" data-qa="restart-resend" aria-describedby="restart-resend-hint"> Send the first prompt again</label>
+          <small class="field__hint" id="restart-resend-hint">Unticked, the conversation goes on where it was; it already has its first prompt.</small>
+        </div>
+        <div class="restart__prompt" id="restart-prompt-box" hidden>
+          <label class="schedule-form__field">First prompt, sent as your message <textarea id="restart-prompt" data-qa="restart-prompt" rows="6"></textarea></label>
+          <button class="button button--quiet button--small" type="button" id="restart-role-prompt" data-qa="restart-role-prompt" hidden></button>
+        </div>
+        <p class="run-agent__preview" id="restart-args" data-qa="restart-args"></p>
+        <p class="field__problem" id="restart-problem" data-qa="restart-problem" role="status"></p>
+        <p class="restart__status" id="restart-status" data-qa="restart-status" role="status"></p>
+        <div class="dialog__actions">
+          <button class="button button--quiet" type="button" id="restart-cancel" data-qa="restart-cancel">Cancel</button>
+          <button class="button" type="submit" id="restart-confirm" data-qa="restart-confirm">Restart</button>
+        </div>
+      </form>
+    </dialog>
   </main>
 </body>
 </html>
