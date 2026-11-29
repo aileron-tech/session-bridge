@@ -28,6 +28,9 @@ pub fn phone_allowed(request: &Request) -> bool {
         | Request::SaveSchedule { .. }
         | Request::DeleteSchedule { .. }
         | Request::Roles
+        // The channel, as Messages (REQ-020 A-1 M-8).
+        | Request::ChannelPage { .. }
+        | Request::SessionPage { .. }
         // Images go with the user's sends (REQ-051 U-4).
         | Request::AttachmentBegin { .. }
         | Request::AttachmentChunk { .. }
@@ -103,6 +106,8 @@ pub fn phone_allowed(request: &Request) -> bool {
         // Stored images are managed on the admin page (R-2).
         | Request::AttachmentsUsage
         | Request::AttachmentsDeleteAll
+        // Sessions read the channel; the phone has the page (#42).
+        | Request::ReadChannel { .. }
         | Request::OpenRolesFolder => false,
     }
 }
@@ -127,6 +132,7 @@ pub fn user_send_probe() -> Request {
         team_report: false,
         attachments: Vec::new(),
         attached: Vec::new(),
+        post: None,
     }
 }
 

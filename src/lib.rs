@@ -1,5 +1,6 @@
 pub mod admin;
 pub mod attachments;
+pub mod channel;
 pub mod client;
 pub mod codex_queue;
 pub mod codex_sessions;
