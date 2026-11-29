@@ -133,10 +133,10 @@ export const issues: Domain = {
         const row = a?.closest("tr[data-key]") as HTMLElement | null;
         return JSON.stringify({ row: row?.dataset.key ?? null, qa: a === row ? null : a?.dataset.qa ?? null, col: a?.dataset.col ?? null, tag: a?.tagName ?? null });
       });
-      const chip = `[data-qa="row:${cart}"] [data-qa="assignee:O"]`;
+      const chip = `[data-qa="row:${cart}"] button[data-qa="assignee:O"]`;
       await ctx.step("AC-39, AC-40: a button in a row and a sort header keep the focus across a poll", async () => {
-        await ctx.page.visible(`button${chip}`);
-        await ctx.page.evaluate((sel: string) => (document.querySelector(`button${sel}`) as HTMLElement).focus(), chip);
+        await ctx.page.visible(chip);
+        await ctx.page.evaluate((sel: string) => (document.querySelector(sel) as HTMLElement).focus(), chip);
         const want = JSON.stringify({ row: String(cart), qa: "assignee:O", col: null, tag: "BUTTON" });
         ctx.expect((await focused()) === want, `the chip took no focus: ${await focused()}`);
         await new Promise((r) => setTimeout(r, 2500));
@@ -146,7 +146,7 @@ export const issues: Domain = {
         ctx.expect((await focused()) === JSON.stringify({ row: null, qa: null, col: "number", tag: "BUTTON" }), `the header lost the focus to a poll: ${await focused()}`);
       });
       await ctx.step("AC-39: a session's move redraws the row and the focused chip in it keeps the focus", async () => {
-        await ctx.page.evaluate((sel: string) => (document.querySelector(`button${sel}`) as HTMLElement).focus(), chip);
+        await ctx.page.evaluate((sel: string) => (document.querySelector(sel) as HTMLElement).focus(), chip);
         await p.move(cart, "fix", { result: "not_pass" });
         await ctx.eventually("Fix in its row", async () => (await ctx.page.text(`[data-qa="row:${cart}"]`)).includes("Fix"), 8_000);
         ctx.expect((await focused()) === JSON.stringify({ row: String(cart), qa: "assignee:O", col: null, tag: "BUTTON" }), `the chip lost the focus to the redraw: ${await focused()}`);
