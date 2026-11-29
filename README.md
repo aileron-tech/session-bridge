@@ -122,6 +122,13 @@ issue tools are described in [Issues](#issues)):
   session waiting for its user (a permission prompt, a question, a plan
   approval, a Codex approval or input request) carries `waiting_for`, a short
   label of what it waits for.
+  Each session also carries `working_on`, its current issue from the
+  project's board (number, title, state, the field naming it, how many
+  others it holds, its work in progress and the project goal), or
+  `no_issue` when a working session holds none; root and project-manager
+  sessions are exempt. A session holds one issue at a time: a change that
+  would give it a second one it is responsible for now is refused naming
+  the first.
 - `send_message(session_id, message, project?)` sends a finding, question, or reply.
   The sender comes from the calling session; it is not a tool parameter. A
   send to a waiting session answers with `recipient_waiting` and says that
@@ -438,7 +445,7 @@ The table follows `~/.session-bridge/report-templates/team-snapshot.md` when
 that file is valid, read at each kickoff: its row line (the first table row
 after the header) is repeated per session, with `{session}`, `{role}`,
 `{agent}`, `{host}`, `{state}`, `{usage}`, `{last}` and `{working_on}` (the
-first open issue the session owns); `{project}`, `{live}` and `{waiting}`
+session's current issue, as `list_sessions` gives it); `{project}`, `{live}` and `{waiting}`
 work anywhere. Parts holding other placeholders are left out; values are
 escaped. The bridge's "Bridge-generated team snapshot" line always comes
 first. A missing or invalid file (no row line, an unknown row placeholder, a

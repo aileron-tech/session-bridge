@@ -582,6 +582,9 @@ async fn assignment_rules_bind_moves_and_edits() {
         (json!(REVIEWER), json!("read the diff"))
     );
 
+    // #1 leaves the reviewer's hands, so it may review #2 (REQ-043 A-2 W-8).
+    shown(node.rpc(moving(&dev, 1, "closed", None, "")).await);
+
     // AC-18: the user's moves are bound too.
     shown(node.rpc(create(&dev, "By the user")).await);
     let moved = page

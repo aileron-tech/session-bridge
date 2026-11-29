@@ -98,6 +98,26 @@ fn phone_has_no_workflow_calls() {
     }
 }
 
+/* REQ-043: AC-50 neither phone mode sets or clears a project goal. */
+#[test]
+fn phone_cannot_set_the_project_goal() {
+    for refused in [
+        json!({"method": "user_set_project_goal", "project": "/w/shop", "goal": "Ship"}),
+        json!({"method": "user_set_project_goal", "project": "/w/shop", "goal": null}),
+    ] {
+        let request = request(refused.clone());
+        assert!(!phone_allowed(&request), "{refused}");
+        // Plain mode is not built on Windows.
+        #[cfg(not(windows))]
+        for send_as_user in [false, true] {
+            assert!(
+                !crate::phone::plain::allow::plain_allowed(&request, send_as_user),
+                "{refused}"
+            );
+        }
+    }
+}
+
 /* REQ-040: The phone sees which projects are starred but cannot star one. */
 #[test]
 fn phone_sees_stars_but_may_not_star() {
@@ -158,14 +178,18 @@ fn phone_may_not_touch_root() {
     }
 }
 
-/* REQ-036: The phone sees sessions and projects without their local directories. */
+/* REQ-036, REQ-043: The phone sees sessions and projects without their local directories, and sessions without their issue, goal or "no issue" mark (REQ-043 AC-26, A-2). */
 #[test]
 fn phone_replies_leave_out_local_paths() {
     let session: crate::discovery::Session = serde_json::from_value(json!({
         "session_id": "claude:x", "agent": "claude", "project": "mono",
-        "cwd": "/Users/someone/work/mono", "name": "a", "status": "idle", "kind": "interactive"
+        "cwd": "/Users/someone/work/mono", "name": "a", "status": "idle", "kind": "interactive",
+        "working_on": {"number": 12, "title": "Fix login", "state": "in-progress",
+            "field": "owner", "others": 0, "wip": 1, "project_goal": "Ship"},
+        "no_issue": true
     }))
     .unwrap();
+    assert!(session.working_on.is_some() && session.no_issue);
     let Reply::Sessions { sessions, .. } = phone_reply(Reply::Sessions {
         sessions: vec![session],
         recent_messages: Vec::new(),
@@ -175,6 +199,9 @@ fn phone_replies_leave_out_local_paths() {
     };
     assert_eq!(sessions[0].cwd, std::path::PathBuf::new());
     assert_eq!(sessions[0].name, "a");
+    // REQ-043: AC-26 (A-2): no issue, goal or "no issue" mark on the phone.
+    assert_eq!(sessions[0].working_on, None);
+    assert!(!sessions[0].no_issue);
     let Reply::Projects { projects } = phone_reply(Reply::Projects {
         projects: vec![crate::projects::ProjectView {
             project: "mono".into(),

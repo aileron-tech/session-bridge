@@ -590,6 +590,13 @@ pub enum Request {
         #[serde(default)]
         moves: std::collections::BTreeMap<crate::workflow::StateId, crate::workflow::StateId>,
     },
+    /// The user sets (`Some`) or clears (`None`) a project's goal (REQ-043
+    /// A-2 W-10); admin page only.
+    UserSetProjectGoal {
+        project: std::path::PathBuf,
+        #[serde(default)]
+        goal: Option<String>,
+    },
     /// Requirements (REQ-044): a session on this laptop reads the
     /// requirements of its own project (its working directory); creating
     /// and updating need the `requirements` or root role. `sender` is the
@@ -954,6 +961,10 @@ pub enum Reply {
     IssueBoard {
         #[serde(flatten)]
         board: crate::issues::view::Board,
+    },
+    /// A project's goal as stored after a change (REQ-043 A-2 W-10).
+    ProjectGoal {
+        goal: Option<String>,
     },
     /// A project's workflow (REQ-048): `version` is what a save carries
     /// (0 while REQ-043's default applies), `counts` the issues per state.
