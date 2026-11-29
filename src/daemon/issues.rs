@@ -10,12 +10,12 @@ use crate::{
     discovery::Session,
     domain::{Provider, SessionId},
     issues::{
-        Move, Mover, StateId, Verdict, Who,
+        Move, Mover, Roster, StateId, Verdict, Who,
         board::{self, Filter},
         fields::{Edit, NewIssue},
         store::SavedWorkflow,
         store::{FILE, IssueStore, Refusal},
-        view::{Board, BoardProject, Card, IssueRow, IssueView, StateView},
+        view::{Board, BoardProject, Card, IssueRow, IssueView, RosterEntry, StateView},
     },
     project_store::{self, StoreError},
     protocol::{Reply, Request},
@@ -60,11 +60,18 @@ fn caller<'a>(live: &'a [Session], sender: &str) -> Result<&'a Session> {
         .find(|s| s.session_id == sender && s.host.is_none() && !s.is_subagent())
         .context("Issue tools are for live sessions on this laptop")
 }
-/// The live parent sessions of `folder` on this laptop, by name.
-fn live_names(live: &[Session], folder: &Path) -> Vec<String> {
+/// The live parent sessions of `folder` on this laptop.
+fn project_sessions<'a>(
+    live: &'a [Session],
+    folder: &'a Path,
+) -> impl Iterator<Item = &'a Session> {
     live.iter()
         .filter(|s| s.host.is_none() && !s.is_subagent())
-        .filter(|s| project_store::spell(&s.cwd).is_ok_and(|cwd| cwd == folder))
+        .filter(move |s| project_store::spell(&s.cwd).is_ok_and(|cwd| cwd == folder))
+}
+/// The live parent sessions of `folder` on this laptop, by name.
+fn live_names(live: &[Session], folder: &Path) -> Vec<String> {
+    project_sessions(live, folder)
         .map(|s| s.name.clone())
         .collect()
 }
@@ -201,7 +208,7 @@ impl Control {
             } => {
                 let session = caller(&live, &sender)?;
                 let folder = project_store::spell(&session.cwd)?;
-                let names = live_names(&live, &folder);
+                let roster = self.roster(&live, &folder).await?;
                 let who = Who::Session(session.name.clone());
                 let edit = Edit {
                     title,
@@ -220,7 +227,7 @@ impl Control {
                 let shown = self
                     .with_store(&folder, false, |store| {
                         let issue = store
-                            .edit(number, edit, who, at, &|n| names.iter().any(|l| l == n))
+                            .edit_in(number, edit, who, at, &roster)
                             .map_err(refusal)?;
                         view(store, issue)
                     })
@@ -257,11 +264,12 @@ impl Control {
                         .collect()
                 };
                 let mover = Mover::new(Who::Session(session.name.clone()), roles);
+                let roster = self.roster(&live, &folder).await?;
                 let at = now()?;
                 let shown = self
                     .with_store(&folder, false, |store| {
                         let issue = store
-                            .move_issue(number, change, mover, at, None)
+                            .move_issue_in(number, change, mover, at, None, &roster)
                             .map_err(refusal)?;
                         view(store, issue)
                     })
@@ -343,7 +351,7 @@ impl Control {
                 result,
                 evidence,
                 commit,
-                assign: _,
+                assign,
             } => {
                 let folder = project_store::spell(&project)?;
                 anyhow::ensure!(
@@ -359,10 +367,12 @@ impl Control {
                     evidence,
                     commit,
                 };
+                // The rules bind the user's moves too (REQ-048 A-1, D-11).
+                let roster = self.roster(&live, &folder).await?;
                 let at = now()?;
                 let moved = self
                     .with_store(&folder, false, |store| {
-                        match store.move_issue(number, change, Mover::User, at, Some(version)) {
+                        match store.user_move_in(number, change, at, version, &assign, &roster) {
                             Ok(issue) => Ok(Ok(view(store, issue)?)),
                             Err(conflict @ Refusal::Conflict { .. }) => {
                                 Ok(Err(conflict.to_string()))
@@ -473,6 +483,22 @@ impl Control {
         }
     }
 
+    /// The live parent sessions of `folder`, each with the role it acts in,
+    /// as assignment rules see them (REQ-048 A-1): root only for the session
+    /// that holds it.
+    async fn roster(&self, live: &[Session], folder: &Path) -> Result<Roster> {
+        let book = self.roles.lock().await;
+        let sessions = project_sessions(live, folder)
+            .map(|s| {
+                Ok((
+                    s.name.clone(),
+                    self.acting_role(&book, s)?.map(str::to_owned),
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Roster::new(sessions))
+    }
+
     /// The names of the roles, for a workflow's role warnings (V-6).
     async fn role_names(&self) -> Vec<String> {
         let book = self.roles.lock().await;
@@ -505,6 +531,12 @@ impl Control {
         let folder = project_store::spell(project)?;
         let projects = self.board_projects(&folder);
         let read_only = !folder.is_dir();
+        let roster = if read_only {
+            Roster::default()
+        } else {
+            let live = self.live.borrow().clone();
+            self.roster(&live, &folder).await?
+        };
         let (workflow, all) = self
             .with_store(&folder, false, |store| {
                 Ok((
@@ -534,6 +566,7 @@ impl Control {
                 closed_count: all.iter().filter(|i| workflow.is_final(&i.state)).count(),
                 cards,
                 states: StateView::all(&workflow),
+                roster: RosterEntry::all(&roster),
             },
         })
     }

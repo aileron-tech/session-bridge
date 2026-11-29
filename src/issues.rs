@@ -9,7 +9,9 @@ pub mod view;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::workflow::Workflow;
+use std::collections::BTreeMap;
+
+use crate::workflow::{AssignRule, AssigneeField, Workflow};
 pub use crate::workflow::{StateId, Verdict, states};
 
 /// Who made a change: the user on the admin page, or a session by name.
@@ -79,6 +81,75 @@ impl Issue {
     pub fn version(&self) -> usize {
         self.history.len()
     }
+    /// The session an assignee field names.
+    pub fn assignee(&self, field: AssigneeField) -> Option<&str> {
+        match field {
+            AssigneeField::Owner => self.owner.as_deref(),
+            AssigneeField::Reviewer => self.reviewer.as_deref(),
+            AssigneeField::QaOwner => self.qa_owner.as_deref(),
+        }
+        .filter(|name| !name.is_empty())
+    }
+}
+
+/// The live parent sessions of a project as assignment rules see them
+/// (REQ-048 A-1): each name with the role it acts in (`root` only for the
+/// session that holds it), taken when the change is made.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Roster(BTreeMap<String, Option<String>>);
+impl Roster {
+    pub fn new(sessions: impl IntoIterator<Item = (String, Option<String>)>) -> Self {
+        Roster(sessions.into_iter().collect())
+    }
+    pub fn is_live(&self, name: &str) -> bool {
+        self.0.contains_key(name)
+    }
+    /// Each session with its acting role, by name.
+    pub fn entries(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
+        self.0
+            .iter()
+            .map(|(name, role)| (name.as_str(), role.as_deref()))
+    }
+}
+
+/// What a change is checked against besides the workflow: who is live.
+#[derive(Debug, Clone, Copy)]
+pub struct MoveContext<'a> {
+    pub roster: &'a Roster,
+}
+
+/// Checks that `value` meets `rule` of `state` (REQ-048 A-1): set, a live
+/// session, acting in one of the rule's roles (any, when it lists none).
+/// Root meets only a rule that lists root (D-10). Pure.
+pub fn check_rule(
+    state: &StateId,
+    rule: &AssignRule,
+    value: Option<&str>,
+    roster: &Roster,
+) -> Result<(), IssueError> {
+    let refuse = |reason: String| {
+        Err(IssueError::Assignee {
+            state: state.clone(),
+            field: rule.field.as_str(),
+            reason,
+        })
+    };
+    let Some(name) = value else {
+        return refuse("not set".into());
+    };
+    let Some(role) = roster.0.get(name) else {
+        return refuse(format!("{name} is not a live session"));
+    };
+    if rule.roles.is_empty() || role.as_ref().is_some_and(|r| rule.roles.contains(r)) {
+        return Ok(());
+    }
+    let holds = role
+        .as_ref()
+        .map_or_else(|| "no role".to_owned(), |r| format!("role {r}"));
+    refuse(format!(
+        "{name} holds {holds}, needs one of {}",
+        rule.roles.join(", ")
+    ))
 }
 
 /// A requested move.
@@ -112,6 +183,12 @@ pub enum IssueError {
         to: StateId,
         roles: String,
     },
+    #[error("State {state} needs {field}: {reason}")]
+    Assignee {
+        state: StateId,
+        field: &'static str,
+        reason: String,
+    },
     #[error("Issue #{0} not found")]
     NotFound(u32),
     #[error("Issue #{0} cannot wait for itself")]
@@ -144,8 +221,44 @@ impl Mover {
 }
 
 /// Checks a move against the workflow's transitions and the guard of the
-/// one it takes (AC-2, AC-3; REQ-048 AC-3, AC-4). Pure.
+/// one it takes (AC-2, AC-3; REQ-048 AC-3, AC-4), then the target state's
+/// assignment rules, for every mover and transition (REQ-048 A-1, D-11).
+/// Pure.
+pub fn check_move_in(
+    workflow: &Workflow,
+    issue: &Issue,
+    mover: &Mover,
+    change: &Move,
+    context: &MoveContext,
+) -> Result<(), IssueError> {
+    check_guard(workflow, issue, mover, change)?;
+    for rule in workflow.rules(&change.to) {
+        check_rule(&change.to, rule, issue.assignee(rule.field), context.roster)?;
+    }
+    Ok(())
+}
+
+/// [`check_move_in`] with no live session, for the tests of workflows
+/// without assignment rules (REQ-043, REQ-048).
+#[cfg(test)]
 pub fn check_move(
+    workflow: &Workflow,
+    issue: &Issue,
+    mover: &Mover,
+    change: &Move,
+) -> Result<(), IssueError> {
+    let roster = Roster::default();
+    check_move_in(
+        workflow,
+        issue,
+        mover,
+        change,
+        &MoveContext { roster: &roster },
+    )
+}
+
+/// The transition and its guard.
+fn check_guard(
     workflow: &Workflow,
     issue: &Issue,
     mover: &Mover,
@@ -212,7 +325,9 @@ pub fn check_move(
     Ok(())
 }
 
-/// The issue after a checked move, with its history entry. Pure.
+/// [`apply_move_in`] with no live session, for the tests of workflows
+/// without assignment rules (REQ-043, REQ-048).
+#[cfg(test)]
 pub fn apply_move(
     workflow: &Workflow,
     issue: &Issue,
@@ -220,7 +335,27 @@ pub fn apply_move(
     change: Move,
     at: u64,
 ) -> Result<Issue, IssueError> {
-    check_move(workflow, issue, mover, &change)?;
+    let roster = Roster::default();
+    apply_move_in(
+        workflow,
+        issue,
+        mover,
+        change,
+        at,
+        &MoveContext { roster: &roster },
+    )
+}
+
+/// The issue after a checked move, with its history entry. Pure.
+pub fn apply_move_in(
+    workflow: &Workflow,
+    issue: &Issue,
+    mover: &Mover,
+    change: Move,
+    at: u64,
+    context: &MoveContext,
+) -> Result<Issue, IssueError> {
+    check_move_in(workflow, issue, mover, &change, context)?;
     let mut next = issue.clone();
     next.history.push(Change {
         at,
@@ -236,6 +371,43 @@ pub fn apply_move(
     next.state = change.to;
     next.updated_at = at;
     Ok(next)
+}
+
+/// The note of the edit a page move records for its assignees.
+pub const ASSIGNED_FOR_THE_MOVE: &str = "assigned for the move";
+
+/// The user's page move with the assignees it sets (REQ-048 A-1, D-11):
+/// `assign` is applied first as the user's edit (each name a live session),
+/// then the move is checked on the edited issue: its guard, then the target
+/// state's rules. The current state's rules are not checked: the issue
+/// never rests there with the new values. Two history entries, the edit
+/// then the move; no assignees, the move alone. Pure.
+pub fn assign_and_move(
+    workflow: &Workflow,
+    issue: &Issue,
+    assign: &fields::Assignees,
+    change: Move,
+    at: u64,
+    context: &MoveContext,
+) -> Result<Issue, IssueError> {
+    let edited = if assign.is_empty() {
+        issue.clone()
+    } else {
+        let live = |name: &str| context.roster.is_live(name);
+        let fields = fields::Context {
+            exists: &|_| false,
+            live: &live,
+        };
+        let edit = fields::Edit {
+            owner: assign.owner.clone(),
+            reviewer: assign.reviewer.clone(),
+            qa_owner: assign.qa_owner.clone(),
+            note: ASSIGNED_FOR_THE_MOVE.to_owned(),
+            ..fields::Edit::default()
+        };
+        fields::edit(issue, edit, Who::User, at, &fields)?
+    };
+    apply_move_in(workflow, &edited, &Mover::User, change, at, context)
 }
 
 /// The issue moved to `to` by the user's workflow save, because its state
@@ -261,6 +433,9 @@ pub fn move_by_workflow(issue: &Issue, to: StateId, at: u64) -> Issue {
 #[cfg(test)]
 #[path = "issues/guard_tests.rs"]
 mod guard_tests;
+#[cfg(test)]
+#[path = "issues/rules_tests.rs"]
+mod rules_tests;
 #[cfg(test)]
 #[path = "issues_tests.rs"]
 mod tests;
