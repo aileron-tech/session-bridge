@@ -742,7 +742,7 @@ function renderThread() {
   }
   const messages = groupPosts((entry?.messages ?? []).slice().sort(chronological));
   const asking = selected?.kind === "dm" ? known.get(selected.address)?.session?.waiting_for : null;
-  const key = JSON.stringify([selected, title, subtitle, asking, messages.map((m) => [m.message_id, m.message, m.deliveries.map((d) => [d.delivery, d.version, d.edited, d.change])]), msgEdit && [msgEdit.key, msgEdit.problem], confirmingDelete, changeNote]);
+  const key = JSON.stringify([selected, title, subtitle, asking, messages.map((m) => [m.message_id, m.message, m.attachments, m.deliveries.map((d) => [d.delivery, d.version, d.edited, d.change])]), msgEdit && [msgEdit.key, msgEdit.problem], confirmingDelete, changeNote]);
   $("composer").hidden = !selected || selected.kind === "pair";
   const def = selected?.kind === "channel" ? channelSettings[selected.project]?.default_recipient : null;
   $("composer-text").placeholder = selected?.kind === "channel"
@@ -751,6 +751,8 @@ function renderThread() {
   renderDefault();
   renderMentions();
   renderSessionActions(known);
+  // REQ-051: the Image button follows the conversation (attach.js).
+  syncAttachControls();
   renderWaiting(known);
   renderAsking(known);
   if (key === shownThread) return;
@@ -815,6 +817,8 @@ function renderThread() {
     } else {
       const body = blockNodes(message.blocks, element("div", `msg__body md${removed ? " msg__body--removed" : ""}`));
       content.append(head, body);
+      // REQ-051: the images, after the text (attach.js).
+      if (message.attachments?.length) content.append(messageImages(message.attachments));
       if (fromYou && !removed) {
         const actions = messageActions(message, key);
         if (actions) content.append(actions);
@@ -1465,8 +1469,8 @@ async function refreshSessions() {
 let pendingSend = null;
 // The key covers everything the request carries, since the bridge refuses a
 // reused id with a different body (HTTP 409).
-function sendId(text) {
-  const key = JSON.stringify([selected, text, kickoffNext]);
+function sendId(text, attachments = []) {
+  const key = JSON.stringify([selected, text, kickoffNext, attachments]);
   if (pendingSend?.key !== key) pendingSend = { key, id: crypto.randomUUID() };
   return pendingSend.id;
 }
@@ -1475,21 +1479,34 @@ async function sendMessage(event) {
   event.preventDefault();
   if (selected?.kind !== "dm" && selected?.kind !== "channel") return;
   const text = $("composer-text").value;
-  if (!text.trim()) return;
+  // REQ-051: images may go without text; a send waits for their upload.
+  const attachments = readyAttachments();
+  if (imagesUploading()) {
+    $("attach-state").textContent = "Wait until the images are uploaded, then send.";
+    return;
+  }
+  const imageProblem = imagesProblem();
+  if (imageProblem) {
+    $("attach-state").textContent = imageProblem;
+    return;
+  }
+  if (!text.trim() && !attachments.length) return;
+  const images = attachments.length ? { attachments } : {};
   try {
     let sent;
     if (selected.kind === "channel") {
-      const reply = await call({ method: "channel_send", project: selected.project, message: text, team_report: kickoffNext, client_id: sendId(text) });
+      const reply = await call({ method: "channel_send", project: selected.project, message: text, team_report: kickoffNext, client_id: sendId(text, attachments), ...images });
       sent = `Posted${kickoffNext ? " with the team table" : ""} to ${reply.receipts.length} session${reply.receipts.length === 1 ? "" : "s"}`
         + (reply.failed.length ? `; not reached: ${reply.failed.join("; ")}` : "");
       kickoffNext = false;
     } else {
-      const reply = await call({ method: "user_send", session_id: selected.address, message: text, team_report: kickoffNext, client_id: sendId(text) });
+      const reply = await call({ method: "user_send", session_id: selected.address, message: text, team_report: kickoffNext, client_id: sendId(text, attachments), ...images });
       sent = `Sent${kickoffNext ? " with the team table" : ""}: ${reply.receipt.delivery.state}`;
       kickoffNext = false;
     }
     $("composer-text").value = "";
     pendingSend = null;
+    if (attachments.length) clearPendingImages();
     $("composer-hint").textContent = `${sent}. Your words, never an approval. Cmd+Enter sends.`;
     showError(null);
     shownThread = "";
@@ -2543,7 +2560,11 @@ function renderCronNav() {
 
 function renderPeersNav() {
   renderNav("peers", [
-    { items: [{ key: "self", label: "This bridge", sub: selfName, pane: "self" }] },
+    { items: [
+      { key: "self", label: "This bridge", sub: selfName, pane: "self" },
+      // REQ-051 R-2: the space images take, and Delete all (attach.js).
+      { key: "images", label: "Images", sub: imagesUsageText(), pane: "images", open: refreshImagesUsage },
+    ] },
     { heading: "Laptops", items: [
       { key: "hosts", label: "Laptops on this network", sub: `${shownHosts.length} found`, pane: "hosts" },
       ...shownHosts.map((h) => ({ key: `host:${h.host}`, label: h.host, sub: h.paired ? (h.online ? "paired, online" : "paired, offline") : "not paired", pane: "hosts" })),
