@@ -132,7 +132,7 @@ export const requirements: Domain = {
         ctx.expect(gaps, "Gaps only is off without a trace (the bridge refuses a gap filter)");
       });
       await ctx.step("history names an import as an import, not as a session of that name", async () => {
-        const who = await ctx.page.evaluate(() => (window as any).reqWhoText({ kind: "import", name: "docs/requirements.md" }));
+        const who = await ctx.page.evaluate(() => (window as any).Views.whoText({ kind: "import", name: "docs/requirements.md" }));
         ctx.expect(who === "import (docs/requirements.md)", who);
       });
       await ctx.step("AC-21: the detail, its child and its issue", async () => {
