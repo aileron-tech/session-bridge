@@ -3063,11 +3063,15 @@ async function openReqDetail(id, quiet = false) {
 // Closed by Close or Esc: back to the list, the address without `sel`.
 function reqClosed() {
   reqAsk++;
+  const id = reqDetail?.id;
   reqDetail = null;
   reqMissingId = null;
   navSelection.requirements = "all";
   renderRequirementsNav();
   closeAddress("requirements");
+  // Focus goes back to the requirement's row, now shown again: Back's
+  // closeReqPanel finds no open requirement and focus outside the panel.
+  if (id) document.querySelector(`#req-tree [data-qa="req:${CSS.escape(id)}"]`)?.focus();
 }
 // Closed by the address (Back, a link to another view). Focus inside the
 // panel goes to the requirement's row, not to a hidden node.
