@@ -563,6 +563,19 @@ pub enum Request {
         #[serde(default)]
         format: Option<String>,
     },
+    /// `session-bridge requirements export` (REQ-044): the register text of
+    /// the project in `project`; the command writes any file; control socket.
+    RequirementsExport {
+        project: std::path::PathBuf,
+    },
+    /// `session-bridge requirements import <file>`: the register `text` read
+    /// by the command from `file` (as typed, for the history) into the
+    /// project in `project`, which must have no requirements; control socket.
+    RequirementsImport {
+        project: std::path::PathBuf,
+        file: String,
+        text: String,
+    },
     /// The `trace_requirements` tool: the report of the calling session's
     /// own project.
     TraceRequirements {
@@ -848,6 +861,14 @@ pub enum Reply {
     /// What an edit did to each copy (REQ-046).
     Edited {
         copies: Vec<EditedCopy>,
+    },
+    /// A project's requirements as a register text.
+    RequirementsExport {
+        text: String,
+    },
+    /// How many requirements an import added.
+    RequirementsImported {
+        count: usize,
     },
     /// A trace report and whether `--check` fails on it (any gap).
     TraceReport {

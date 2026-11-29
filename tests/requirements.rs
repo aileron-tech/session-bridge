@@ -1179,3 +1179,111 @@ async fn the_bridge_traces_the_store_and_the_issues() {
     let traced = trace_text().await;
     assert!(!traced.contains("G-8"), "committed: {traced}");
 }
+
+/* REQ-044: AC-6, AC-7, AC-9 through the CLI: `requirements export` prints
+the register and writes no file; with --out it writes that file whole;
+`requirements import` puts it into a project without requirements (each
+with one history row, who import and "import from <file>"), and a second
+import is refused and changes nothing. */
+#[tokio::test(flavor = "multi_thread")]
+async fn export_and_import_through_the_cli() {
+    let s = setup().await;
+    let page = AdminPage::open(&s.node).await;
+    assign(&page, &s.writer, "requirements").await;
+    shown(
+        s.node
+            .rpc(create(
+                &s.writer,
+                "Sessions message each other",
+                "high",
+                None,
+            ))
+            .await,
+    );
+    shown(
+        s.node
+            .rpc(create(
+                &s.writer,
+                "A send to an ended session is refused",
+                "low",
+                Some("REQ-001"),
+            ))
+            .await,
+    );
+    let run = async |folder: &Path, args: &[&str]| {
+        let output = s
+            .node
+            .cli_command(args)
+            .current_dir(folder)
+            .env("PWD", folder)
+            .output()
+            .await
+            .unwrap();
+        (
+            output.status.code(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let expected = "# Requirements\n\n- REQ-001: Sessions message each other\n  status: draft\n\n- REQ-002: A send to an ended session is refused\n  level: low; parent: REQ-001; status: draft\n";
+    let (code, printed, err) = run(&s.folder, &["requirements", "export"]).await;
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(printed, expected);
+    assert_eq!(
+        fs::read_dir(&s.folder).unwrap().count(),
+        0,
+        "export writes no file (AC-6)"
+    );
+    let (code, printed, err) = run(
+        &s.folder,
+        &["requirements", "export", "--out", "requirements.md"],
+    )
+    .await;
+    assert_eq!((code, printed.as_str()), (Some(0), ""), "{err}");
+    assert_eq!(
+        fs::read_to_string(s.folder.join("requirements.md")).unwrap(),
+        expected
+    );
+
+    let other = s.node.home.path().join("work/other");
+    let file = s.folder.join("requirements.md");
+    let file_arg = file.to_str().unwrap();
+    let (code, printed, err) = run(&other, &["requirements", "import", file_arg]).await;
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(
+        printed,
+        format!("Imported 2 requirements from {file_arg}\n")
+    );
+    let imported = match s
+        .node
+        .rpc(Request::ShowRequirement {
+            sender: s.other.clone(),
+            id: "REQ-002".into(),
+        })
+        .await
+    {
+        Reply::Requirement { requirement, .. } => serde_json::to_value(requirement).unwrap(),
+        other => panic!("expected the requirement, got {other:?}"),
+    };
+    assert_eq!(imported["parent"], "REQ-001");
+    assert_eq!(imported["level"], "low");
+    let history = imported["history"].as_array().unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(
+        history[0]["who"],
+        json!({"kind": "import", "name": file_arg})
+    );
+    assert_eq!(history[0]["note"], format!("import from {file_arg}"));
+    // The round trip (AC-7): the other project exports the same bytes.
+    let (_, again, _) = run(&other, &["requirements", "export"]).await;
+    assert_eq!(again, expected);
+
+    let (code, _, err) = run(&other, &["requirements", "import", file_arg]).await;
+    assert_ne!(code, Some(0));
+    assert!(
+        err.contains("already has requirements; nothing was imported"),
+        "{err}"
+    );
+    let (_, after, _) = run(&other, &["requirements", "export"]).await;
+    assert_eq!(after, expected, "a refused import changes nothing");
+}

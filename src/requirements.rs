@@ -2,6 +2,7 @@
 //! methods, and the rules a create or update must pass, with one history
 //! entry per change. Pure: no I/O and no clock (callers pass `at`); the
 //! store applies a checked requirement in one transaction.
+pub mod cli;
 pub mod register;
 pub mod store;
 pub mod view;

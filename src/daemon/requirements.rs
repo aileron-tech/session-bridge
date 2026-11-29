@@ -18,7 +18,7 @@ use crate::{
     project_store::{self, StoreError},
     protocol::{Reply, Request},
     requirements::{
-        Draft, Level, Methods, Patch, ReqError, ReqId, Requirement, Status, Who,
+        Draft, Level, Methods, Patch, ReqError, ReqId, Requirement, Status, Who, register,
         store::{FILE, Filter, Found, Refusal, ReqStore},
         view::{
             IssueLink, Ref, RequirementRow, RequirementView, TraceState, TraceSummary, Traced,
@@ -484,6 +484,32 @@ impl Control {
             Request::Trace { project, format } => {
                 let folder = project_store::spell(&project)?;
                 self.trace_report(&folder, format).await
+            }
+            Request::RequirementsExport { project } => {
+                let folder = project_store::spell(&project)?;
+                let all = self
+                    .with_requirements(&folder, false, |store| store.all().map_err(refusal))
+                    .await?
+                    .unwrap_or_default();
+                Ok(Reply::RequirementsExport {
+                    text: register::export(&all),
+                })
+            }
+            Request::RequirementsImport {
+                project,
+                file,
+                text,
+            } => {
+                let folder = project_store::spell(&project)?;
+                let items = register::import(&text).with_context(|| file.clone())?;
+                let at = now()?;
+                let count = self
+                    .with_requirements(&folder, true, |store| {
+                        store.import(items, &file, at).map_err(refusal)
+                    })
+                    .await?
+                    .context("The project has no requirement store")?;
+                Ok(Reply::RequirementsImported { count })
             }
             Request::TraceRequirements { sender, format } => {
                 let session = caller(&live, &sender)?;

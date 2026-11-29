@@ -671,6 +671,8 @@ impl Control {
             | Request::TraceSummary { .. }
             | Request::Trace { .. }
             | Request::TraceRequirements { .. }
+            | Request::RequirementsExport { .. }
+            | Request::RequirementsImport { .. }
             | Request::UserSaveRequirement { .. }) => self.requirement_call(request).await?,
             Request::Usage => self.usage().await?,
             Request::SaveSpawnSettings {
@@ -2051,6 +2053,8 @@ impl Bridge {
             | Request::TraceSummary { .. }
             | Request::Trace { .. }
             | Request::TraceRequirements { .. }
+            | Request::RequirementsExport { .. }
+            | Request::RequirementsImport { .. }
             | Request::UserSaveRequirement { .. }
             | Request::Phones
             | Request::PhoneAccess { .. }

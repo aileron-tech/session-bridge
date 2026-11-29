@@ -79,6 +79,8 @@ pub fn phone_allowed(request: &Request) -> bool {
         | Request::TraceSummary { .. }
         | Request::Trace { .. }
         | Request::TraceRequirements { .. }
+        | Request::RequirementsExport { .. }
+        | Request::RequirementsImport { .. }
         | Request::UserSaveRequirement { .. }
         | Request::Usage
         | Request::Phones

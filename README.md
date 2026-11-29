@@ -470,6 +470,52 @@ The admin page's **Issues** tab shows a project's board with one lane per
 state; open a card to read its history, and move it through its **Move**
 menu as `user`. The phone has no issue calls.
 
+## Requirements
+
+Each project keeps its requirements in the data folder as
+`~/.session-bridge/<project-id>/requirements.db` (SQLite, owner-only, the
+same rules as issues), never in the project folder. A requirement has an id
+(`REQ-` and at least three digits, never reused), a text, a level (`high`,
+or `low` with a high-level parent or marked derived), a status (`draft`,
+`approved`, `deprecated`), how it is verified (`test`, `review`,
+`analysis`) and its history.
+
+Sessions with the `requirements` role (or the session holding root) create
+and update them with `create_requirement` and `update_requirement`, which
+also links issues (written on the issue, in its history). Any session of
+the project reads them with `list_requirements` (filters, or a ranked
+search with `query`) and `show_requirement`. Roles are given by session
+name, so a session that takes a role holder's name also writes, and the
+history records the name. The admin page's **Requirements** tab shows them
+as a tree; you create and edit them there as `user`.
+
+`session-bridge trace` checks requirements against the code: a
+`/* REQ-NNN: ... */` comment directly before a test (a Rust test function,
+a `qa/domains` action, or a `test(` in a `*.test.ts` file) is a test
+reference; any other `REQ-NNN` in a tracked, non-Markdown file is a code
+reference. It reports the gaps: an approved, test-verified requirement no
+test names (G-1), a test that names none (G-2), an unknown id (G-3), a
+deprecated id (G-4), a low-level requirement without a high-level parent
+(G-5), an approved requirement no issue names (G-6), a released issue
+naming a requirement no test names (G-7), and a committed
+`docs/requirements.md` that differs from the store (G-8). It reads only the
+regular files git tracks, each up to 4 MiB, and writes nothing.
+
+```sh
+session-bridge trace                        # the report of the current project
+session-bridge trace --check --format md    # exits 1 on any gap (CI)
+session-bridge trace --register docs/requirements.md   # no bridge needed
+session-bridge requirements export --out docs/requirements.md
+session-bridge requirements import docs/requirements.md   # into an empty project
+```
+
+`requirements export` prints the project's requirements as a Markdown
+register (the same bytes for the same requirements), or writes it with
+`--out`; commit it as the baseline, since the store itself is not in git.
+`requirements import` moves a register into a project that has no
+requirements yet. The tab shows the trace summary and filters by gap;
+agents call `trace_requirements`. The phone has no requirement calls.
+
 ## Scheduled messages
 
 The admin page's **Scheduled messages** panel posts a message in a project
@@ -557,6 +603,8 @@ identity can list/status but cannot silently impersonate a sender.
 | `session-bridge pair <host>` | Pair with a discovered laptop; type the code it shows |
 | `session-bridge pair` | Show the code of an incoming pairing request |
 | `session-bridge unpair <host>` | Forget a paired laptop |
+| `session-bridge trace [--check] [--format text\|md\|csv] [--register <file>]` | Trace the current project's requirements to tests and code; `--check` exits 1 on a gap |
+| `session-bridge requirements export [--out <file>]` / `requirements import <file>` | Print or write the project's requirements as a register; import one into an empty project |
 | `session-bridge admin [--no-open]` | Open the local page: setup, sessions, messages |
 | `session-bridge mcp` / `native-peer` | Internal: run by the MCP clients and the relay |
 

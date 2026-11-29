@@ -7,6 +7,11 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Changes
 
+- Requirements export and import: `session-bridge requirements export`
+  prints the project's requirements as a Markdown register, or writes it
+  with `--out` for a baseline in git; `requirements import <file>` moves a
+  register into a project that has none. The README now has a Requirements
+  section.
 - Requirements trace: `session-bridge trace` reports which tests and code
   name each requirement and the gaps (untested, unannotated tests, unknown
   or deprecated ids, missing parents, requirements no issue names, a stale

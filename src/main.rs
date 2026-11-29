@@ -491,6 +491,47 @@ async fn run() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&reply)?);
             Ok(())
         }
+        Some("requirements") => {
+            use session_bridge::requirements::cli::{Command as ReqCommand, parse, write_atomic};
+            let command = parse(&args[1..])?;
+            let project = session_bridge::trace::cli::invoked_folder()?;
+            match command {
+                ReqCommand::Export { out } => {
+                    let text = match client::call(&config, &Request::RequirementsExport { project })
+                        .await?
+                    {
+                        Reply::RequirementsExport { text } => text,
+                        Reply::Error { message } => anyhow::bail!(message),
+                        other => anyhow::bail!("Unexpected reply {other:?}"),
+                    };
+                    match out {
+                        // Only this command writes into the project (D-4).
+                        Some(path) => {
+                            write_atomic(&path, &text)?;
+                            eprintln!("Wrote {}", path.display());
+                        }
+                        None => print!("{text}"),
+                    }
+                }
+                ReqCommand::Import { file } => {
+                    let text = std::fs::read_to_string(&file)
+                        .with_context(|| format!("{}: cannot read", file.display()))?;
+                    let request = Request::RequirementsImport {
+                        project,
+                        file: file.display().to_string(),
+                        text,
+                    };
+                    match client::call(&config, &request).await? {
+                        Reply::RequirementsImported { count } => {
+                            println!("Imported {count} requirements from {}", file.display())
+                        }
+                        Reply::Error { message } => anyhow::bail!(message),
+                        other => anyhow::bail!("Unexpected reply {other:?}"),
+                    }
+                }
+            }
+            Ok(())
+        }
         Some("trace") => {
             let parsed = session_bridge::trace::cli::parse(&args[1..])?;
             let folder = session_bridge::trace::cli::invoked_folder()?;
@@ -531,7 +572,7 @@ async fn run() -> Result<()> {
         }
         _ => {
             println!(
-                "session-bridge: install | uninstall | daemon | stop | update [--check] | remote add <ssh-host> [--port <n>] | remote list | remote remove <ssh-host> | mcp | list [--project <name-or-path>] | status | send <session_id> <message> [--project <name-or-path>] | spawn <claude|codex> <role> [--project <name-or-path>] [--model <model>] [--effort <effort>] | close <session_id> | network on [--port <n>] [--name <host>] | network off | discover | pair [<host>] | unpair <host> | trace [--check] [--format text|md|csv] [--register <file>] | admin [--no-open]\n  daemon runs the bridge in this shell until Ctrl+C; SESSION_BRIDGE_STATE=<absolute dir> runs a separate one"
+                "session-bridge: install | uninstall | daemon | stop | update [--check] | remote add <ssh-host> [--port <n>] | remote list | remote remove <ssh-host> | mcp | list [--project <name-or-path>] | status | send <session_id> <message> [--project <name-or-path>] | spawn <claude|codex> <role> [--project <name-or-path>] [--model <model>] [--effort <effort>] | close <session_id> | network on [--port <n>] [--name <host>] | network off | discover | pair [<host>] | unpair <host> | requirements export [--out <file>] | requirements import <file> | trace [--check] [--format text|md|csv] [--register <file>] | admin [--no-open]\n  daemon runs the bridge in this shell until Ctrl+C; SESSION_BRIDGE_STATE=<absolute dir> runs a separate one"
             );
             Ok(())
         }
