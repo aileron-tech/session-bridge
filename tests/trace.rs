@@ -113,7 +113,7 @@ fn a_clean_fixture_passes_without_a_bridge() {
     );
     assert_eq!(code, 0, "{out}{err}");
     assert!(out.starts_with("Trace in annotation mode: "), "{out}");
-    assert!(out.contains("Issues not available"), "{out}");
+    assert!(out.contains("issues not available"), "{out}");
     assert!(out.contains("Gaps: none."), "{out}");
 }
 

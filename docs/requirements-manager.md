@@ -120,7 +120,11 @@ match exactly). The Requirements tab's search uses the same query.
   function with a test attribute (`#[test]`, `#[tokio::test]`, any
   `#[...::test]`, with other attributes between), or inside or directly before
   a test in a `qa/` or `*.test.ts` file. One comment may name several ids.
-- Code reference: any other `REQ-NNN` in tracked non-Markdown files.
+- Code reference: any other `REQ-NNN` in tracked non-Markdown files,
+  outside Rust string and char literals (raw strings included): a fixture or
+  a message names an id without referencing it, so an id inside a Rust
+  literal is neither a test nor a code reference. TypeScript and other files
+  are scanned as written (not blanked yet).
 - Gaps (fail `--check`):
   - G-1 an approved requirement verified by test with no test;
   - G-2 a test with no requirement annotation;
@@ -204,6 +208,11 @@ Trace (CLI on fixture repositories):
 15. AC-15: Test classification: a comment before `#[tokio::test]` with
     `#[ignore]` between is a test reference; the same comment before a plain
     function is a code reference; an untracked file is not read.
+15a. AC-15a: An id inside a Rust string, raw string or char literal
+    (`"/* REQ-010: x */"`, `r#"REQ-011"#`) is neither a test nor a code
+    reference; the same id in a TypeScript string still counts as a code
+    reference; on this repository `src/trace_tests.rs`'s fixtures raise no
+    G-3 or G-4.
 16. AC-16: `--format md` and `--format csv` hold the same rows; two runs give
     identical output.
 17. AC-17: With `--register`, the trace needs no running bridge, skips G-6..G-8

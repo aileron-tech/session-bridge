@@ -93,7 +93,7 @@ fn gaps(list: &[Gap]) -> String {
 fn summary(trace: &Trace) -> Vec<String> {
     let mut out = vec![mode_line(&trace.mode)];
     if !trace.issues_available {
-        out.push("Issues not available: G-6, G-7 and G-8 are not checked.".to_owned());
+        out.push("G-6, G-7 and G-8 not checked: issues not available.".to_owned());
     }
     let tests: usize = trace.rows.iter().map(|r| r.tests.len()).sum();
     let code: usize = trace.rows.iter().map(|r| r.code.len()).sum();

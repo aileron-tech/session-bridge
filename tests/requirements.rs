@@ -1079,7 +1079,7 @@ async fn the_bridge_traces_the_store_and_the_issues() {
     ] {
         assert!(report.contains(line), "missing {line:?} in\n{report}");
     }
-    assert!(!report.contains("Issues not available"), "{report}");
+    assert!(!report.contains("issues not available"), "{report}");
 
     let summary = eventually("the summary", async || {
         let reply = page

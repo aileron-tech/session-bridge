@@ -48,6 +48,15 @@ fn is_word(b: u8) -> bool {
 /// The scan of the tracked file `path` (relative, `/`-separated) with the
 /// content `text`.
 pub fn scan_file(path: &str, text: &str) -> Scan {
+    // An id inside a Rust string literal (a test fixture, a message) is
+    // neither an annotation nor a code reference.
+    let blanked;
+    let text = if path.ends_with(".rs") {
+        blanked = blank_rust_strings(text);
+        blanked.as_str()
+    } else {
+        text
+    };
     let lines: Vec<&str> = text.lines().collect();
     let mut tests = Tests::default();
     if path.ends_with(".rs") {
@@ -83,6 +92,124 @@ pub fn scan_file(path: &str, text: &str) -> Scan {
         })
         .collect();
     Scan { refs, unannotated }
+}
+
+/// `text` with the contents of every Rust string literal (plain, byte, raw
+/// with any number of `#`) and char literal turned into spaces, newlines
+/// kept so line numbers stay; comments and code are left as they are.
+pub fn blank_rust_strings(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let blank = |c: char| if c == '\n' { '\n' } else { ' ' };
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        let prev_word = i > 0 && word(chars[i - 1]);
+        // A line comment, to its end.
+        if c == '/' && next == Some('/') {
+            while i < chars.len() && chars[i] != '\n' {
+                out.push(chars[i]);
+                i += 1;
+            }
+            continue;
+        }
+        // A block comment, nested as Rust nests them.
+        if c == '/' && next == Some('*') {
+            let mut depth = 0;
+            while i < chars.len() {
+                if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+                    depth += 1;
+                    out.push_str("/*");
+                    i += 2;
+                } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                    depth -= 1;
+                    out.push_str("*/");
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    out.push(chars[i]);
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        // A raw string: r"..", r#".."#, br#".."#.
+        let raw_at = if c == 'r' && !prev_word {
+            Some(i + 1)
+        } else if c == 'b' && next == Some('r') && !prev_word {
+            Some(i + 2)
+        } else {
+            None
+        };
+        if let Some(mut j) = raw_at {
+            let mut hashes = 0;
+            while chars.get(j) == Some(&'#') {
+                hashes += 1;
+                j += 1;
+            }
+            if chars.get(j) == Some(&'"') {
+                out.extend(&chars[i..=j]);
+                i = j + 1;
+                let closes = |at: usize| {
+                    chars.get(at) == Some(&'"')
+                        && (1..=hashes).all(|k| chars.get(at + k) == Some(&'#'))
+                };
+                while i < chars.len() && !closes(i) {
+                    out.push(blank(chars[i]));
+                    i += 1;
+                }
+                let end = (i + 1 + hashes).min(chars.len());
+                out.extend(&chars[i.min(chars.len())..end]);
+                i = end;
+                continue;
+            }
+        }
+        // A string or a byte string.
+        if c == '"' || (c == 'b' && next == Some('"') && !prev_word) {
+            let open = if c == 'b' { 2 } else { 1 };
+            out.extend(&chars[i..i + open]);
+            i += open;
+            while i < chars.len() && chars[i] != '"' {
+                if chars[i] == '\\' && i + 1 < chars.len() {
+                    out.push(' ');
+                    out.push(blank(chars[i + 1]));
+                    i += 2;
+                } else {
+                    out.push(blank(chars[i]));
+                    i += 1;
+                }
+            }
+            if i < chars.len() {
+                out.push('"');
+                i += 1;
+            }
+            continue;
+        }
+        // A char literal ('"', '\'', '\u{..}'); a lifetime is left alone.
+        if c == '\'' {
+            let end = if next == Some('\\') {
+                (i + 3..(i + 14).min(chars.len())).find(|&k| chars[k] == '\'')
+            } else if chars.get(i + 2) == Some(&'\'') {
+                Some(i + 2)
+            } else {
+                None
+            };
+            if let Some(end) = end {
+                out.push('\'');
+                out.extend((i + 1..end).map(|k| blank(chars[k])));
+                out.push('\'');
+                i = end + 1;
+                continue;
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
 }
 
 /// The test annotations of a file: the comment lines that annotate a test,

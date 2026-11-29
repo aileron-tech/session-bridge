@@ -34,7 +34,8 @@ fn ids_stand_alone() {
 
 /* REQ-044: AC-15: a comment before #[tokio::test] with #[ignore] between is
 a test reference; the same comment before a plain function is a code
-reference; a test with no annotation is a G-2 site. */
+reference; a test with no annotation is a G-2 site; an id inside a string
+literal (line 22) is no reference at all. */
 #[test]
 fn rust_tests_are_classified() {
     let text = "\
@@ -70,7 +71,6 @@ let x = \"REQ-015\";
             (10, 12, RefKind::Test),
             (10, 13, RefKind::Test),
             (16, 14, RefKind::Code),
-            (22, 15, RefKind::Code),
         ]
     );
     let sites: Vec<(u32, &str)> = scan
@@ -249,7 +249,7 @@ fn without_issues_and_without_gaps() {
     );
     let text = render(&trace, Format::Text);
     assert!(
-        text.starts_with("Trace in annotation mode: wingbox not installed.\nIssues not available"),
+        text.starts_with("Trace in annotation mode: wingbox not installed.\nG-6, G-7 and G-8 not checked: issues not available."),
         "{text}"
     );
 
@@ -356,4 +356,62 @@ fn the_trace_reads_what_an_import_refuses() {
             .iter()
             .any(|f| f.gap == Gap::G5 && f.id == Some(ReqId(1)))
     );
+}
+
+/* REQ-044: AC-15a: the contents of Rust string literals (plain, escaped,
+byte, raw with hashes, char literals) are blanked before scanning, line
+numbers kept; comments, with their quotes and nesting, stay. */
+#[test]
+fn rust_string_literals_are_blanked() {
+    let id = |n: u32| format!("REQ-{n:03}");
+    let text = format!(
+        "let a = \"{a}\"; // {b}\nlet r = r#\"x \"{c}\" y\"#;\nlet e = \"\\\"{d}\";\nlet q = '\"'; /* {f} /* nested */ \"{g}\" */\nfn l<'a>(x: &'a str) {{}} // {h}\nlet m = b\"{i}\\\n{j}\";\n",
+        a = id(1),
+        b = id(2),
+        c = id(3),
+        d = id(4),
+        f = id(6),
+        g = id(7),
+        h = id(8),
+        i = id(9),
+        j = id(10)
+    );
+    let out = scan::blank_rust_strings(&text);
+    assert_eq!(out.lines().count(), text.lines().count());
+    let found: Vec<u32> = scan_file("src/x.rs", &text)
+        .refs
+        .iter()
+        .map(|r| r.id.0)
+        .collect();
+    assert_eq!(found, [2, 6, 7, 8], "{out}");
+}
+
+/* REQ-044: AC-15a: this repository's own trace tests trace clean: the ids in
+their fixtures (inside string literals) are not references, and a test
+written inside a fixture string is not a test site (G-2). */
+#[test]
+fn the_trace_tests_trace_clean() {
+    let fixtures = [1234, 10, 11, 12, 13, 99];
+    for (path, text) in [
+        ("src/trace_tests.rs", include_str!("trace_tests.rs")),
+        ("tests/trace.rs", include_str!("../tests/trace.rs")),
+    ] {
+        let scan = scan_file(path, text);
+        let leaked: Vec<String> = scan
+            .refs
+            .iter()
+            .filter(|r| fixtures.contains(&r.id.0))
+            .map(|r| format!("{} at {}:{}", r.id, r.file, r.line))
+            .collect();
+        assert!(leaked.is_empty(), "{leaked:?}");
+        // Test detection runs on the blanked text too: `#[test] fn bare()`
+        // inside a fixture string is no test site. Every real test in these
+        // files is annotated, so none is left unannotated.
+        let sites: Vec<String> = scan
+            .unannotated
+            .iter()
+            .map(|t| format!("{} at {}:{}", t.name, t.file, t.line))
+            .collect();
+        assert!(sites.is_empty(), "{sites:?}");
+    }
 }
