@@ -141,6 +141,32 @@ export const issues: Domain = {
         await ctx.page.hidden('[data-qa="issue-detail"]');
         const after = await ctx.page.evaluate(() => history.length);
         ctx.expect(after === length + 1, `the opened entry stays forward, no duplicate: ${length} -> ${after}`);
+        // Past a poll: no redraw took the focus Close gave back.
+        await new Promise((r) => setTimeout(r, 2500));
+        const focus = await ctx.page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset.qa ?? document.activeElement?.tagName);
+        ctx.expect(focus === `row:${nobody}`, `focus is back on the row after Close: ${focus}`);
+      });
+      await ctx.step("AC-38: Close of an issue the List does not show puts focus in the List's search field", async () => {
+        await ctx.page.type('[data-qa="filter:q"] input', "postcode");
+        await ctx.eventually("one match", async () => JSON.stringify(await rows()) === JSON.stringify([nobody]));
+        // The cart issue, opened by the address (a link, Back), is no row here.
+        await ctx.page.evaluate((n: number) => {
+          const views = (window as any).Views;
+          location.hash = views.formatHash({ ...views.parseHash(location.hash), sel: `#${n}` });
+        }, cart);
+        await ctx.page.textContains('[data-qa="issue-detail"]', "Cart total is wrong");
+        await ctx.page.click('[data-qa="issue-detail-close"]');
+        await ctx.page.hidden('[data-qa="issue-detail"]');
+        const focus = await ctx.page.evaluate(() => {
+          const active = document.activeElement as HTMLElement | null;
+          return active?.closest("[data-qa]")?.getAttribute("data-qa") ?? active?.tagName;
+        });
+        ctx.expect(focus === "filter:q", `focus is in the search field after Close: ${focus}`);
+        await ctx.page.evaluate(() => {
+          const input = document.querySelector('[data-qa="filter:q"] input') as HTMLInputElement;
+          input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        });
+        await ctx.eventually("four again", async () => (await rows()).length === 4);
       });
       await ctx.step("the state filter is one key: on the Board it says it applies to the List, and Clear removes it", async () => {
         await ctx.page.click('[data-qa="filter:state"] input[value="closed"]');
