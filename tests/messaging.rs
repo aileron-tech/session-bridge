@@ -64,6 +64,39 @@ async fn daemon_runs_without_codex_or_model_state() {
     );
 }
 
+/// Holds its first argument open until killed, from a process whose ps
+/// arguments name `codex-hold`, as a Codex process holds its files; touches
+/// its second argument once the file is held. Its `sleep` children do not
+/// inherit the file.
+const HOLD: &str = "#!/bin/sh\nexec 3<\"$1\"\n: > \"$2\"\nwhile :; do sleep 1 3<&-; done\n";
+
+/// A `codex-hold` process holding `file`, started from `dir`, once it holds
+/// it (at most 5 s).
+fn hold(dir: &Path, file: &Path) -> tokio::process::Child {
+    let script = dir.join("codex-hold");
+    if !script.exists() {
+        fs::write(&script, HOLD).unwrap();
+    }
+    let ready = dir.join(format!("held-{}", Uuid::new_v4()));
+    let holder = Command::new("/bin/sh")
+        .arg(&script)
+        .arg(file)
+        .arg(&ready)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    while !ready.exists() {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the codex-hold process did not hold {}",
+            file.display()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    holder
+}
+
 fn metadata_database(home: &Path, id: Uuid, source: &str) {
     let query = format!(
         "CREATE TABLE threads(id TEXT,cwd TEXT,title TEXT,source TEXT,attached_thread_parent_id TEXT); INSERT INTO threads(id,cwd,title,source) VALUES('{id}','/work/mono','Messaging test','{source}');"
@@ -89,7 +122,9 @@ async fn discovers_live_codex_writer_and_drops_closed_handle() {
     fs::create_dir_all(&locks).unwrap();
     let id = Uuid::new_v4();
     metadata_database(&codex, id, "cli");
-    let file = fs::File::create(locks.join(format!("{id}.lock"))).unwrap();
+    let lock = locks.join(format!("{id}.lock"));
+    drop(fs::File::create(&lock).unwrap());
+    let mut holder = hold(home.path(), &lock);
     let sources = discovery::Sources {
         codex_home: codex.clone(),
         claude_home: home.path().join(".claude"),
@@ -97,10 +132,10 @@ async fn discovers_live_codex_writer_and_drops_closed_handle() {
     let sessions = discovery::discover(&sources).await.unwrap();
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].session_id, format!("codex:{id}"));
-    assert_eq!(sessions[0].pid, std::process::id());
+    assert_eq!(sessions[0].pid, holder.id().unwrap());
     assert_eq!(sessions[0].cwd, Path::new("/work/mono"));
     assert!(!sessions[0].is_subagent());
-    drop(file);
+    holder.kill().await.unwrap();
     assert!(discovery::discover(&sources).await.unwrap().is_empty());
     assert!(!codex.join("app-server-control").exists());
 }
@@ -168,8 +203,9 @@ async fn attached_codex_threads_remain_subagents() {
         .output()
         .unwrap();
     assert!(output.status.success());
-    let _file =
-        fs::File::create(codex.join("thread-writer-locks").join(format!("{id}.lock"))).unwrap();
+    let lock = codex.join("thread-writer-locks").join(format!("{id}.lock"));
+    drop(fs::File::create(&lock).unwrap());
+    let _holder = hold(home.path(), &lock);
     let sessions = discovery::discover(&discovery::Sources {
         codex_home: codex,
         claude_home: home.path().join(".claude"),
