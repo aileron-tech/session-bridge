@@ -115,6 +115,13 @@ enum Event {
     /// Each names the queued item it is about; it applies only while that
     /// item is still the message's own (REQ-046: an edit queues a new one).
     CodexOutcomes(Vec<(Uuid, Option<String>, Delivery)>),
+    /// A waiting message is being taken out of Codex's queue to be removed
+    /// (REQ-035, #69), or no longer: meanwhile a sweep that finds its item
+    /// gone must not read that as delivered.
+    Removing {
+        message_id: Uuid,
+        on: bool,
+    },
     /// A session is being restarted until `until` (Unix seconds), or no
     /// longer (`None`) (REQ-049).
     Restarting {
@@ -1550,6 +1557,9 @@ pub async fn run(config: Config) -> Result<()> {
                         .filter(|e| e.delivery==Delivery::Queued && e.recipient.provider==Provider::Codex)
                         .map(|e| wake::QueuedPost{thread:e.recipient.id,message_id:e.message_id,created_at:e.created_at,from_user:e.sender.provider==Provider::User,scheduled:e.scheduled,text:e.message.clone(),codex_item:e.codex_item.clone(),codex_store:e.codex_store}).collect();
                     if reply.send(posts).is_err(){eprintln!("Codex queue check stopped before its answer");}
+                },
+                Event::Removing{message_id,on}=>{
+                    if on {bridge.taking_from_codex.insert(message_id);} else {bridge.taking_from_codex.remove(&message_id);}
                 },
                 Event::CodexOutcomes(outcomes)=>for (id,item,delivery) in outcomes {
                     if !bridge.taking_from_codex.contains(&id) && bridge.messages.get(&id).is_some_and(|m| m.delivery==Delivery::Queued && codex_outcome_applies(m.codex_item.as_deref(),item.as_deref(),m.edited))

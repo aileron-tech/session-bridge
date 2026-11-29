@@ -9,6 +9,8 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 - A message to a Codex session now shows delivered once Codex takes it,
   also when it took it within seconds (before, most stayed `queued`).
+- Removing a waiting message from a Codex session no longer risks it
+  showing as delivered: it shows as removed by you.
 
 ## 0.6.3 - 2026-11-29
 

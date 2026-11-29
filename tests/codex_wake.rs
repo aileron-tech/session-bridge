@@ -1174,3 +1174,71 @@ async fn a_message_codex_took_at_once_becomes_delivered() {
     }
     s.node.stop().await;
 }
+
+/* REQ-035, REQ-032: #69: removing a waiting Codex message takes its item out
+of Codex's queue and then marks it removed; a sweep that runs in between,
+and finds the item gone, never marks it delivered: it ends removed by the
+user. */
+#[tokio::test]
+async fn a_removed_waiting_message_is_never_marked_delivered() {
+    let mut s = setup(None);
+    // A window between the queue delete and the removed mark, for a sweep.
+    s.node
+        .env
+        .push(("SESSION_BRIDGE_TEST_REMOVE_PAUSE_MS".into(), "40000".into()));
+    let mut requests = app_server(
+        &s.codex_home
+            .join("app-server-control/app-server-control.sock"),
+        deleting,
+    );
+    s.node.start().await;
+    let started = tokio::time::Instant::now();
+    let page = AdminPage::open(&s.node).await;
+    let session = format!("codex:{}", s.thread);
+    wait_for_session(&page, &session).await;
+    let sent = page
+        .ok(json!({"method": "user_send", "session_id": session, "message": "remove me"}))
+        .await;
+    let id = sent["receipt"]["message_id"].as_str().unwrap().to_owned();
+    let state = async || -> Value {
+        page.ok(json!({"method": "messages"})).await["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["message_id"] == id.as_str())
+            .unwrap()["delivery"]
+            .clone()
+    };
+    let item = recorded_item(&s.node, &id);
+    codex_queue_ids(&s.codex_home, &s.thread, &[(&item, id.parse().unwrap())]);
+    // The sweep 30 s after the start sees the item in Codex's queue.
+    tokio::time::sleep_until(started + Duration::from_secs(33)).await;
+    methods(&mut requests);
+    let remove = {
+        let page = AdminPage {
+            port: page.port,
+            token: page.token.clone(),
+        };
+        let body = json!({"method": "remove_waiting", "session_id": session,
+            "message_id": id, "queued_id": item});
+        tokio::spawn(async move { page.call(body).await })
+    };
+    // Codex removes the item; the bridge has not marked the message yet.
+    common::eventually("the delete reaches Codex", async || {
+        let seen = methods(&mut requests);
+        seen.iter()
+            .any(|r| r["method"] == "thread/queue/delete")
+            .then_some(())
+    })
+    .await;
+    codex_queue_ids(&s.codex_home, &s.thread, &[]);
+    // The sweep 60 s after the start finds the item gone: not delivered.
+    tokio::time::sleep_until(started + Duration::from_secs(64)).await;
+    assert_eq!(state().await["state"], "queued", "a sweep marked it");
+    let (status, reply) = remove.await.unwrap();
+    assert_eq!(status, 200, "{reply}");
+    let last = state().await;
+    assert_eq!(last["state"], "refused", "{last}");
+    assert_eq!(last["reason"], "removed by the user", "{last}");
+    s.node.stop().await;
+}

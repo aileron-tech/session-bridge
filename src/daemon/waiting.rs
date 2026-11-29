@@ -110,12 +110,68 @@ impl Control {
                     .any(|q| &q.id == queued_id && q.message_id == Some(message_id)),
                 "That message is no longer in the session's queue"
             );
+            // From here until it is marked removed, a sweep that finds the
+            // item gone must not mark it delivered (#69).
+            self.events
+                .send(Event::Removing {
+                    message_id,
+                    on: true,
+                })
+                .await?;
+        }
+        let removed = self
+            .remove_marked(session_id, message_id, queued_id.clone())
+            .await;
+        // Marked removed, or Codex's queue unchanged: the guard goes. After
+        // a successful delete whose mark failed it stays, so the message
+        // stays queued rather than falsely delivered (#69).
+        let clear = matches!(removed, Ok(()) | Err(Removal::NotDeleted(_)));
+        if queued_id.is_some() && clear {
+            self.events
+                .send(Event::Removing {
+                    message_id,
+                    on: false,
+                })
+                .await?;
+        }
+        match removed {
+            Ok(()) => self.waiting().await,
+            Err(Removal::NotDeleted(e)) => Err(e),
+            Err(Removal::NotMarked(e)) => Err(e.context(
+                "Removed from Codex's queue, but not yet marked removed; remove it again",
+            )),
+        }
+    }
+
+    /// Takes the item out of Codex's queue (when it sits there), then marks
+    /// the message removed.
+    async fn remove_marked(
+        &self,
+        session_id: String,
+        message_id: uuid::Uuid,
+        queued_id: Option<String>,
+    ) -> Result<(), Removal> {
+        if let Some(queued_id) = &queued_id {
+            let thread = SessionId::parse(&session_id)
+                .map_err(|e| Removal::NotDeleted(e.into()))?
+                .id;
             let socket = crate::codex_wake::control_socket(&self.codex_home);
             let answers =
                 crate::codex_wake::delete(&socket, &thread, std::slice::from_ref(queued_id))
-                    .await?;
+                    .await
+                    .map_err(Removal::NotDeleted)?;
             if let Some(Err(e)) = answers.into_iter().next() {
-                anyhow::bail!("Codex did not remove it: {e}");
+                return Err(Removal::NotDeleted(anyhow::anyhow!(
+                    "Codex did not remove it: {e}"
+                )));
+            }
+            // Test hook: a window after the delete, for a sweep to run in.
+            #[cfg(debug_assertions)]
+            if let Some(ms) = std::env::var("SESSION_BRIDGE_TEST_REMOVE_PAUSE_MS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
             }
         }
         let request = Request::RemoveWaiting {
@@ -123,12 +179,17 @@ impl Control {
             message_id,
             queued_id,
         };
-        if let Reply::Error { message } = self
-            .ask(|reply| Event::Rpc(Box::new(request), reply))
-            .await?
-        {
-            anyhow::bail!(message);
+        match self.ask(|reply| Event::Rpc(Box::new(request), reply)).await {
+            Ok(Reply::Error { message }) => Err(Removal::NotMarked(anyhow::anyhow!(message))),
+            Ok(_) => Ok(()),
+            Err(e) => Err(Removal::NotMarked(e)),
         }
-        self.waiting().await
     }
+}
+
+/// Why a removal stopped (#69): before Codex's queue changed, or after the
+/// item left it but before the message was marked removed.
+enum Removal {
+    NotDeleted(anyhow::Error),
+    NotMarked(anyhow::Error),
 }
