@@ -542,7 +542,8 @@ async fn mcp_autoconnects_and_reconnects_to_the_queue() {
         }
     }
     // Listing and sending, the root role's tools (REQ-028), the issue
-    // tools (REQ-043) and the requirement tools (REQ-044).
+    // tools (REQ-043), the requirement tools (REQ-044) and reading the
+    // channel (REQ-020 A-1 D-11).
     tools.sort();
     assert_eq!(
         tools,
@@ -554,6 +555,7 @@ async fn mcp_autoconnects_and_reconnects_to_the_queue() {
             "list_requirements",
             "list_sessions",
             "move_issue",
+            "read_channel",
             "send_message",
             "show_issue",
             "show_requirement",
