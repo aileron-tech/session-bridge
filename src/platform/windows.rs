@@ -310,6 +310,11 @@ pub fn detach_to_log(log: &Path) -> Result<()> {
     Ok(())
 }
 
+/// No login shell runs a launch on Windows (#40).
+pub fn account_shell() -> Option<String> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,9 +335,4 @@ mod tests {
                 .starts_with(r"\\.\pipe\session-bridge-")
         );
     }
-}
-
-/// No login shell runs a launch on Windows (#40).
-pub fn account_shell() -> Option<String> {
-    None
 }
