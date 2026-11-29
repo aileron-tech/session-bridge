@@ -17,6 +17,7 @@ let listReply = null;
 let listProblem = "";
 let listAsked = 0;
 let shownListBar = "";
+let shownListTable = "";
 
 function listOwner() {
   return boardOwner === NO_OWNER ? "-" : boardOwner || null;
@@ -116,6 +117,8 @@ async function refreshList() {
     const reply = await call(request);
     if (ask !== listAsked) return;
     listReply = reply;
+    // The bridge clamps a page past the end: Previous starts from that page.
+    listState = { ...listState, page: reply.page };
     listProblem = "";
   } catch (error) {
     if (ask !== listAsked) return;
@@ -186,6 +189,24 @@ function renderList() {
   $("issues-next").disabled = reply.page >= reply.pages - 1;
   $("issues-pager").hidden = reply.pages <= 1;
   $("issues-list-empty").hidden = total > 0;
+  // The 2-s refresh redraws only when what the table shows changed: its
+  // rows, sort and page, and what a cell derives (state labels, the chips'
+  // session state, the relative times); a redraw would replace the focused
+  // control (AC-39).
+  const shown = JSON.stringify([
+    project, reply.rows, listState.sort, reply.page,
+    boardStates().map((s) => [s.id, s.label]),
+    reply.rows.map((row) => ["owner", "reviewer", "qa_owner"].map((field) => {
+      const session = row[field] ? boardSession(row[field]) : null;
+      return session ? session.waiting_for || "live" : null;
+    })),
+    reply.rows.map((row) => Views.relative(row.updated).text),
+  ]);
+  if (shown === shownListTable && $("issues-table").firstChild) {
+    renderNavFor("issues");
+    return;
+  }
+  shownListTable = shown;
   Views.table($("issues-table"), {
     columns: listColumns(project),
     rows: reply.rows,

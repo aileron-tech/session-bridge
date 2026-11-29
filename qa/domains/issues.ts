@@ -127,6 +127,44 @@ export const issues: Domain = {
         await ctx.eventually("Review in its row", async () => (await ctx.page.text(`[data-qa="row:${cart}"]`)).includes("Review"), 8_000);
         ctx.expect((await ctx.page.evaluate(() => (document.activeElement as HTMLElement).dataset?.key)) === String(cart), "the focus left the row");
       });
+      // What has the focus: a row's key and the control's data-qa, or a header's column.
+      const focused = () => ctx.page.evaluate(() => {
+        const a = document.activeElement as HTMLElement | null;
+        const row = a?.closest("tr[data-key]") as HTMLElement | null;
+        return JSON.stringify({ row: row?.dataset.key ?? null, qa: a === row ? null : a?.dataset.qa ?? null, col: a?.dataset.col ?? null, tag: a?.tagName ?? null });
+      });
+      const chip = `[data-qa="row:${cart}"] [data-qa="assignee:O"]`;
+      await ctx.step("AC-39, AC-40: a button in a row and a sort header keep the focus across a poll", async () => {
+        await ctx.page.visible(`button${chip}`);
+        await ctx.page.evaluate((sel: string) => (document.querySelector(`button${sel}`) as HTMLElement).focus(), chip);
+        const want = JSON.stringify({ row: String(cart), qa: "assignee:O", col: null, tag: "BUTTON" });
+        ctx.expect((await focused()) === want, `the chip took no focus: ${await focused()}`);
+        await new Promise((r) => setTimeout(r, 2500));
+        ctx.expect((await focused()) === want, `the chip lost the focus to a poll: ${await focused()}`);
+        await ctx.page.evaluate(() => (document.querySelector('[data-qa="issues-table"] th:nth-child(1) button') as HTMLElement).focus());
+        await new Promise((r) => setTimeout(r, 2500));
+        ctx.expect((await focused()) === JSON.stringify({ row: null, qa: null, col: "number", tag: "BUTTON" }), `the header lost the focus to a poll: ${await focused()}`);
+      });
+      await ctx.step("AC-39: a session's move redraws the row and the focused chip in it keeps the focus", async () => {
+        await ctx.page.evaluate((sel: string) => (document.querySelector(`button${sel}`) as HTMLElement).focus(), chip);
+        await p.move(cart, "fix", { result: "not_pass" });
+        await ctx.eventually("Fix in its row", async () => (await ctx.page.text(`[data-qa="row:${cart}"]`)).includes("Fix"), 8_000);
+        ctx.expect((await focused()) === JSON.stringify({ row: String(cart), qa: "assignee:O", col: null, tag: "BUTTON" }), `the chip lost the focus to the redraw: ${await focused()}`);
+      });
+      await ctx.step("AC-37, AC-40: a sort by keyboard (Enter on a header) keeps the focus on that header", async () => {
+        const header = '[data-qa="issues-table"] th:nth-child(1)';
+        await ctx.page.evaluate((sel: string) => (document.querySelector(`${sel} button`) as HTMLElement).focus(), header);
+        const page = ctx.page as any;
+        if (typeof page.send === "function") {
+          for (const type of ["keyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+        } else {
+          // Enter on a focused button is its click.
+          await ctx.page.evaluate((sel: string) => (document.querySelector(`${sel} button`) as HTMLElement).click(), header);
+        }
+        await ctx.eventually("sorted by number", async () => (await ctx.page.evaluate((sel: string) => document.querySelector(sel)!.getAttribute("aria-sort"), header)) === "ascending" || null);
+        await ctx.eventually("in number order", async () => JSON.stringify(await rows()) === JSON.stringify([cart, nobody, closed, odd]) || null);
+        ctx.expect((await focused()) === JSON.stringify({ row: null, qa: null, col: "number", tag: "BUTTON" }), `the header lost the focus to the sort: ${await focused()}`);
+      });
       await ctx.step("AC-38: Close of a row opened from the List steps back to the List's own entry, no duplicate", async () => {
         const hash = () => ctx.page.evaluate(() => location.hash);
         // Let the List's own refresh and poll pass first.
