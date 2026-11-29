@@ -447,6 +447,9 @@ impl Control {
                 );
         }
         drop(waiting);
+        if let Some(resume) = &pending.resume {
+            self.reclaim_client(&resume.resume.session_id(), pid)?;
+        }
         let settings = self.spawn_settings.lock().await.clone();
         let mut run_args = spawn::run_args(
             &settings,
@@ -463,6 +466,30 @@ impl Control {
             prompt: pending.prompt,
             resume: pending.resume,
         })
+    }
+
+    /// A restart's new client takes over its record's client pid (#82).
+    /// Launch records never block the bridge: a failed write is logged and
+    /// the record kept in memory.
+    fn reclaim_client(&self, session_id: &str, pid: u32) -> Result<()> {
+        let mut launches = self
+            .launches
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Launch records are unavailable"))?;
+        let Some(record) = launches
+            .sessions
+            .get(session_id)
+            .and_then(|record| spawn::launch::reclaimed(record, pid))
+        else {
+            return Ok(());
+        };
+        let mut next = launches.clone();
+        next.sessions.insert(session_id.to_owned(), record);
+        if let Err(e) = store::write_json(&self.data.join(super::LAUNCHES), &next) {
+            eprintln!("Writing {} failed; kept in memory: {e:#}", super::LAUNCHES);
+        }
+        *launches = next;
+        Ok(())
     }
 
     pub(super) async fn close(&self, sender: Option<String>, session_id: String) -> Result<Reply> {

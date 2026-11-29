@@ -117,6 +117,73 @@ fn reads_and_writes_records_with_and_without_a_client() {
     assert_eq!(serde_json::from_str::<LaunchRecord>(&text).unwrap(), client);
 }
 
+/* REQ-049: L-1 (#82): a restart's new client takes over the record's
+client pid and clears a close time copied with the record; a record without
+a client pid never gains one, and the same pid changes nothing. A live session's client pid is its record's while that process
+lives; a resumed conversation keeps its session id. */
+#[test]
+fn the_client_pid_follows_the_restart_claim() {
+    let record = LaunchRecord {
+        agent: Agent::Codex,
+        role: "qa".into(),
+        model: None,
+        effort: None,
+        by_user: true,
+        flags: String::new(),
+        cwd: "/w/mono".into(),
+        name: "mono-qa-1".into(),
+        prompt: "go".into(),
+        last_seen: 5,
+        client_pid: Some(10),
+        closed_at: None,
+    };
+    assert_eq!(
+        reclaimed(&record, 20),
+        Some(LaunchRecord {
+            client_pid: Some(20),
+            ..record.clone()
+        })
+    );
+    assert_eq!(reclaimed(&record, 10), None);
+    let closed = LaunchRecord {
+        closed_at: Some(9),
+        ..record.clone()
+    };
+    assert_eq!(
+        reclaimed(&closed, 10),
+        Some(LaunchRecord {
+            closed_at: None,
+            ..closed.clone()
+        }),
+        "a claim is never closed"
+    );
+    let plain = LaunchRecord {
+        client_pid: None,
+        ..record.clone()
+    };
+    assert_eq!(reclaimed(&plain, 20), None);
+
+    assert_eq!(live_client(Some(&record), |pid| pid == 10), Some(10));
+    assert_eq!(live_client(Some(&record), |_| false), None);
+    assert_eq!(live_client(Some(&plain), |_| true), None);
+    assert_eq!(live_client(None, |_| true), None);
+
+    let thread = Uuid::new_v4();
+    assert_eq!(
+        Resume::Codex { thread }.session_id(),
+        format!("codex:{thread}")
+    );
+    let session = Uuid::new_v4();
+    assert_eq!(
+        Resume::Claude {
+            session,
+            name: "n".into()
+        }
+        .session_id(),
+        format!("claude:{session}")
+    );
+}
+
 /* REQ-049: P-1: the no-launch-record reason says exactly why. */
 #[test]
 fn says_why_a_session_cannot_restart() {
