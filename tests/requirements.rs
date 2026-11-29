@@ -93,10 +93,19 @@ async fn setup() -> Setup {
         &other_folder,
         &o.1,
     );
+    let t87 = std::time::Instant::now();
     node.start().await;
+    eprintln!("T87 setup started {:?}", t87.elapsed());
     for id in [&writer, &reader, &other] {
         eventually("the session", async || {
-            is_live(&node, id).await.then_some(())
+            let t = std::time::Instant::now();
+            let live = is_live(&node, id).await;
+            eprintln!(
+                "T87 setup list {:?} live={live} at {:?}",
+                t.elapsed(),
+                t87.elapsed()
+            );
+            live.then_some(())
         })
         .await;
     }
@@ -754,9 +763,13 @@ was (issues.db held by another program), the reply names each step and
 nothing is retried: the requirement is updated, no issue is linked. */
 #[tokio::test(flavor = "multi_thread")]
 async fn a_locked_issue_store_is_reported_step_by_step() {
+    let t87 = std::time::Instant::now();
     let s = setup().await;
+    eprintln!("T87 test setup {:?}", t87.elapsed());
     let page = AdminPage::open(&s.node).await;
+    eprintln!("T87 test admin {:?}", t87.elapsed());
     assign(&page, &s.writer, "requirements").await;
+    eprintln!("T87 test assign {:?}", t87.elapsed());
     shown(
         s.node
             .rpc(create(&s.writer, "Issues along the SDLC", "high", None))
@@ -787,7 +800,9 @@ async fn a_locked_issue_store_is_reported_step_by_step() {
     }
     let id = session_bridge::project_store::project_id(&s.folder).unwrap();
     let holder = rusqlite::Connection::open(s.node.data().join(id).join("issues.db")).unwrap();
+    eprintln!("T87 test created {:?}", t87.elapsed());
     holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    eprintln!("T87 test locked {:?}", t87.elapsed());
     let reply = error(
         s.node
             .rpc(update_with(
@@ -799,6 +814,7 @@ async fn a_locked_issue_store_is_reported_step_by_step() {
             ))
             .await,
     );
+    eprintln!("T87 test replied {:?}", t87.elapsed());
     holder.execute_batch("ROLLBACK").unwrap();
     assert!(
         reply.starts_with("REQ-001 updated; #1 not linked: ")
