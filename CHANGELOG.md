@@ -5,6 +5,13 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ## Unreleased
 
+### Fixes
+
+- Starting a session on macOS no longer brings Terminal or iTerm2 to the
+  front: the new window or tab opens while you keep working where you were,
+  and in iTerm2 the tab you were looking at stays selected. One exception:
+  when iTerm2 has no window open, iTerm2 opens in front.
+
 ## 0.7.0 - 2026-11-30
 
 ### Changes
