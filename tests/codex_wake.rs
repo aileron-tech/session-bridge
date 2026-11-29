@@ -1039,7 +1039,13 @@ async fn a_conflict_after_a_take_keeps_the_taken_copy() {
     session_bridge::store::ensure_private_dir(&dir).unwrap();
     let inbox = dir.join("a.sock");
     // Nobody listens: the Claude copy stays pending.
-    drop(std::os::unix::net::UnixListener::bind(&inbox).unwrap());
+    // A regular file, not a socket: discovery lists the session, since the path
+    // exists (src/discovery/native.rs:420), and every connect is refused before
+    // any connect(2) (src/platform/unix.rs:92, :64-71), so its messages stay
+    // pending (src/transport.rs:127-133). A listener bound and dropped instead
+    // can be inherited by a parallel test's child on macOS, which has no
+    // SOCK_CLOEXEC, and then accepts (#89).
+    fs::write(&inbox, "").unwrap();
     let mut s = setup(Some(&inbox));
     s.node
         .env
