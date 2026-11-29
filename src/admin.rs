@@ -33,6 +33,8 @@ const WORKFLOW_SCRIPT: &str = include_str!("admin/workflow.js");
 const VIEWS_SCRIPT: &str = include_str!("admin/views.js");
 /// Restarting a session (REQ-049): its button and dialog.
 const RESTART_SCRIPT: &str = include_str!("admin/restart.js");
+/// The Issues tab's List view (REQ-043 A-1).
+const ISSUES_LIST_SCRIPT: &str = include_str!("admin/issues-list.js");
 /// Images from the user (REQ-051): attach, thumbnails, the viewer.
 const ATTACH_SCRIPT: &str = include_str!("admin/attach.js");
 const STYLE: &str = include_str!("admin/admin.css");
@@ -71,6 +73,7 @@ pub fn start(control: Control) -> Result<Admin> {
         .route("/views.js", get(views_script))
         .route("/restart.js", get(restart_script))
         .route("/attach.js", get(attach_script))
+        .route("/issues-list.js", get(issues_list_script))
         .route("/admin.css", get(style))
         .route("/icon.svg", get(icon))
         .route("/api/call", post(call))
@@ -288,6 +291,14 @@ async fn attach_script(State(page): State<Page>, headers: HeaderMap) -> Response
         &headers,
         "text/javascript; charset=utf-8",
         ATTACH_SCRIPT,
+    )
+}
+async fn issues_list_script(State(page): State<Page>, headers: HeaderMap) -> Response {
+    asset(
+        &page,
+        &headers,
+        "text/javascript; charset=utf-8",
+        ISSUES_LIST_SCRIPT,
     )
 }
 async fn script(State(page): State<Page>, headers: HeaderMap) -> Response {
