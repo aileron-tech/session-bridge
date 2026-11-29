@@ -20,6 +20,8 @@ pub fn plain_allowed(request: &Request, send_as_user: bool) -> bool {
         // Images are read as messages are (V-2).
         Request::AttachmentThumb { .. } | Request::AttachmentRead { .. } => true,
         Request::Messages
+        | Request::ChannelPage { .. }
+        | Request::SessionPage { .. }
         | Request::Channels
         | Request::Projects
         | Request::Waiting
@@ -96,7 +98,8 @@ pub fn plain_allowed(request: &Request, send_as_user: bool) -> bool {
         | Request::PhoneMode { .. }
         | Request::PhoneSendAsUser { .. }
         | Request::AttachmentsUsage
-        | Request::AttachmentsDeleteAll => false,
+        | Request::AttachmentsDeleteAll
+        | Request::ReadChannel { .. } => false,
     }
 }
 
