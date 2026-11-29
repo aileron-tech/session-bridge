@@ -132,19 +132,25 @@ export const issues: Domain = {
         // Let the List's own refresh and poll pass first.
         await new Promise((r) => setTimeout(r, 2500));
         const before = await hash();
-        const length = await ctx.page.evaluate(() => history.length);
         await ctx.page.click(`[data-qa="row:${nobody}"]`);
         await ctx.page.textContains('[data-qa="issue-detail"]', "Address form loses the postcode");
-        ctx.expect((await hash()) !== before, "opening a row wrote no entry");
+        const opened = await hash();
+        ctx.expect(opened !== before, "opening a row wrote no entry");
         await ctx.page.click('[data-qa="issue-detail-close"]');
         await ctx.eventually("back on the List's own entry", async () => ((await hash()) === before) || null);
         await ctx.page.hidden('[data-qa="issue-detail"]');
-        const after = await ctx.page.evaluate(() => history.length);
-        ctx.expect(after === length + 1, `the opened entry stays forward, no duplicate: ${length} -> ${after}`);
         // Past a poll: no redraw took the focus Close gave back.
         await new Promise((r) => setTimeout(r, 2500));
         const focus = await ctx.page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset.qa ?? document.activeElement?.tagName);
         ctx.expect(focus === `row:${nobody}`, `focus is back on the row after Close: ${focus}`);
+        // history.length stops at the browser's cap (50 in Chrome) in a long run,
+        // so step to the entries themselves: the opened one is still forward
+        // (Close went back; a pushed or replaced entry would have dropped it).
+        await ctx.page.evaluate(() => history.forward());
+        await ctx.eventually("the opened entry stays forward, no duplicate", async () => ((await hash()) === opened) || null);
+        await ctx.page.evaluate(() => history.back());
+        await ctx.eventually("the List's entry again", async () => ((await hash()) === before) || null);
+        await ctx.page.hidden('[data-qa="issue-detail"]');
       });
       await ctx.step("AC-38: Close of an issue the List does not show puts focus in the List's search field", async () => {
         await ctx.page.type('[data-qa="filter:q"] input', "postcode");
