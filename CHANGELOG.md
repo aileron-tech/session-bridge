@@ -5,6 +5,17 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ## Unreleased
 
+### Changes
+
+- Issue workflows: a state can require who an issue is assigned to (owner,
+  reviewer or QA owner, a live session acting in one of the roles you
+  list). A move into it, by a session or by you, is refused naming the
+  state, field and reason until that is so, and while an issue is there
+  the field cannot be cleared or given to a session the rule does not
+  accept. The default workflow has no such rules; `show_issue` and the
+  board list each move's rules. A workflow can also mark the state that
+  releases put issues into; the default marks `released`.
+
 ## 0.6.3 - 2026-11-29
 
 ### Fixes

@@ -6,7 +6,7 @@
 //! pure domain's.
 use super::board::{self, Filter};
 use super::fields::{self, Context, Edit, NewIssue};
-use super::{Change, ChangeKind, Issue, IssueError, Move, Mover, StateId, Verdict, Who};
+use super::{Change, ChangeKind, Issue, IssueError, Move, Mover, Roster, StateId, Verdict, Who};
 use crate::project_store::{self, StoreError};
 use crate::workflow::{self, Checked, Plan, Problem, Workflow, default_workflow};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -374,25 +374,33 @@ impl IssueStore {
                 )?;
             }
         }
-        let entry = next.history.last().ok_or_else(|| bad_row("history"))?;
-        let (who_kind, who) = who_parts(&entry.who);
-        db.execute(
-            "INSERT INTO history (number, at, who_kind, who, kind, from_state, to_state, result, note, \
-             evidence, commit_ref) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            params![
-                next.number,
-                stored_time(entry.at)?,
-                who_kind,
-                who,
-                entry.kind.as_str(),
-                entry.from.as_ref().map(StateId::as_str),
-                entry.to.as_ref().map(StateId::as_str),
-                entry.result.map(Verdict::as_str),
-                entry.note,
-                entry.evidence,
-                entry.commit,
-            ],
-        )?;
+        // The entries the change appended: one, or an edit and a move for a
+        // page move that assigns (REQ-048 A-1).
+        let kept = before.map_or(0, |b| b.history.len());
+        let added = next.history.get(kept..).unwrap_or_default();
+        if added.is_empty() {
+            return Err(bad_row("history"));
+        }
+        for entry in added {
+            let (who_kind, who) = who_parts(&entry.who);
+            db.execute(
+                "INSERT INTO history (number, at, who_kind, who, kind, from_state, to_state, result, note, \
+                 evidence, commit_ref) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    next.number,
+                    stored_time(entry.at)?,
+                    who_kind,
+                    who,
+                    entry.kind.as_str(),
+                    entry.from.as_ref().map(StateId::as_str),
+                    entry.to.as_ref().map(StateId::as_str),
+                    entry.result.map(Verdict::as_str),
+                    entry.note,
+                    entry.evidence,
+                    entry.commit,
+                ],
+            )?;
+        }
         Ok(())
     }
 
@@ -599,6 +607,22 @@ impl IssueStore {
         })
     }
 
+    /// Edits an issue: a session field names a session of `roster`, and
+    /// the fields its state rules keep meeting their rules (REQ-048 A-1).
+    pub fn edit_in(
+        &mut self,
+        number: u32,
+        edit: Edit,
+        who: Who,
+        at: u64,
+        roster: &Roster,
+    ) -> Result<Issue, Refusal> {
+        self.edit_with(number, edit, who, at, &|n| roster.is_live(n), roster)
+    }
+
+    /// [`Self::edit_in`] with sessions told live by `live` and no roles, for
+    /// the tests of workflows without assignment rules (REQ-043, REQ-048).
+    #[cfg(test)]
     pub fn edit(
         &mut self,
         number: u32,
@@ -607,14 +631,29 @@ impl IssueStore {
         at: u64,
         live: &dyn Fn(&str) -> bool,
     ) -> Result<Issue, Refusal> {
+        self.edit_with(number, edit, who, at, live, &Roster::default())
+    }
+
+    fn edit_with(
+        &mut self,
+        number: u32,
+        edit: Edit,
+        who: Who,
+        at: u64,
+        live: &dyn Fn(&str) -> bool,
+        roster: &Roster,
+    ) -> Result<Issue, Refusal> {
         self.change(Some(number), |db, before| {
+            let workflow = Self::read_workflow(db)?.workflow;
             let before = before.ok_or(IssueError::NotFound(number))?;
             let exists = |n: u32| Self::exists(db, n);
             let context = Context {
                 exists: &exists,
                 live,
             };
-            Ok(fields::edit(before, edit, who, at, &context)?)
+            Ok(fields::edit_in(
+                before, edit, who, at, &context, &workflow, roster,
+            )?)
         })
     }
 
@@ -665,8 +704,9 @@ impl IssueStore {
         Ok(Some(next))
     }
 
-    /// Moves an issue along the workflow; `version` (a page move) must be
-    /// the current one.
+    /// [`Self::move_issue_in`] with no live session, for the tests of
+    /// workflows without assignment rules (REQ-043, REQ-048).
+    #[cfg(test)]
     pub fn move_issue(
         &mut self,
         number: u32,
@@ -674,6 +714,21 @@ impl IssueStore {
         mover: Mover,
         at: u64,
         version: Option<usize>,
+    ) -> Result<Issue, Refusal> {
+        self.move_issue_in(number, change, mover, at, version, &Roster::default())
+    }
+
+    /// Moves an issue along the workflow; `version` (a page move) must be
+    /// the current one; the target state's assignment rules are checked
+    /// against `roster` (REQ-048 A-1).
+    pub fn move_issue_in(
+        &mut self,
+        number: u32,
+        change: Move,
+        mover: Mover,
+        at: u64,
+        version: Option<usize>,
+        roster: &Roster,
     ) -> Result<Issue, Refusal> {
         self.change(Some(number), |db, before| {
             let workflow = Self::read_workflow(db)?.workflow;
@@ -686,7 +741,47 @@ impl IssueStore {
                     current: before.version(),
                 });
             }
-            Ok(super::apply_move(&workflow, before, &mover, change, at)?)
+            Ok(super::apply_move_in(
+                &workflow,
+                before,
+                &mover,
+                change,
+                at,
+                &super::MoveContext { roster },
+            )?)
+        })
+    }
+
+    /// The user's move on the admin page (REQ-043 AC-24, REQ-048 A-1):
+    /// `version` must be the current one (checked before anything else),
+    /// and the assignees in `assign` are set with the move, all in one
+    /// transaction: a refusal writes nothing.
+    pub fn user_move_in(
+        &mut self,
+        number: u32,
+        change: Move,
+        at: u64,
+        version: usize,
+        assign: &fields::Assignees,
+        roster: &Roster,
+    ) -> Result<Issue, Refusal> {
+        self.change(Some(number), |db, before| {
+            let workflow = Self::read_workflow(db)?.workflow;
+            let before = before.ok_or(IssueError::NotFound(number))?;
+            if version != before.version() {
+                return Err(Refusal::Conflict {
+                    number,
+                    current: before.version(),
+                });
+            }
+            Ok(super::assign_and_move(
+                &workflow,
+                before,
+                assign,
+                change,
+                at,
+                &super::MoveContext { roster },
+            )?)
         })
     }
 
@@ -760,6 +855,9 @@ impl IssueStore {
     }
 }
 
+#[cfg(test)]
+#[path = "assign_store_tests.rs"]
+mod assign_tests;
 #[cfg(test)]
 #[path = "store_tests.rs"]
 mod tests;
