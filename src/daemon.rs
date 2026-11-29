@@ -1,4 +1,5 @@
 use crate::{
+    attachments::{Attached, Client, store::Attachments},
     discovery::{self, Session, Sources},
     domain::{self, Delivery, Provider, SessionId},
     lan::{
@@ -34,6 +35,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
+mod attachments;
 mod editing;
 mod issues;
 mod kickoff;
@@ -218,6 +220,8 @@ pub struct Control {
     data: PathBuf,
     /// Phone access and paired phones (REQ-036).
     phone: crate::phone::service::PhoneService,
+    /// The user's images (REQ-051).
+    attachments: Attachments,
 }
 impl Control {
     /// A request from the control socket from the process `peer` (its peer
@@ -292,7 +296,23 @@ impl Control {
                 message: "Only the admin page sends messages as the user".into(),
             };
         }
-        self.reply(request, false).await
+        // Images are the user's (REQ-051 U-4).
+        if matches!(
+            request,
+            Request::AttachmentBegin { .. }
+                | Request::AttachmentChunk { .. }
+                | Request::AttachmentFinish { .. }
+                | Request::AttachmentCancel { .. }
+                | Request::AttachmentThumb { .. }
+                | Request::AttachmentRead { .. }
+                | Request::AttachmentsUsage
+                | Request::AttachmentsDeleteAll
+        ) {
+            return Reply::Error {
+                message: "Only the admin page or an allowed phone uploads and reads images".into(),
+            };
+        }
+        self.reply(request, false, None).await
     }
     /// The phone profile for the admin page's AirDrop download, while phone
     /// access is on (REQ-036); the admin page checked its token.
@@ -316,11 +336,12 @@ impl Control {
                 message: "The admin page starts and closes sessions as the user".into(),
             };
         }
-        self.reply(request, true).await
+        self.reply(request, true, Some(Client::Admin)).await
     }
-    /// A request from a paired phone (REQ-036), which the phone listener
-    /// authenticated: the user's words, through the phone allowlist only.
-    pub async fn call_phone(&self, request: Request) -> Reply {
+    /// A request from the paired phone `device` (REQ-036), which the phone
+    /// listener authenticated: the user's words, through the phone
+    /// allowlist only.
+    pub async fn call_phone(&self, device: Uuid, request: Request) -> Reply {
         if !crate::phone::allow::phone_allowed(&request) {
             return Reply::Error {
                 message: "Not available from the phone".into(),
@@ -328,13 +349,16 @@ impl Control {
         }
         // Not the admin page: settings that apply to the user's own page
         // requests (REQ-034) never apply to the phone.
-        self.reply(request, false).await
+        self.reply(request, false, Some(Client::Phone(device)))
+            .await
     }
     /// `from_page`: the request came through the admin page (the user's
-    /// settings and words apply), not the control socket.
-    async fn reply(&self, request: Request, from_page: bool) -> Reply {
-        self.answer(request, from_page).await.unwrap_or_else(|e| {
-            match e.downcast_ref::<roles::RoleError>() {
+    /// settings and words apply), not the control socket. `client`: the
+    /// admin page or a phone, which may upload and attach images (REQ-051).
+    async fn reply(&self, request: Request, from_page: bool, client: Option<Client>) -> Reply {
+        self.answer(request, from_page, client)
+            .await
+            .unwrap_or_else(|e| match e.downcast_ref::<roles::RoleError>() {
                 Some(stale @ (roles::RoleError::Changed(_) | roles::RoleError::Unversioned(_))) => {
                     Reply::Conflict {
                         message: stale.to_string(),
@@ -343,10 +367,72 @@ impl Control {
                 _ => Reply::Error {
                     message: format!("{e:#}"),
                 },
-            }
-        })
+            })
     }
-    async fn answer(&self, request: Request, from_page: bool) -> Result<Reply> {
+    /// A send with images claims them for its client first, and gives
+    /// them back when nothing was sent (REQ-051 S-1).
+    async fn answer(
+        &self,
+        request: Request,
+        from_page: bool,
+        client: Option<Client>,
+    ) -> Result<Reply> {
+        let ids = match &request {
+            Request::UserSend { attachments, .. } | Request::ChannelSend { attachments, .. } => {
+                attachments.clone()
+            }
+            _ => Vec::new(),
+        };
+        if ids.is_empty() {
+            return self.answer_request(request, from_page, client).await;
+        }
+        let client = client.context("Only the admin page and a paired phone attach images")?;
+        let claimed = self.attachments.claim(client, &ids, now()?)?;
+        let request = match request {
+            Request::UserSend {
+                session_id,
+                message,
+                channel,
+                scheduled,
+                team_report,
+                attachments,
+                attached: _,
+            } => Request::UserSend {
+                session_id,
+                message,
+                channel,
+                scheduled,
+                team_report,
+                attachments,
+                attached: claimed,
+            },
+            Request::ChannelSend {
+                project,
+                message,
+                team_report,
+                attachments,
+                attached: _,
+            } => Request::ChannelSend {
+                project,
+                message,
+                team_report,
+                attachments,
+                attached: claimed,
+            },
+            other => other,
+        };
+        let reply = self.answer_request(request, from_page, Some(client)).await;
+        // Each saved copy bound its images (`Bridge::enqueue`); images no
+        // saved message names go back to the client.
+        self.attachments.release(&ids)?;
+        reply
+    }
+    async fn answer_request(
+        &self,
+        request: Request,
+        from_page: bool,
+        client: Option<Client>,
+    ) -> Result<Reply> {
         Ok(match request {
             Request::Network {
                 enabled,
@@ -449,14 +535,25 @@ impl Control {
                 project,
                 message,
                 team_report,
+                attachments: _,
+                attached,
             } => {
                 let message = if team_report {
                     self.with_team_now(&project, &message).await?
                 } else {
                     message
                 };
-                self.post(project, message, Target::Mentions, false).await?
+                self.post(project, message, Target::Mentions, false, &attached)
+                    .await?
             }
+            request @ (Request::AttachmentBegin { .. }
+            | Request::AttachmentChunk { .. }
+            | Request::AttachmentFinish { .. }
+            | Request::AttachmentCancel { .. }
+            | Request::AttachmentThumb { .. }
+            | Request::AttachmentRead { .. }
+            | Request::AttachmentsUsage
+            | Request::AttachmentsDeleteAll) => self.attachment_call(request, client).await?,
             Request::Schedules => self.schedules().await?,
             Request::SaveSchedule {
                 id,
@@ -606,6 +703,8 @@ impl Control {
                         channel: None,
                         scheduled: false,
                         team_report: false,
+                        attachments: Vec::new(),
+                        attached: Vec::new(),
                     };
                     if let Reply::Error { message } = self
                         .ask(|reply| Event::Rpc(Box::new(request), reply))
@@ -623,8 +722,10 @@ impl Control {
                 channel,
                 scheduled,
                 team_report: true,
+                attachments: _,
+                attached,
             } => {
-                self.send_with_team(session_id, message, channel, scheduled)
+                self.send_with_team(session_id, message, channel, scheduled, attached)
                     .await?
             }
             Request::Channels => Reply::Channels {
@@ -672,7 +773,19 @@ impl Control {
                     .await?
             }
             Request::EditMessages { op, items, text } => {
-                self.edit_messages(op, items, text).await?
+                let reply = self.edit_messages(op, items, text).await?;
+                // A deleted message's images go with it (REQ-051 S-4).
+                if op == crate::edit::Op::Delete
+                    && let Reply::Edited { copies } = &reply
+                {
+                    let deleted: Vec<Uuid> = copies
+                        .iter()
+                        .filter(|c| c.view.is_some())
+                        .map(|c| c.message_id)
+                        .collect();
+                    self.attachments.deleted(&deleted, now()?)?;
+                }
+                reply
             }
             Request::RestartPreview {
                 session_id,
@@ -1045,10 +1158,11 @@ impl Control {
         message: String,
         target: Target,
         scheduled: bool,
+        images: &[Attached],
     ) -> Result<Reply> {
-        let reached = self.recipients(&project, &message, &target).await?;
+        let reached = self.recipients(&project, &message, &target, images).await?;
         let (receipts, failed) = self
-            .send_post(&project, &message, &reached, scheduled)
+            .send_post(&project, &message, &reached, scheduled, images)
             .await?;
         Ok(Reply::Posted {
             project,
@@ -1057,14 +1171,16 @@ impl Control {
             skipped: Vec::new(),
         })
     }
-    /// The live members of #`project` a post reaches.
+    /// The live members of #`project` a post reaches. A post with images
+    /// reaches no session on a paired laptop (REQ-051 S-2).
     async fn recipients(
         &self,
         project: &str,
         message: &str,
         target: &Target,
+        images: &[Attached],
     ) -> Result<Vec<Member>> {
-        domain::validate_message(message)?;
+        domain::validate_message(&crate::attachments::delivered_text(message, images))?;
         domain::validate_project(project)?;
         anyhow::ensure!(
             !project.contains('/'),
@@ -1088,6 +1204,14 @@ impl Control {
                 mentions::resolve(&format!("@{name}"), &members, project, None)?
             }
         };
+        if !images.is_empty()
+            && let Some(host) = sessions
+                .iter()
+                .filter(|s| reached.contains(&s.session_id))
+                .find_map(|s| s.host.clone())
+        {
+            return Err(crate::attachments::AttachError::Remote(host).into());
+        }
         Ok(reached
             .into_iter()
             .filter_map(|id| members.iter().find(|m| m.session_id == id).cloned())
@@ -1100,6 +1224,7 @@ impl Control {
         message: &str,
         members: &[Member],
         scheduled: bool,
+        images: &[Attached],
     ) -> Result<(Vec<crate::protocol::Receipt>, Vec<String>)> {
         let (mut receipts, mut failed) = (Vec::new(), Vec::new());
         for member in members {
@@ -1109,6 +1234,8 @@ impl Control {
                 channel: Some(project.to_owned()),
                 scheduled,
                 team_report: false,
+                attachments: Vec::new(),
+                attached: images.to_vec(),
             };
             match self
                 .ask(|reply| Event::Rpc(Box::new(request), reply))
@@ -1128,6 +1255,8 @@ impl Control {
     }
 }
 struct Bridge {
+    /// The user's images, for the views of their messages (REQ-051).
+    attachments: Attachments,
     config: Config,
     store: Store,
     messages: BTreeMap<Uuid, Envelope>,
@@ -1296,7 +1425,9 @@ pub async fn run(config: Config) -> Result<()> {
     }
     let roles = Arc::new(AsyncMutex::new(book));
     crate::role_files::watch(role_folder.clone(), Arc::downgrade(&roles), scan, reads);
+    let attachments = Attachments::open(&config.data)?;
     let control = Control {
+        attachments,
         events: events.clone(),
         lan: lan.clone(),
         admin: Arc::new(AsyncMutex::new(None)),
@@ -1418,6 +1549,7 @@ pub async fn run(config: Config) -> Result<()> {
         Err(e) => eprintln!("Phone access did not start: {e:#}"),
     }
     tokio::spawn(control.clone().wake_codex_queues());
+    tokio::spawn(control.clone().sweep_attachments());
     if let Err(e) = control.sync_tunnels().await {
         eprintln!("SSH tunnels did not start: {e:#}");
     }
@@ -1441,6 +1573,7 @@ pub async fn run(config: Config) -> Result<()> {
     };
     known.insert(user.to_string(), Session::user(&user));
     let mut bridge = Bridge {
+        attachments: control.attachments.clone(),
         config,
         store,
         messages,
@@ -2108,6 +2241,7 @@ impl Bridge {
             previous: Vec::new(),
             codex_item: None,
             codex_store: None,
+            attachments: Vec::new(),
         };
         self.store.save(&envelope)?;
         self.first_seen.note(envelope.message_id);
@@ -2245,7 +2379,7 @@ impl Bridge {
                     "Sender session is not registered"
                 );
                 let project = self.project_scope(Some(&sender.to_string()), project)?;
-                self.enqueue(sender, recipient, message, project, false)
+                self.enqueue(sender, recipient, message, project, false, Vec::new())
                     .await
             }
             Request::UserSend {
@@ -2254,22 +2388,41 @@ impl Bridge {
                 channel,
                 scheduled,
                 team_report: _,
+                attachments: _,
+                attached,
             } => {
-                domain::validate_message(&message)?;
+                domain::validate_message(&crate::attachments::delivered_text(&message, &attached))?;
                 let recipient = SessionId::parse(&session_id)?;
                 anyhow::ensure!(
                     recipient.provider != Provider::User,
                     "Send to an agent session"
                 );
                 self.refresh_unless_known(&[recipient.to_string()]).await?;
+                // Images stay on this laptop (REQ-051 S-2): nothing is sent.
+                if !attached.is_empty()
+                    && let Some(host) = self
+                        .known
+                        .get(&recipient.to_string())
+                        .and_then(|s| s.host.clone())
+                {
+                    return Err(crate::attachments::AttachError::Remote(host).into());
+                }
                 let (sender, project) = match channel {
                     Some(project) => (self.channel_address(&project)?, Some(project)),
                     None => (self.user.clone(), None),
                 };
-                self.enqueue(sender, recipient, message, project, scheduled)
+                self.enqueue(sender, recipient, message, project, scheduled, attached)
                     .await
             }
             Request::ChannelSend { .. }
+            | Request::AttachmentBegin { .. }
+            | Request::AttachmentChunk { .. }
+            | Request::AttachmentFinish { .. }
+            | Request::AttachmentCancel { .. }
+            | Request::AttachmentThumb { .. }
+            | Request::AttachmentRead { .. }
+            | Request::AttachmentsUsage
+            | Request::AttachmentsDeleteAll
             | Request::Shutdown
             | Request::Channels
             | Request::ChannelDefault { .. }
@@ -2433,6 +2586,9 @@ impl Bridge {
                 let location = crate::edit::location(&m.delivery, codex, app_server);
                 crate::edit::change_view(&m.delivery, &location)
             }),
+            attachments: self
+                .attachments
+                .views(&m.attachments.iter().map(|a| a.id).collect::<Vec<_>>()),
         }
     }
     fn label(&self, id: &SessionId) -> String {
@@ -2452,6 +2608,7 @@ impl Bridge {
         message: String,
         project: Option<String>,
         scheduled: bool,
+        attachments: Vec<Attached>,
     ) -> Result<Reply> {
         anyhow::ensure!(sender != recipient, "Send to another session, not yourself");
         anyhow::ensure!(
@@ -2492,7 +2649,13 @@ impl Bridge {
             previous: Vec::new(),
             codex_item: None,
             codex_store: None,
+            attachments,
         };
+        // Bound before the message is saved, so no failure after the save
+        // frees images a saved message names; a failed save leaves a bound
+        // record that retention removes (REQ-051).
+        let images: Vec<Uuid> = envelope.attachments.iter().map(|a| a.id).collect();
+        self.attachments.bind(&images, &[id])?;
         self.store.save(&envelope)?;
         self.first_seen.note(id);
         self.messages.insert(id, envelope);
@@ -2839,6 +3002,7 @@ impl Bridge {
             previous: Vec::new(),
             codex_item: None,
             codex_store: None,
+            attachments: Vec::new(),
         };
         self.store.save(&envelope)?;
         self.first_seen.note(id);

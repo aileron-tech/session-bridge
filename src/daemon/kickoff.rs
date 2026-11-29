@@ -95,7 +95,7 @@ impl Control {
             Some(name) => Target::Session(name.to_owned()),
         };
         let reached = self
-            .recipients(&schedule.project, &schedule.message, &target)
+            .recipients(&schedule.project, &schedule.message, &target, &[])
             .await?;
         let state = self
             .schedule_runs
@@ -141,7 +141,7 @@ impl Control {
         let (receipts, failed) = if send.is_empty() {
             (Vec::new(), Vec::new())
         } else {
-            self.send_post(&schedule.project, &message, &send, true)
+            self.send_post(&schedule.project, &message, &send, true, &[])
                 .await?
         };
         let mut next = state;
@@ -188,6 +188,7 @@ impl Control {
         message: String,
         channel: Option<String>,
         scheduled: bool,
+        attached: Vec<crate::attachments::Attached>,
     ) -> Result<Reply> {
         domain::validate_message(&message)?;
         let Reply::Sessions { sessions, .. } = self.list(None, None).await? else {
@@ -206,6 +207,8 @@ impl Control {
             channel,
             scheduled,
             team_report: false,
+            attachments: Vec::new(),
+            attached,
         };
         self.ask(|reply| Event::Rpc(Box::new(request), reply)).await
     }

@@ -443,7 +443,7 @@ fn admit_device(phone: &Phone, device: uuid::Uuid, kind: Kind) -> Option<Respons
         limits.devices.insert((device, kind), next);
         (!ok).then(|| retry(next.retry_after(rate)))
     };
-    take(Kind::Read).or_else(|| (kind != Kind::Read).then(|| take(kind)).flatten())
+    limits::buckets(kind).iter().find_map(|k| take(*k))
 }
 
 /// One control request from a paired phone, through the phone allowlist.
@@ -456,6 +456,15 @@ pub(super) async fn call(State(phone): State<Phone>, headers: HeaderMap, body: B
         Ok(value) => value,
         Err(response) => return *response,
     };
+    // Answered here (REQ-051): whether this phone may send as the user,
+    // which in certificate mode is wherever the allowlist lets it send.
+    if crate::phone::allow::is_phone_info(&value) {
+        if let Some(refused) = admit_device(&phone, device, Kind::Read) {
+            return refused;
+        }
+        let send_as_user = phone_allowed(&crate::phone::allow::user_send_probe());
+        return secure(Json(crate::phone::allow::phone_info(send_as_user)).into_response());
+    }
     let request: Request = match serde_json::from_value(value.clone()) {
         Ok(request) => request,
         Err(e) => return error(StatusCode::BAD_REQUEST, e),
@@ -488,7 +497,7 @@ pub(super) async fn call(State(phone): State<Phone>, headers: HeaderMap, body: B
             }
         }
     }
-    let reply = phone_reply(phone.control.call_phone(request).await);
+    let reply = phone_reply(phone.control.call_phone(device, request).await);
     // Changed since the phone read it (REQ-037): the phone reads again.
     if let crate::protocol::Reply::Conflict { message } = &reply {
         return error(StatusCode::CONFLICT, message);

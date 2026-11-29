@@ -77,8 +77,17 @@ impl Bridge {
             );
         }
         anyhow::ensure!(!items.is_empty(), "Name the messages to change");
+        // A copy's new text is checked with its images' lines (REQ-051).
         if op == Op::Save {
-            crate::domain::validate_message(text.as_deref().unwrap_or_default())?;
+            let text = text.as_deref().unwrap_or_default();
+            for item in &items {
+                let images = self
+                    .messages
+                    .get(&item.message_id)
+                    .map(|m| m.attachments.as_slice())
+                    .unwrap_or_default();
+                crate::domain::validate_message(&crate::attachments::delivered_text(text, images))?;
+            }
         }
         // Every other copy: the user's, and as the page showed it (AC-11, AC-12).
         for item in items.iter().filter(|i| !done.taken.contains(&i.message_id)) {
