@@ -928,6 +928,15 @@ impl Control {
             self.events.send(Event::RemoteSeen(fresh.clone())).await?;
             sessions.extend(fresh);
             self.mark_working(&mut sessions).await;
+            // REQ-057 (N-4): the session that holds root is marked, so the
+            // page offers neither Close nor Restart for it.
+            let roots = self.root_holders(&sessions).await;
+            for s in sessions
+                .iter_mut()
+                .filter(|s| roots.contains(&s.session_id))
+            {
+                s.restart = Some(crate::spawn::launch::root_view(&s.name));
+            }
             Reply::Sessions {
                 sessions,
                 recent_messages,
@@ -2107,10 +2116,12 @@ impl Bridge {
                 Ok(()) => discovery::RestartView {
                     ok: Some(true),
                     refused: None,
+                    holds_root: None,
                 },
                 Err(why) => discovery::RestartView {
                     ok: None,
                     refused: Some(why.to_string()),
+                    holds_root: None,
                 },
             };
             match self.restarting.get(&s.session_id) {
