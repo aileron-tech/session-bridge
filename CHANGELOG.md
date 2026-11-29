@@ -5,6 +5,8 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ## Unreleased
 
+## 0.6.2 - 2026-11-29
+
 ### Changes
 
 - Restart button on the admin page for a session the bridge started: it
