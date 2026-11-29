@@ -6,7 +6,8 @@
 //! pure domain's.
 use super::board::{self, Filter};
 use super::fields::{self, Context, Edit, NewIssue};
-use super::{Change, ChangeKind, Issue, IssueError, Move, Mover, StateId, Verdict, Who};
+use super::release::{self, Barrier, Kind, ReleaseContext, ReleaseState, Version};
+use super::{Change, ChangeKind, Issue, IssueError, Move, Mover, Roster, StateId, Verdict, Who};
 use crate::project_store::{self, StoreError};
 use crate::workflow::{self, Checked, Plan, Problem, Workflow, default_workflow};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -169,6 +170,17 @@ CREATE TRIGGER workflow_history_no_delete BEFORE DELETE ON workflow_history
 BEGIN SELECT RAISE(ABORT, 'workflow history is append-only'); END;
 "#;
 
+/// Schema v3 (REQ-052): release cards and the link to them. Columns are
+/// added, so every existing row becomes an `issue` with no version and no
+/// link (AC-11); a version is unique among release cards, closed ones too.
+pub const SCHEMA_V3: &str = r#"
+ALTER TABLE issues ADD COLUMN kind TEXT NOT NULL DEFAULT 'issue' CHECK (kind IN ('issue','release'));
+ALTER TABLE issues ADD COLUMN version TEXT;
+ALTER TABLE issues ADD COLUMN release TEXT;
+CREATE UNIQUE INDEX issues_release_version ON issues(version) WHERE kind = 'release';
+CREATE INDEX issues_release_link ON issues(release);
+"#;
+
 /// Why a call on the store is refused.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum Refusal {
@@ -247,7 +259,7 @@ impl IssueStore {
     /// Opens (or creates) the project's `issues.db` in its id folder.
     pub fn open(dir: &Path) -> Result<Self, StoreError> {
         Ok(Self {
-            db: project_store::open_db(&dir.join(FILE), &[SCHEMA_V1, SCHEMA_V2])?,
+            db: project_store::open_db(&dir.join(FILE), &[SCHEMA_V1, SCHEMA_V2, SCHEMA_V3])?,
             #[cfg(test)]
             fail_before_commit: false,
         })
@@ -257,11 +269,18 @@ impl IssueStore {
         let row = db
             .query_row(
                 "SELECT number, title, criteria, state, owner, reviewer, qa_owner, next_step, blocker, \
-                 waits_for, priority, created_at, updated_at FROM issues WHERE number = ?1",
+                 waits_for, priority, created_at, updated_at, kind, version, release FROM issues \
+                 WHERE number = ?1",
                 [number],
                 |r| {
                     let criteria: String = r.get(2)?;
                     let state: String = r.get(3)?;
+                    let kind: String = r.get(13)?;
+                    let version = |i: usize| -> Result<Option<Version>, rusqlite::Error> {
+                        let text: Option<String> = r.get(i)?;
+                        text.map(|t| Version::parse(&t).map_err(|_| bad_row("version")))
+                            .transpose()
+                    };
                     Ok(Issue {
                         number: r.get(0)?,
                         title: r.get(1)?,
@@ -278,6 +297,9 @@ impl IssueStore {
                         created_at: time(r.get(11)?)?,
                         updated_at: time(r.get(12)?)?,
                         history: Vec::new(),
+                        kind: Kind::parse(&kind).map_err(|_| bad_row("kind"))?,
+                        version: version(14)?,
+                        release: version(15)?,
                     })
                 },
             )
@@ -365,6 +387,22 @@ impl IssueStore {
                 values,
             )?;
         }
+        // The release columns (REQ-052), only when they are not the
+        // defaults every row has, or changed: a plain issue is written as
+        // before v3.
+        let release_parts = |i: &Issue| (i.kind, i.version.clone(), i.release.clone());
+        let plain = (Kind::Issue, None, None);
+        if release_parts(next) != before.map_or(plain, release_parts) {
+            db.execute(
+                "UPDATE issues SET kind = ?2, version = ?3, release = ?4 WHERE number = ?1",
+                params![
+                    next.number,
+                    next.kind.as_str(),
+                    next.version.as_ref().map(Version::as_str),
+                    next.release.as_ref().map(Version::as_str),
+                ],
+            )?;
+        }
         if before.is_none_or(|b| b.requirements != next.requirements) {
             db.execute("DELETE FROM links WHERE number = ?1", [next.number])?;
             for id in &next.requirements {
@@ -374,25 +412,33 @@ impl IssueStore {
                 )?;
             }
         }
-        let entry = next.history.last().ok_or_else(|| bad_row("history"))?;
-        let (who_kind, who) = who_parts(&entry.who);
-        db.execute(
-            "INSERT INTO history (number, at, who_kind, who, kind, from_state, to_state, result, note, \
-             evidence, commit_ref) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            params![
-                next.number,
-                stored_time(entry.at)?,
-                who_kind,
-                who,
-                entry.kind.as_str(),
-                entry.from.as_ref().map(StateId::as_str),
-                entry.to.as_ref().map(StateId::as_str),
-                entry.result.map(Verdict::as_str),
-                entry.note,
-                entry.evidence,
-                entry.commit,
-            ],
-        )?;
+        // The entries the change appended: one, or an edit and a move for a
+        // page move that assigns (REQ-048 A-1).
+        let kept = before.map_or(0, |b| b.history.len());
+        let added = next.history.get(kept..).unwrap_or_default();
+        if added.is_empty() {
+            return Err(bad_row("history"));
+        }
+        for entry in added {
+            let (who_kind, who) = who_parts(&entry.who);
+            db.execute(
+                "INSERT INTO history (number, at, who_kind, who, kind, from_state, to_state, result, note, \
+                 evidence, commit_ref) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    next.number,
+                    stored_time(entry.at)?,
+                    who_kind,
+                    who,
+                    entry.kind.as_str(),
+                    entry.from.as_ref().map(StateId::as_str),
+                    entry.to.as_ref().map(StateId::as_str),
+                    entry.result.map(Verdict::as_str),
+                    entry.note,
+                    entry.evidence,
+                    entry.commit,
+                ],
+            )?;
+        }
         Ok(())
     }
 
@@ -453,7 +499,9 @@ impl IssueStore {
     /// The issues in each state.
     fn counts(db: &Connection) -> Result<BTreeMap<StateId, usize>, Refusal> {
         let mut query = db
-            .prepare_cached("SELECT state, count(*) FROM issues GROUP BY state")
+            .prepare_cached(
+                "SELECT state, count(*) FROM issues WHERE kind = 'issue' GROUP BY state",
+            )
             .map_err(sql)?;
         let rows: Vec<(String, i64)> = query
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -521,7 +569,7 @@ impl IssueStore {
             .map_err(|checked| Refusal::Workflow(checked.errors))?;
         let numbers: Vec<u32> = {
             let mut query = tx
-                .prepare_cached("SELECT number FROM issues ORDER BY number")
+                .prepare_cached("SELECT number FROM issues WHERE kind = 'issue' ORDER BY number")
                 .map_err(sql)?;
             query
                 .query_map([], |r| r.get(0))
@@ -572,7 +620,9 @@ impl IssueStore {
         .is_ok_and(|found| found.is_some())
     }
 
-    /// Creates the next issue, numbered max + 1 inside the transaction.
+    /// [`Self::create_in`] with sessions told live by `live` and no roles,
+    /// for the tests of plain issues (REQ-043, REQ-048).
+    #[cfg(test)]
     pub fn create(
         &mut self,
         new: NewIssue,
@@ -580,11 +630,51 @@ impl IssueStore {
         at: u64,
         live: &dyn Fn(&str) -> bool,
     ) -> Result<Issue, Refusal> {
+        self.create_with(new, who, at, live, &Roster::default())
+    }
+
+    /// Creates the next issue, numbered max + 1 inside the transaction: an
+    /// issue in the workflow's start state, or a release card in `planning`
+    /// by a release manager with an unused version (REQ-052); a link names a
+    /// planning release.
+    pub fn create_in(
+        &mut self,
+        new: NewIssue,
+        who: Who,
+        at: u64,
+        roster: &Roster,
+    ) -> Result<Issue, Refusal> {
+        self.create_with(new, who, at, &|n| roster.is_live(n), roster)
+    }
+
+    fn create_with(
+        &mut self,
+        new: NewIssue,
+        who: Who,
+        at: u64,
+        live: &dyn Fn(&str) -> bool,
+        roster: &Roster,
+    ) -> Result<Issue, Refusal> {
         self.change(None, |db, _| {
             let workflow = Self::read_workflow(db)?.workflow;
-            let start = workflow
-                .start()
-                .ok_or_else(|| unreadable("the workflow has no start state"))?;
+            let mover = roster.mover(&who);
+            let used = match &new.version {
+                Some(v) => Self::card(db, v)?.is_some(),
+                None => false,
+            };
+            release::check_new(new.kind, new.version.as_ref(), used, &mover)?;
+            let to = new
+                .release
+                .as_ref()
+                .map(|v| Self::named_card(db, v))
+                .transpose()?;
+            let planning = ReleaseState::Planning.id();
+            let start = match new.kind {
+                Kind::Release => &planning,
+                Kind::Issue => workflow
+                    .start()
+                    .ok_or_else(|| unreadable("the workflow has no start state"))?,
+            };
             let number: u32 = db
                 .query_row("SELECT coalesce(max(number), 0) + 1 FROM issues", [], |r| {
                     r.get(0)
@@ -595,10 +685,31 @@ impl IssueStore {
                 exists: &exists,
                 live,
             };
-            Ok(fields::create(number, new, start, who, at, &context)?)
+            let note = new.note.clone();
+            let issue = fields::create(number, new, start, who, at, &context)?;
+            if to.is_some() {
+                release::check_link(&workflow, &issue, None, to.as_ref(), &mover, &note)?;
+            }
+            Ok(issue)
         })
     }
 
+    /// Edits an issue: a session field names a session of `roster`, and
+    /// the fields its state rules keep meeting their rules (REQ-048 A-1).
+    pub fn edit_in(
+        &mut self,
+        number: u32,
+        edit: Edit,
+        who: Who,
+        at: u64,
+        roster: &Roster,
+    ) -> Result<Issue, Refusal> {
+        self.edit_with(number, edit, who, at, &|n| roster.is_live(n), roster)
+    }
+
+    /// [`Self::edit_in`] with sessions told live by `live` and no roles, for
+    /// the tests of workflows without assignment rules (REQ-043, REQ-048).
+    #[cfg(test)]
     pub fn edit(
         &mut self,
         number: u32,
@@ -607,15 +718,225 @@ impl IssueStore {
         at: u64,
         live: &dyn Fn(&str) -> bool,
     ) -> Result<Issue, Refusal> {
-        self.change(Some(number), |db, before| {
-            let before = before.ok_or(IssueError::NotFound(number))?;
+        self.edit_with(number, edit, who, at, live, &Roster::default())
+    }
+
+    fn edit_with(
+        &mut self,
+        number: u32,
+        edit: Edit,
+        who: Who,
+        at: u64,
+        live: &dyn Fn(&str) -> bool,
+        roster: &Roster,
+    ) -> Result<Issue, Refusal> {
+        self.change_many(number, |db, before| {
+            let workflow = Self::read_workflow(db)?.workflow;
             let exists = |n: u32| Self::exists(db, n);
             let context = Context {
                 exists: &exists,
                 live,
             };
-            Ok(fields::edit(before, edit, who, at, &context)?)
+            let mover = roster.mover(&who);
+            let link = match &edit.release {
+                None => None,
+                Some(to) => Some((
+                    before
+                        .release
+                        .as_ref()
+                        .map(|v| Self::card(db, v))
+                        .transpose()?
+                        .flatten(),
+                    to.as_ref().map(|v| Self::named_card(db, v)).transpose()?,
+                )),
+            };
+            let note = edit.note.clone();
+            let next = fields::edit_in(before, edit, who, at, &context, &workflow, roster)?;
+            let mut others = Vec::new();
+            if let Some((from, to)) = link
+                && let Some((card, text)) = release::check_link(
+                    &workflow,
+                    before,
+                    from.as_ref(),
+                    to.as_ref(),
+                    &mover,
+                    &note,
+                )?
+            {
+                // The note goes into the frozen card's history too (rule 3).
+                let mut card = Self::read_issue(db, card)
+                    .map_err(sql)?
+                    .ok_or(IssueError::NotFound(card))?;
+                card.history.push(Change {
+                    at,
+                    who: mover.who(),
+                    kind: ChangeKind::Edit,
+                    from: None,
+                    to: None,
+                    result: None,
+                    note: text,
+                    evidence: String::new(),
+                    commit: String::new(),
+                });
+                card.updated_at = at;
+                others.push(card);
+            }
+            Ok((next, others))
         })
+    }
+
+    /// The release card with `version`, as the rules see it.
+    fn card(db: &Connection, version: &Version) -> Result<Option<release::Card>, Refusal> {
+        let number: Option<u32> = db
+            .query_row(
+                "SELECT number FROM issues WHERE kind = 'release' AND version = ?1",
+                [version.as_str()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sql)?;
+        Ok(number
+            .map(|n| Self::read_issue(db, n))
+            .transpose()
+            .map_err(sql)?
+            .flatten()
+            .as_ref()
+            .and_then(release::Card::of))
+    }
+    /// [`Self::card`], refused when the project has no release `version`.
+    fn named_card(db: &Connection, version: &Version) -> Result<release::Card, Refusal> {
+        Self::card(db, version)?.ok_or_else(|| {
+            Refusal::Issue(IssueError::Release(format!(
+                "No release {version} in this project"
+            )))
+        })
+    }
+    /// Every issue of `kind`, by number.
+    fn of_kind(db: &Connection, kind: Kind) -> Result<Vec<Issue>, Refusal> {
+        let numbers: Vec<u32> = {
+            let mut query = db
+                .prepare_cached("SELECT number FROM issues WHERE kind = ?1 ORDER BY number")
+                .map_err(sql)?;
+            query
+                .query_map([kind.as_str()], |r| r.get(0))
+                .map_err(sql)?
+                .collect::<Result<_, _>>()
+                .map_err(sql)?
+        };
+        numbers
+            .into_iter()
+            .map(|n| {
+                Self::read_issue(db, n)
+                    .map_err(sql)?
+                    .ok_or(Refusal::Issue(IssueError::NotFound(n)))
+            })
+            .collect()
+    }
+
+    /// Runs a change of issue `number` that may change others too (REQ-052:
+    /// a release move, a link that leaves a frozen release) in one `BEGIN
+    /// IMMEDIATE` transaction: `change` gets the current issue and gives its
+    /// next state and the next state of every other issue it changes.
+    fn change_many(
+        &mut self,
+        number: u32,
+        change: impl FnOnce(&Connection, &Issue) -> Result<(Issue, Vec<Issue>), Refusal>,
+    ) -> Result<Issue, Refusal> {
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        let before = Self::read_issue(&tx, number)
+            .map_err(sql)?
+            .ok_or(IssueError::NotFound(number))?;
+        let (next, others) = change(&tx, &before)?;
+        Self::write(&tx, &next, Some(&before)).map_err(sql)?;
+        for other in &others {
+            let old = Self::read_issue(&tx, other.number)
+                .map_err(sql)?
+                .ok_or(IssueError::NotFound(other.number))?;
+            Self::write(&tx, other, Some(&old)).map_err(sql)?;
+        }
+        #[cfg(test)]
+        if self.fail_before_commit {
+            return Err(Refusal::Store(StoreError::Unreadable {
+                file: FILE.into(),
+                reason: "fault injected before commit".into(),
+            }));
+        }
+        tx.commit().map_err(sql)?;
+        Ok(next)
+    }
+
+    /// A move of issue `before` (a workflow move under the barrier, REQ-052
+    /// rules 4 to 7) or of a release card (its release move), with what
+    /// either changes.
+    fn plan_move(
+        db: &Connection,
+        before: &Issue,
+        mover: &Mover,
+        change: Move,
+        at: u64,
+        roster: &Roster,
+        assign: &fields::Assignees,
+    ) -> Result<(Issue, Vec<Issue>), Refusal> {
+        let workflow = Self::read_workflow(db)?.workflow;
+        let moving = super::MoveContext { roster };
+        if before.kind == Kind::Release {
+            if !assign.is_empty() {
+                return Err(IssueError::Release("A release move assigns no one".into()).into());
+            }
+            let version = before
+                .version
+                .clone()
+                .ok_or(IssueError::NotFound(before.number))?;
+            let linked: Vec<Issue> = Self::of_kind(db, Kind::Issue)?
+                .into_iter()
+                .filter(|i| i.release.as_ref() == Some(&version))
+                .collect();
+            let other_frozen = Self::of_kind(db, Kind::Release)?
+                .iter()
+                .filter(|c| c.number != before.number)
+                .filter_map(release::Card::of)
+                .find(|c| c.state == ReleaseState::Frozen);
+            let context = ReleaseContext {
+                workflow: &workflow,
+                linked: &linked,
+                other_frozen,
+                moving: &moving,
+            };
+            let plan = release::plan_release_move(before, mover, change, at, &context)?;
+            return Ok((plan.card, plan.issues));
+        }
+        let barrier = Barrier::of(&workflow, before, &Self::of_kind(db, Kind::Release)?);
+        release::check_barrier(&barrier, before, &change)?;
+        let reopened = release::reopened(&barrier, before, &change);
+        let next = if assign.is_empty() {
+            super::apply_move_in(&workflow, before, mover, change, at, &moving)?
+        } else {
+            super::assign_and_move(&workflow, before, assign, change, at, &moving)?
+        };
+        // Rule 8 (D-10): the released card records the reopen.
+        let mut others = Vec::new();
+        if let Some((number, note)) = reopened {
+            let mut card = Self::read_issue(db, number)
+                .map_err(sql)?
+                .ok_or(IssueError::NotFound(number))?;
+            card.history.push(Change {
+                at,
+                who: mover.who(),
+                kind: ChangeKind::Edit,
+                from: None,
+                to: None,
+                result: None,
+                note,
+                evidence: String::new(),
+                commit: String::new(),
+            });
+            card.updated_at = at;
+            others.push(card);
+        }
+        Ok((next, others))
     }
 
     /// Links (`adding`) or unlinks the requirement `id` on an issue (REQ-044
@@ -665,8 +986,9 @@ impl IssueStore {
         Ok(Some(next))
     }
 
-    /// Moves an issue along the workflow; `version` (a page move) must be
-    /// the current one.
+    /// [`Self::move_issue_in`] with no live session, for the tests of
+    /// workflows without assignment rules (REQ-043, REQ-048).
+    #[cfg(test)]
     pub fn move_issue(
         &mut self,
         number: u32,
@@ -675,9 +997,22 @@ impl IssueStore {
         at: u64,
         version: Option<usize>,
     ) -> Result<Issue, Refusal> {
-        self.change(Some(number), |db, before| {
-            let workflow = Self::read_workflow(db)?.workflow;
-            let before = before.ok_or(IssueError::NotFound(number))?;
+        self.move_issue_in(number, change, mover, at, version, &Roster::default())
+    }
+
+    /// Moves an issue along the workflow; `version` (a page move) must be
+    /// the current one; the target state's assignment rules are checked
+    /// against `roster` (REQ-048 A-1).
+    pub fn move_issue_in(
+        &mut self,
+        number: u32,
+        change: Move,
+        mover: Mover,
+        at: u64,
+        version: Option<usize>,
+        roster: &Roster,
+    ) -> Result<Issue, Refusal> {
+        self.change_many(number, |db, before| {
             if let Some(version) = version
                 && version != before.version()
             {
@@ -686,7 +1021,32 @@ impl IssueStore {
                     current: before.version(),
                 });
             }
-            Ok(super::apply_move(&workflow, before, &mover, change, at)?)
+            let none = fields::Assignees::default();
+            Self::plan_move(db, before, &mover, change, at, roster, &none)
+        })
+    }
+
+    /// The user's move on the admin page (REQ-043 AC-24, REQ-048 A-1):
+    /// `version` must be the current one (checked before anything else),
+    /// and the assignees in `assign` are set with the move, all in one
+    /// transaction: a refusal writes nothing.
+    pub fn user_move_in(
+        &mut self,
+        number: u32,
+        change: Move,
+        at: u64,
+        version: usize,
+        assign: &fields::Assignees,
+        roster: &Roster,
+    ) -> Result<Issue, Refusal> {
+        self.change_many(number, |db, before| {
+            if version != before.version() {
+                return Err(Refusal::Conflict {
+                    number,
+                    current: before.version(),
+                });
+            }
+            Self::plan_move(db, before, &Mover::User, change, at, roster, assign)
         })
     }
 
@@ -760,6 +1120,12 @@ impl IssueStore {
     }
 }
 
+#[cfg(test)]
+#[path = "assign_store_tests.rs"]
+mod assign_tests;
+#[cfg(test)]
+#[path = "release_store_tests.rs"]
+mod release_tests;
 #[cfg(test)]
 #[path = "store_tests.rs"]
 mod tests;

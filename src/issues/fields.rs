@@ -1,8 +1,9 @@
 //! The issue fields and their limits (REQ-043, Data table): a value out of
 //! range is refused naming the field and the limit; text is never silently
 //! changed. Pure.
-use super::{Change, ChangeKind, Issue, IssueError, StateId, Who};
+use super::{Change, ChangeKind, Issue, IssueError, Roster, StateId, Who};
 use crate::text::is_format;
+use crate::workflow::{AssigneeField, Workflow};
 
 pub const TITLE_MAX: usize = 200;
 pub const CRITERIA_MAX: usize = 20;
@@ -27,6 +28,48 @@ pub struct NewIssue {
     pub requirements: Vec<String>,
     pub priority: Option<i64>,
     pub note: String,
+    /// An issue or a release card, and the card's version (REQ-052).
+    pub kind: super::release::Kind,
+    pub version: Option<super::release::Version>,
+    /// The release to link to (REQ-052), checked by the store.
+    pub release: Option<super::release::Version>,
+}
+
+/// Assignees a page move sets with the move (REQ-048 A-1, D-11): a name
+/// sets, `null` clears, an absent field stays.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Assignees {
+    #[serde(
+        default,
+        deserialize_with = "given",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub owner: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "given",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reviewer: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "given",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub qa_owner: Option<Option<String>>,
+}
+impl Assignees {
+    pub fn is_empty(&self) -> bool {
+        self == &Assignees::default()
+    }
+}
+/// A field that is present: `null` is `Some(None)`, not absent.
+fn given<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    serde::Deserialize::deserialize(deserializer).map(Some)
 }
 
 /// An edit: each field given is replaced; `Some(None)` clears a session
@@ -44,6 +87,8 @@ pub struct Edit {
     pub requirements: Option<Vec<String>>,
     pub priority: Option<i64>,
     pub note: String,
+    /// The release link: `Some(None)` unlinks (REQ-052), checked by the store.
+    pub release: Option<Option<super::release::Version>>,
 }
 impl Edit {
     pub fn is_empty(&self) -> bool {
@@ -225,6 +270,9 @@ pub fn create(
         priority: new.priority.unwrap_or(i64::from(number)),
         created_at: at,
         updated_at: at,
+        kind: new.kind,
+        version: new.version,
+        release: new.release,
         history: vec![Change {
             at,
             who,
@@ -237,6 +285,32 @@ pub fn create(
             commit: String::new(),
         }],
     })
+}
+
+/// The issue after `edit`, as [`edit`] gives it, refused when it clears a
+/// field the issue's state rules, or sets it to a session the rule does not
+/// accept (REQ-048 A-1, D-12). Other fields are not checked.
+pub fn edit_in(
+    issue: &Issue,
+    change: Edit,
+    who: Who,
+    at: u64,
+    context: &Context,
+    workflow: &Workflow,
+    roster: &Roster,
+) -> Result<Issue, IssueError> {
+    let touched = [
+        (AssigneeField::Owner, change.owner.is_some()),
+        (AssigneeField::Reviewer, change.reviewer.is_some()),
+        (AssigneeField::QaOwner, change.qa_owner.is_some()),
+    ];
+    let next = edit(issue, change, who, at, context)?;
+    for rule in workflow.rules(&issue.state) {
+        if touched.contains(&(rule.field, true)) {
+            super::check_rule(&issue.state, rule, next.assignee(rule.field), roster)?;
+        }
+    }
+    Ok(next)
 }
 
 /// The issue after `edit`, with its edit entry (AC-4, AC-5, AC-13).
@@ -286,6 +360,9 @@ pub fn edit(
     }
     if let Some(priority) = edit.priority {
         next.priority = priority;
+    }
+    if let Some(release) = edit.release {
+        next.release = release;
     }
     check_long_text("note", &edit.note)?;
     next.updated_at = at;

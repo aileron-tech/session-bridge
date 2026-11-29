@@ -434,6 +434,16 @@ session of the project, here and on paired laptops, with its role, agent,
 host, state, CPU and memory and when it last sent or got a message (no
 message text).
 
+The table follows `~/.session-bridge/report-templates/team-snapshot.md` when
+that file is valid, read at each kickoff: its row line (the first table row
+after the header) is repeated per session, with `{session}`, `{role}`,
+`{agent}`, `{host}`, `{state}`, `{usage}`, `{last}` and `{working_on}` (the
+first open issue the session owns); `{project}`, `{live}` and `{waiting}`
+work anywhere. Parts holding other placeholders are left out; values are
+escaped. The bridge's "Bridge-generated team snapshot" line always comes
+first. A missing or invalid file (no row line, an unknown row placeholder, a
+`{` without `}`, over 16 KiB) gives the built-in table, logged once.
+
 
 ### Restart a session
 
@@ -482,12 +492,41 @@ state, and the moves between states, each with a guard naming what it
 needs: a result, evidence, a commit, acceptance criteria, an owner, a mover
 other than the owner, or one of some roles (the role a session acts in;
 root only for the session that holds it; the user is never refused by
-role). Only the admin page saves a workflow, after checking it (every
+role). A state can also carry assignment rules: its owner, reviewer or QA
+owner must name a live session of the project acting in one of the listed
+roles (any live session when none is listed; root counts only for the
+session that holds it, and only where a rule lists root). Every move into
+the state checks them, the user's moves included, and while an issue is
+there an edit cannot clear that field or give it to a session the rule
+does not accept. A workflow save that moves issues out of a removed state
+checks no rules: it is your own change. One state can be marked `release`: the state REQ-052's
+releases put issues into (the default marks `released`; a workflow saved
+before this has none until you mark one). Only the admin page saves a workflow, after checking it (every
 state reachable from the start, a final state reachable from every state);
 removing a state that holds issues needs a state to move them to, and each
 moved issue gets one `workflow` entry in its history. `show_issue` and the
 board list the moves an issue can make (`moves`, with what each needs), and
 `list_issues` lists the open states by default.
+
+A release is an issue of kind `release` with a version (`create_issue`
+with `kind: "release"` and `version`, or on the admin page's Issues
+tab), created and moved only by a release manager: a session acting as
+`project-manager`, the session that holds root, or you. Issues join it with
+`release` (its version) while it is `planning`; `frozen` takes no new
+issues, an issue leaves it only with a note by a release manager, and while
+a release is frozen no other issue enters the workflow's release state
+(the state marked `release`; the default marks `released`). Publishing
+(`frozen -> released`, with result pass, evidence and the commit) moves
+every linked issue that is still open into the release state in one
+change, and is refused, naming each issue, unless every one is a move away
+from it; closing a release unlinks its open issues. An issue of a published
+release that moves out of the release state again is recorded on the
+release card ("#N reopened") and counted as reopened; the release stays
+released. `show_issue` on a
+release lists its issues, how many are ready and released, and what blocks
+it; `list_issues` lists releases apart, and filters by `kind` and
+`release`. Publishing records the release; it commits, pushes and
+publishes nothing.
 
 The issues of a project live in the data folder as
 `~/.session-bridge/<project-id>/issues.db` (SQLite, owner-only), never in the
@@ -729,6 +768,18 @@ project, filters by peer and sorts by recent activity or name.
 - A message you write reaches the session as your words, marked as sent from
   the admin page. It never approves an action that needs permission; the
   session still asks you as usual.
+- **Images**: attach up to 4 PNG, JPEG, GIF (first frame) or WebP images to
+  a message or a channel post (at most 10 MiB, 40 megapixels and 8192 pixels
+  per side each), by picker or paste, here or on a phone allowed to send as
+  you. The bridge checks each one and keeps only a re-encoded copy without
+  metadata (no location), owner-only in `~/.session-bridge/attachments/`;
+  the message gets a line per image, `Attached image: <path> (<type>,
+  <width>x<height>, <size>)`, and the agent opens the file with its own
+  tools and permission checks. Agents read what an image shows as your
+  words, including text you did not notice in it; like your text, it never
+  approves anything. Images to a paired laptop's sessions are not supported
+  yet (nothing is sent). Images are deleted with their message and 30 days
+  after it; the Peers tab shows the space they take and deletes them all.
 - **Usage**, on the Peers tab, refreshed every 5 seconds while it is open:
   CPU, memory and the disk that holds your home folder for this laptop and
   each paired laptop, and the CPU and memory of each session on this laptop:

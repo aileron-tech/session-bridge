@@ -9,6 +9,7 @@
   <script src="/workflow.js" defer></script>
   <script src="/admin.js" defer></script>
   <script src="/restart.js" defer></script>
+  <script src="/attach.js" defer></script>
 </head>
 <body>
   <main class="admin">
@@ -90,13 +91,18 @@
         <form class="composer" id="composer" hidden>
           <p class="composer__warning" id="composer-warning" hidden></p>
           <div class="composer__mentions" id="composer-mentions" hidden></div>
+          <ul class="attach-list" id="attach-list" data-qa="attach-list" aria-label="Images to send" hidden></ul>
           <textarea class="composer__text" id="composer-text" rows="3"></textarea>
           <div class="composer__bar">
             <span class="composer__hint" id="composer-hint">Your words, never an approval. Markdown is formatted. Cmd+Enter sends.</span>
+            <button class="button button--quiet" type="button" id="composer-attach" data-qa="composer-attach" aria-describedby="attach-note">Image</button>
+            <input type="file" id="attach-input" data-qa="attach-input" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
             <button class="button button--quiet" type="button" id="composer-kickoff" hidden title="Insert the kickoff request; the message carries the team table">Kickoff</button>
             <button class="button button--quiet" type="button" id="composer-rebalance" hidden title="Ask to rebalance the work across the team; the message carries the team table">Rebalance</button>
             <button class="button" type="submit" data-qa="composer-send">Send</button>
           </div>
+          <p class="composer__note" id="attach-note">Up to 4 images. Agents read what an image shows as your words.</p>
+          <p class="composer__note composer__note--problem" id="attach-state" data-qa="attach-state" role="status"></p>
         </form>
       </div>
     </section>
@@ -161,6 +167,17 @@
         <tbody id="usage-sessions-body"></tbody>
       </table>
       </div>
+    </section>
+    <section class="panel" data-pane="images">
+      <h2 class="panel__title">Images</h2>
+      <p class="schedule-form__hint" id="images-usage" data-qa="images-usage"></p>
+      <button class="button button--danger images-delete" type="button" id="images-delete" data-qa="images-delete">Delete all images</button>
+      <div class="images-confirm" id="images-confirm" hidden>
+        <p class="images-confirm__text" id="images-confirm-text"></p>
+        <button class="button button--danger" type="button" id="images-confirm-delete" data-qa="images-confirm-delete">Delete all</button>
+        <button class="button button--quiet" type="button" id="images-confirm-cancel" data-qa="images-confirm-cancel">Cancel</button>
+      </div>
+      <p class="panel__note" id="images-note" data-qa="images-note" role="status"></p>
     </section>
     <section class="panel" data-pane="hosts">
       <h2 class="panel__title">Laptops on this network</h2>
@@ -377,11 +394,16 @@
             <legend>States</legend>
             <div class="table-scroll" role="region" aria-label="States" tabindex="0">
               <table class="wf-table">
-                <thead><tr><th>Id</th><th>Label</th><th>Start</th><th>Open</th><th>Final</th><th>Issues</th><th><span class="visually-hidden">Remove</span></th></tr></thead>
+                <thead><tr><th>Id</th><th>Label</th><th>Start</th><th>Open</th><th>Release</th><th>Final</th><th>Issues</th><th><span class="visually-hidden">Remove</span></th></tr></thead>
                 <tbody id="wf-states" data-qa="wf-states"></tbody>
               </table>
             </div>
-            <button class="button button--quiet button--small" type="button" id="wf-add-state" data-qa="wf-add-state">Add state</button>
+            <p class="schedule-form__hint" id="wf-rules-hint">Under each state, the assignees an issue needs to enter it (A-1): the field and the roles its session must hold; no role means any live session of the project. Release marks the one state releases put their issues into.</p>
+            <div class="wf-editor__tools">
+              <button class="button button--quiet button--small" type="button" id="wf-add-state" data-qa="wf-add-state">Add state</button>
+              <button class="button button--quiet button--small" type="button" id="wf-example-rules" data-qa="wf-example-rules" aria-describedby="wf-example-note">Use the example rules</button>
+              <span class="panel__note" id="wf-example-note" data-qa="wf-example-note" role="status"></span>
+            </div>
           </fieldset>
           <fieldset class="wf-editor__set">
             <legend>Transitions and their guards</legend>
@@ -423,6 +445,7 @@
           <div class="issue-move__targets" id="issue-move-targets" role="group" aria-labelledby="issue-move-legend"></div>
           <div class="issue-move__fields" id="issue-move-fields" hidden>
             <p class="issue-move__result" id="issue-move-result"></p>
+            <div class="issue-move__assign" id="issue-move-assign" data-qa="issue-move-assign" hidden></div>
             <label class="schedule-form__field" id="issue-move-note-label"><span id="issue-move-note-name">Note</span> <textarea id="issue-move-note" rows="2" data-qa="issue-move-note"></textarea></label>
             <label class="schedule-form__field" id="issue-move-evidence-label" hidden>Evidence <textarea id="issue-move-evidence" rows="2" data-qa="issue-move-evidence" placeholder="What shows the check passed: tests run, a report"></textarea></label>
             <label class="schedule-form__field" id="issue-move-commit-label" hidden>Commit <input id="issue-move-commit" data-qa="issue-move-commit" autocomplete="off" spellcheck="false"></label>
@@ -646,6 +669,14 @@
           <button class="button" type="submit" id="restart-confirm" data-qa="restart-confirm">Restart</button>
         </div>
       </form>
+    </dialog>
+    <dialog class="dialog image-viewer" id="image-viewer" data-qa="image-viewer" aria-labelledby="image-viewer-title" closedby="any">
+      <div class="image-viewer__bar">
+        <h1 class="dialog__title image-viewer__title" id="image-viewer-title"></h1>
+        <form method="dialog"><button class="button button--quiet" type="submit" data-qa="image-viewer-close" autofocus>Close</button></form>
+      </div>
+      <p class="image-viewer__state" id="image-viewer-state" role="status"></p>
+      <img class="image-viewer__img" id="image-viewer-img" data-qa="image-viewer-img" alt="" hidden>
     </dialog>
   </main>
 </body>

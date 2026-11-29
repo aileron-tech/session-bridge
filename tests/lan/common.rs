@@ -87,12 +87,20 @@ impl Node {
         command
     }
     pub async fn start(&mut self) {
+        self.start_with(Stdio::inherit()).await
+    }
+    /// Starts the daemon with its log written to `log`.
+    pub async fn start_logged(&mut self, log: &Path) {
+        self.start_with(std::fs::File::create(log).unwrap().into())
+            .await
+    }
+    async fn start_with(&mut self, stderr: Stdio) {
         let mut child = self
             .command()
             .arg("daemon")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
+            .stderr(stderr)
             .spawn()
             .unwrap();
         for _ in 0..200 {

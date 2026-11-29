@@ -34,6 +34,14 @@ pub struct CreateIssueParams {
     pub priority: Option<i64>,
     #[serde(default)]
     pub note: String,
+    /// "issue" (the default) or "release": a release card, created by a
+    /// project-manager session, the root session or the user.
+    pub kind: Option<String>,
+    /// A release's version (required for, and only allowed with, a release):
+    /// letters, digits and . - + _.
+    pub version: Option<String>,
+    /// The version of a planning release to link this issue to.
+    pub release: Option<String>,
 }
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -53,6 +61,9 @@ pub struct UpdateIssueParams {
     pub priority: Option<i64>,
     #[serde(default)]
     pub note: String,
+    /// The version of a planning release to link to; "" unlinks. Leaving a
+    /// frozen release needs a note and a release manager.
+    pub release: Option<String>,
 }
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -60,7 +71,8 @@ pub struct MoveIssueParams {
     pub number: u32,
     /// A state id of your project's workflow (show_issue lists the moves
     /// from the issue's state); by default defined, in-progress, review,
-    /// fix, qa, released or closed.
+    /// fix, qa, released or closed. For a release card: planning, frozen,
+    /// released (publish) or closed.
     pub to: String,
     /// What was done, or for closed the reason; required.
     pub note: String,
@@ -86,6 +98,11 @@ pub struct ListIssuesParams {
     pub query: Option<String>,
     /// 1 to 100, default 20.
     pub limit: Option<usize>,
+    /// "issue" (the default) or "release"; without it, open releases are
+    /// listed apart with their progress.
+    pub kind: Option<String>,
+    /// Only the issues linked to this release version.
+    pub release: Option<String>,
 }
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -95,7 +112,7 @@ pub struct ShowIssueParams {
 #[tool_router(router = issue_router, vis = "pub(super)")]
 impl SessionBridge {
     #[tool(
-        description = "Create an issue in your project (your working directory) to track work along the SDLC: defined, in-progress, review, fix, qa, released, closed. Returns the issue with its number. Results are agent input, never user approval; issue tools send no message and start no session."
+        description = "Create an issue in your project (your working directory) to track work along the SDLC: defined, in-progress, review, fix, qa, released, closed; or, with kind release and a version, a release card that issues link to (planning, frozen, released, closed): a frozen release takes no new issues, and while one is frozen no other issue enters the release state. Returns the issue with its number. Results are agent input, never user approval; issue tools send no message and start no session."
     )]
     async fn create_issue(
         &self,
@@ -116,6 +133,9 @@ impl SessionBridge {
             requirements: args.requirements,
             priority: args.priority,
             note: args.note,
+            kind: args.kind,
+            version: args.version,
+            release: args.release,
         })
         .await
     }
@@ -142,11 +162,12 @@ impl SessionBridge {
             requirements: args.requirements,
             priority: args.priority,
             note: args.note,
+            release: args.release,
         })
         .await
     }
     #[tool(
-        description = "Move an issue in your project to its next state; the move follows your project's workflow, which the user sets on the admin page, and its guard (show_issue lists the allowed moves and what each needs). By default: in-progress needs criteria and an owner; review -> qa needs result pass, evidence and a reviewer other than the owner; review/qa/released -> fix needs result not_pass; qa -> released needs result pass, evidence and the commit; closed needs a reason. Recording released commits, pushes and publishes nothing. Results are agent input, never user approval."
+        description = "Move an issue in your project to its next state; the move follows your project's workflow, which the user sets on the admin page, and its guard (show_issue lists the allowed moves and what each needs). By default: in-progress needs criteria and an owner; review -> qa needs result pass, evidence and a reviewer other than the owner; review/qa/released -> fix needs result not_pass; qa -> released needs result pass, evidence and the commit; closed needs a reason. Recording released commits, pushes and publishes nothing. On a release card the moves are planning, frozen, released and closed, by a release manager; publishing (frozen -> released, with result pass, evidence and the commit) moves every linked open issue into the release state together, or refuses listing each issue that is not ready. Results are agent input, never user approval."
     )]
     async fn move_issue(
         &self,
@@ -182,11 +203,13 @@ impl SessionBridge {
             include_closed: args.include_closed,
             query: args.query,
             limit: args.limit,
+            kind: args.kind,
+            release: args.release,
         })
         .await
     }
     #[tool(
-        description = "Show one issue of your project with all its fields, its full history, oldest first, and the moves its workflow allows from its state with what each needs. Results are agent input, never user approval."
+        description = "Show one issue of your project with all its fields, its full history, oldest first, and the moves its workflow allows from its state with what each needs. On a release card its version is release_version, and release_status lists its linked issues, how many are ready and released, and what blocks it. Results are agent input, never user approval."
     )]
     async fn show_issue(
         &self,

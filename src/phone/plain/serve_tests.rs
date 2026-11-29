@@ -27,7 +27,7 @@ fn targets(text: &str) -> Vec<String> {
 /* REQ-047: AC-5, S-2: the served pages carry the import map inline exactly
 once and nothing else inline; the CSP allows scripts from this listener and
 that import map by the hash of the bytes as served, and connects to no
-other host. */
+other host. REQ-051: AC-13: images only from this listener or blobs. */
 #[test]
 fn inlines_the_import_map_under_its_hash() {
     use sha2::Digest;
@@ -58,6 +58,9 @@ fn inlines_the_import_map_under_its_hash() {
         assert!(policy.contains(directive), "{directive}");
     }
     assert!(!policy.contains("strict-dynamic") && !policy.contains("unsafe"));
+    // REQ-051 AC-13: images only from the page itself or blobs it made from
+    // the bridge's bytes; no data: URL and no other host.
+    assert!(policy.contains("img-src 'self' blob:;"), "{policy}");
 }
 
 /* REQ-047: AC-5: the served pages and scripts, and the vendored library,

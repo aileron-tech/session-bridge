@@ -5,6 +5,38 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ## Unreleased
 
+### Changes
+
+- Kickoff team table from your template: when
+  `~/.session-bridge/report-templates/team-snapshot.md` is valid, the
+  table follows it, with each session's name, role, agent, state and the
+  issue it works on; the bridge's own snapshot line stays first, and a
+  missing or invalid file gives the usual table.
+- Images in messages: attach up to 4 PNG, JPEG, GIF or WebP images to a
+  message or channel post on the admin page or a phone allowed to send as
+  you. The bridge stores a re-encoded copy without metadata and adds a line
+  per image naming the file, which the agent opens with its own tools;
+  chats show thumbnails. Images are deleted with their message and after
+  30 days, and can all be deleted at once.
+- Release cards: a release is an issue of kind `release` with a version
+  that issues link to. Freeze it and no other issue reaches the release
+  state, and no new issue joins it; publish it (result pass, evidence and
+  the commit) and every linked issue moves into the release state
+  together, or nothing moves and each unready issue is named. Release
+  managers are project-manager sessions, the root session and you; create
+  one on the admin page or with `create_issue` (`kind`, `version`), link
+  issues with `release`, and filter `list_issues` and the board by release.
+  The Issues tab shows releases above the lanes. Projects without release
+  cards work as before.
+- Issue workflows: a state can require who an issue is assigned to (owner,
+  reviewer or QA owner, a live session acting in one of the roles you
+  list). A move into it, by a session or by you, is refused naming the
+  state, field and reason until that is so, and while an issue is there
+  the field cannot be cleared or given to a session the rule does not
+  accept. The default workflow has no such rules; `show_issue` and the
+  board list each move's rules. A workflow can also mark the state that
+  releases put issues into; the default marks `released`.
+
 ## 0.6.3 - 2026-11-29
 
 ### Fixes

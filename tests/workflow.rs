@@ -69,6 +69,9 @@ fn create(sender: &str, title: &str) -> Request {
         requirements: Vec::new(),
         priority: None,
         note: "new".into(),
+        kind: None,
+        version: None,
+        release: None,
     }
 }
 fn moving(sender: &str, number: u32, to: &str, result: Option<&str>, evidence: &str) -> Request {
@@ -92,6 +95,8 @@ async fn listed(node: &Node, sender: &str, include_closed: bool) -> Vec<(u32, St
             include_closed,
             query: None,
             limit: None,
+            kind: None,
+            release: None,
         })
         .await
     {
@@ -419,4 +424,215 @@ async fn the_user_sets_the_workflow_and_moves_follow_it() {
     assert_eq!(again["workflow"], saved["workflow"]);
     node.stop().await;
     drop((reviewer_process, impostor_process));
+}
+
+fn assign(sender: &str, number: u32, reviewer: &str, next_step: Option<&str>) -> Request {
+    Request::UpdateIssue {
+        sender: sender.into(),
+        number,
+        title: None,
+        criteria: None,
+        owner: None,
+        reviewer: (!reviewer.is_empty() || next_step.is_none()).then(|| reviewer.to_owned()),
+        qa_owner: None,
+        next_step: next_step.map(str::to_owned),
+        blocker: None,
+        waits_for: None,
+        requirements: None,
+        priority: None,
+        note: "assign".into(),
+        release: None,
+    }
+}
+
+/* REQ-048: AC-16, AC-18, AC-19, AC-21 (A-1): with a rule on `review`
+(reviewer, role reviewer), a session's move into it is refused naming the
+state, field and reason while the reviewer is unset or holds no role, and
+leaves the issue unchanged; it succeeds once a live session acting as
+reviewer is assigned; the user's moves are bound too; in `review`, clearing
+the reviewer or setting one without the role is refused, other edits are
+not; the workflow, show_issue and the board carry the rules and the
+release mark, and the board the live sessions with their roles; the
+user's page move can assign the reviewer with the move (D-11). */
+#[tokio::test]
+async fn assignment_rules_bind_moves_and_edits() {
+    let mut node = Node::new("r", None);
+    let folder: PathBuf = node.home.path().join("work/shop");
+    fs::create_dir_all(&folder).unwrap();
+    let sockets = tempfile::Builder::new()
+        .prefix("sb-wr-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let dir = sockets.path().join("inboxes");
+    session_bridge::store::ensure_private_dir(&dir).unwrap();
+    let bind = |name: &str| {
+        let path = dir.join(name);
+        let listener = UnixListener::bind(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        (listener, path)
+    };
+    let (_dev_inbox, dev_path) = bind("dev.sock");
+    let (_rev_inbox, rev_path) = bind("rev.sock");
+    let reviewer_process = Command::new("/bin/sleep")
+        .arg("300")
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let dev = record(
+        &node,
+        "dev.json",
+        std::process::id(),
+        DEV,
+        &folder,
+        &dev_path,
+    );
+    let reviewer = record(
+        &node,
+        "rev.json",
+        reviewer_process.id().unwrap(),
+        REVIEWER,
+        &folder,
+        &rev_path,
+    );
+    node.start().await;
+    for id in [&dev, &reviewer] {
+        eventually("the session", async || {
+            is_live(&node, id).await.then_some(())
+        })
+        .await;
+    }
+    let page = AdminPage::open(&node).await;
+    page.ok(json!({"method": "assign_role", "session_id": reviewer, "role": "reviewer"}))
+        .await;
+
+    // The default marks `released` and carries no rules (AC-15, D-14).
+    let read = page
+        .ok(json!({"method": "workflow", "project": folder}))
+        .await;
+    let mut workflow = read["workflow"].clone();
+    assert_eq!(workflow["states"][5]["id"], "released");
+    assert_eq!(workflow["states"][5]["release"], true);
+    assert!(!workflow.to_string().contains("rules"));
+    let rule = json!([{"field": "reviewer", "roles": ["reviewer"]}]);
+    workflow["states"][2]["rules"] = rule.clone();
+    let saved = page
+        .ok(
+            json!({"method": "user_save_workflow", "project": folder, "version": 0,
+            "workflow": workflow}),
+        )
+        .await;
+    assert_eq!(saved["workflow"]["states"][2]["rules"], rule);
+
+    shown(node.rpc(create(&dev, "Ruled")).await);
+    shown(node.rpc(moving(&dev, 1, "in-progress", None, "")).await);
+    let before = shown(
+        node.rpc(Request::ShowIssue {
+            sender: dev.clone(),
+            number: 1,
+        })
+        .await,
+    );
+    assert_eq!(before["moves"][0]["to"], "review");
+    assert_eq!(before["moves"][0]["rules"], rule, "{before}");
+
+    // AC-16: unset, then a session with no role: refused, nothing changed.
+    let unset = error(node.rpc(moving(&dev, 1, "review", None, "")).await);
+    assert!(
+        unset.ends_with("State review needs reviewer: not set"),
+        "{unset}"
+    );
+    shown(node.rpc(assign(&dev, 1, DEV, None)).await);
+    let no_role = error(node.rpc(moving(&dev, 1, "review", None, "")).await);
+    assert!(
+        no_role.ends_with(&format!(
+            "State review needs reviewer: {DEV} holds no role, needs one of reviewer"
+        )),
+        "{no_role}"
+    );
+    let unchanged = shown(
+        node.rpc(Request::ShowIssue {
+            sender: dev.clone(),
+            number: 1,
+        })
+        .await,
+    );
+    assert_eq!(unchanged["state"], "in-progress");
+    assert_eq!(
+        unchanged["version"],
+        before["version"].as_u64().unwrap() + 1
+    );
+    shown(node.rpc(assign(&dev, 1, REVIEWER, None)).await);
+    let moved = shown(node.rpc(moving(&dev, 1, "review", None, "")).await);
+    assert_eq!(moved["state"], "review");
+
+    // AC-19: in `review` the reviewer keeps meeting the rule.
+    let cleared = error(node.rpc(assign(&dev, 1, "", None)).await);
+    assert!(
+        cleared.ends_with("State review needs reviewer: not set"),
+        "{cleared}"
+    );
+    let other = error(node.rpc(assign(&dev, 1, DEV, None)).await);
+    assert!(
+        other.contains("holds no role, needs one of reviewer"),
+        "{other}"
+    );
+    let next = shown(node.rpc(assign(&dev, 1, "", Some("read the diff"))).await);
+    assert_eq!(
+        (next["reviewer"].clone(), next["next_step"].clone()),
+        (json!(REVIEWER), json!("read the diff"))
+    );
+
+    // AC-18: the user's moves are bound too.
+    shown(node.rpc(create(&dev, "By the user")).await);
+    let moved = page
+        .ok(
+            json!({"method": "user_move_issue", "project": folder, "number": 2,
+            "version": 1, "to": "in-progress", "note": "start"}),
+        )
+        .await;
+    assert_eq!(moved["issue"]["state"], "in-progress");
+    let (_, refused) = page
+        .call(
+            json!({"method": "user_move_issue", "project": folder, "number": 2,
+            "version": 2, "to": "review", "note": "look"}),
+        )
+        .await;
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .ends_with("State review needs reviewer: not set"),
+        "{refused}"
+    );
+
+    // D-11: the user assigns the reviewer with the move, in one change.
+    let assigned = page
+        .ok(
+            json!({"method": "user_move_issue", "project": folder, "number": 2,
+            "version": 2, "to": "review", "note": "look",
+            "assign": {"reviewer": REVIEWER}}),
+        )
+        .await;
+    assert_eq!(
+        (
+            assigned["issue"]["state"].clone(),
+            assigned["issue"]["reviewer"].clone()
+        ),
+        (json!("review"), json!(REVIEWER))
+    );
+    assert_eq!(assigned["issue"]["version"], 4);
+
+    // AC-21: the board's lanes carry the rules and the release mark, and
+    // its roster the sessions the rules see.
+    let board = page
+        .ok(json!({"method": "issues", "project": folder}))
+        .await;
+    assert_eq!(board["states"][2]["rules"], rule);
+    assert_eq!(board["states"][5]["release"], true);
+    assert_eq!(
+        board["roster"],
+        json!([{"name": DEV, "role": null}, {"name": REVIEWER, "role": "reviewer"}])
+    );
+    node.stop().await;
+    drop(reviewer_process);
 }

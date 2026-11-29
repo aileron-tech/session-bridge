@@ -74,7 +74,7 @@ pub fn policy() -> String {
     use sha2::Digest;
     let hash = data_encoding::BASE64.encode(&sha2::Sha256::digest(IMPORT_MAP.as_bytes()));
     format!(
-        "default-src 'none'; script-src 'self' 'sha256-{hash}'; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'"
+        "default-src 'none'; script-src 'self' 'sha256-{hash}'; style-src 'self'; img-src 'self' blob:; manifest-src 'self'; connect-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'"
     )
 }
 
@@ -700,6 +700,19 @@ async fn answer(
     let Ok(value) = serde_json::from_slice::<Value>(plain) else {
         return error(StatusCode::BAD_REQUEST, "invalid request");
     };
+    // Answered here (REQ-051): this phone's send-as-user switch (REQ-047).
+    if crate::phone::allow::is_phone_info(&value) {
+        if let Some(wait) = admit_device(p, device.id, Kind::Read) {
+            return error(
+                StatusCode::TOO_MANY_REQUESTS,
+                &format!("Too many requests: wait {wait} s"),
+            );
+        }
+        return (
+            StatusCode::OK,
+            crate::phone::allow::phone_info(device.send_as_user),
+        );
+    }
     let request: Request = match serde_json::from_value(value.clone()) {
         Ok(request) => request,
         Err(e) => return error(StatusCode::BAD_REQUEST, &e.to_string()),
@@ -738,7 +751,7 @@ async fn answer(
             }
         }
     }
-    let reply = phone_reply(p.control.call_phone(request).await);
+    let reply = phone_reply(p.control.call_phone(device.id, request).await);
     if let crate::protocol::Reply::Conflict { message } = &reply {
         return error(StatusCode::CONFLICT, message);
     }
@@ -763,7 +776,7 @@ fn admit_device(p: &Plain, device: uuid::Uuid, kind: Kind) -> Option<u64> {
         limits.devices.insert((device, kind), next);
         (!ok).then(|| next.retry_after(rate))
     };
-    take(Kind::Read).or_else(|| (kind != Kind::Read).then(|| take(kind)).flatten())
+    limits::buckets(kind).iter().find_map(|k| take(*k))
 }
 
 #[cfg(test)]

@@ -31,9 +31,11 @@ const SCRIPT: &str = include_str!("admin/admin.js");
 const WORKFLOW_SCRIPT: &str = include_str!("admin/workflow.js");
 /// Restarting a session (REQ-049): its button and dialog.
 const RESTART_SCRIPT: &str = include_str!("admin/restart.js");
+/// Images from the user (REQ-051): attach, thumbnails, the viewer.
+const ATTACH_SCRIPT: &str = include_str!("admin/attach.js");
 const STYLE: &str = include_str!("admin/admin.css");
 const ICON: &str = include_str!("admin/icon.svg");
-const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 pub struct Admin {
     pub url: String,
@@ -65,6 +67,7 @@ pub fn start(control: Control) -> Result<Admin> {
         .route("/admin.js", get(script))
         .route("/workflow.js", get(workflow_script))
         .route("/restart.js", get(restart_script))
+        .route("/attach.js", get(attach_script))
         .route("/admin.css", get(style))
         .route("/icon.svg", get(icon))
         .route("/api/call", post(call))
@@ -171,6 +174,7 @@ fn allowed(request: &Request) -> bool {
             | Request::Issues { .. }
             | Request::Issue { .. }
             | Request::UserMoveIssue { .. }
+            | Request::UserCreateRelease { .. }
             | Request::Workflow { .. }
             | Request::WorkflowCheck { .. }
             | Request::UserSaveWorkflow { .. }
@@ -186,6 +190,14 @@ fn allowed(request: &Request) -> bool {
             | Request::PhoneUnpair { .. }
             | Request::PhoneMode { .. }
             | Request::PhoneSendAsUser { .. }
+            | Request::AttachmentBegin { .. }
+            | Request::AttachmentChunk { .. }
+            | Request::AttachmentFinish { .. }
+            | Request::AttachmentCancel { .. }
+            | Request::AttachmentThumb { .. }
+            | Request::AttachmentRead { .. }
+            | Request::AttachmentsUsage
+            | Request::AttachmentsDeleteAll
     )
 }
 
@@ -256,6 +268,14 @@ async fn restart_script(State(page): State<Page>, headers: HeaderMap) -> Respons
         &headers,
         "text/javascript; charset=utf-8",
         RESTART_SCRIPT,
+    )
+}
+async fn attach_script(State(page): State<Page>, headers: HeaderMap) -> Response {
+    asset(
+        &page,
+        &headers,
+        "text/javascript; charset=utf-8",
+        ATTACH_SCRIPT,
     )
 }
 async fn script(State(page): State<Page>, headers: HeaderMap) -> Response {
@@ -443,13 +463,17 @@ mod tests {
             message: String::new(),
             channel: None,
             scheduled: false,
-            team_report: false
+            team_report: false,
+            attachments: Vec::new(),
+            attached: Vec::new(),
         }));
         assert!(allowed(&Request::Schedules));
         assert!(allowed(&Request::ChannelSend {
             project: String::new(),
             message: String::new(),
-            team_report: false
+            team_report: false,
+            attachments: Vec::new(),
+            attached: Vec::new(),
         }));
         assert!(allowed(&Request::Channels));
         assert!(allowed(&Request::ChannelDefault {
@@ -511,7 +535,8 @@ mod tests {
         let project = std::path::PathBuf::from("/w/shop");
         assert!(allowed(&Request::Issues {
             project: project.clone(),
-            include_closed: true
+            include_closed: true,
+            release: None,
         }));
         assert!(allowed(&Request::Issue {
             project: project.clone(),
@@ -526,6 +551,7 @@ mod tests {
             result: None,
             evidence: String::new(),
             commit: String::new(),
+            assign: Default::default(),
         }));
         assert!(!allowed(&Request::ShowIssue {
             sender: "claude:1".into(),
@@ -555,6 +581,7 @@ mod tests {
             version: String::new(),
             edited: false,
             change: None,
+            attachments: Vec::new(),
         };
         let page = page_reply(Reply::Messages {
             user,

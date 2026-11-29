@@ -183,3 +183,62 @@ describe("sizes from text", () => {
     }
   });
 });
+
+/* REQ-048: A-1 AC-21: the rules of a state as the board and the graph say
+them, and the example preset (D-9) the editor offers. */
+describe("assignment rules", () => {
+  test("say each field with its roles, or alone for any session", () => {
+    expect(W.ruleWords([{ field: "owner", roles: [] }, { field: "reviewer", roles: ["reviewer", "architect"] }, { field: "qa_owner", roles: ["qa"] }]))
+      .toEqual(["owner", "reviewer: reviewer or architect", "qa_owner: qa"]);
+    expect(W.ruleWords(undefined)).toEqual([]);
+  });
+
+  test("the example sets its three rules, keeps others, skips the start and missing states", () => {
+    const states = [state("defined", { start: true }), state("in-progress", { rules: [{ field: "reviewer", roles: ["lead"] }] }), state("review"), state("done")];
+    const { states: next, changed } = W.withExampleRules(states);
+    expect(changed).toEqual(["in-progress", "review"]);
+    expect(next[0]).toBe(states[0]);
+    expect(next[1].rules).toEqual([{ field: "reviewer", roles: ["lead"] }, { field: "owner", roles: [] }]);
+    expect(next[2].rules).toEqual([{ field: "reviewer", roles: ["reviewer", "architect"] }]);
+    expect(next[3]).toBe(states[3]);
+    // The input is never changed.
+    expect(states[2].rules).toBeUndefined();
+  });
+
+  test("the example replaces a rule for the same field", () => {
+    const { states: next } = W.withExampleRules([state("qa", { rules: [{ field: "qa_owner", roles: [] }] })]);
+    expect(next[0].rules).toEqual([{ field: "qa_owner", roles: ["qa"] }]);
+  });
+
+  test("the layout carries each node's rules and release mark", () => {
+    const drawn = W.layout({ states: [state("a", { start: true }), state("b", { rules: [{ field: "qa_owner", roles: ["qa"] }], release: true })], transitions: [move("a", "b")] });
+    const b = drawn.nodes.find((n: { id: string }) => n.id === "b");
+    expect(b.rules).toEqual(["qa_owner: qa"]);
+    expect(b.release).toBe(true);
+    expect(drawn.nodes.find((n: { id: string }) => n.id === "a").release).toBe(false);
+  });
+});
+
+/* REQ-048: A-1 AC-21 (architect-1's review): a state's tag fits its node,
+so neighbouring columns' tags never meet; a tag past the cap is cut. */
+describe("rule tags", () => {
+  const rules = (roles: string[]) => [{ field: "reviewer", roles }];
+  test("a node is as wide as its tag", () => {
+    const drawn = W.layout({ states: [state("a", { start: true }), state("review", { rules: rules(["reviewer", "architect"]) }), state("qa", { rules: [{ field: "qa_owner", roles: ["qa"] }], release: true })], transitions: [move("a", "review"), move("review", "qa")] });
+    for (const n of drawn.nodes) expect(n.tag.length * W.LABEL_CHAR + 12).toBeLessThanOrEqual(n.w);
+    expect(drawn.nodes.find((n: { id: string }) => n.id === "review").tag).toBe("needs reviewer: reviewer or architect");
+    expect(drawn.nodes.find((n: { id: string }) => n.id === "qa").tag).toBe("release; needs qa_owner: qa");
+    expect(drawn.nodes.find((n: { id: string }) => n.id === "a").tag).toBe("");
+  });
+  test("a tag that just fits a node is not cut (no float rounding cut)", () => {
+    const drawn = W.layout({ states: [state("a", { start: true }), state("qa", { label: "QA", rules: [{ field: "qa_owner", roles: ["qa"] }] })], transitions: [move("a", "qa")] });
+    expect(drawn.nodes.find((n: { id: string }) => n.id === "qa").tag).toBe("needs qa_owner: qa");
+  });
+  test("a very long tag is cut to the cap", () => {
+    const drawn = W.layout({ states: [state("a", { start: true }), state("b", { rules: rules(["a-very-long-role-name", "another-very-long-role", "and-a-third-one"]) })], transitions: [move("a", "b")] });
+    const b = drawn.nodes.find((n: { id: string }) => n.id === "b");
+    expect(b.w).toBeLessThanOrEqual(320);
+    expect(b.tag.endsWith("...")).toBe(true);
+    expect(b.tag.length * W.LABEL_CHAR + 12).toBeLessThanOrEqual(b.w);
+  });
+});
