@@ -343,7 +343,9 @@ impl Control {
                 remove_issues,
                 note,
             } => {
+                let t87 = std::time::Instant::now();
                 let session = self.writer(&live, &sender).await?;
+                eprintln!("T87 update writer {:?}", t87.elapsed());
                 let folder = project_store::spell(&session.cwd)?;
                 let id = req_id(&id)?;
                 let patch = Patch {
@@ -370,7 +372,9 @@ impl Control {
                     .with_context(|| format!("{id} not found"))?;
                 // Every issue edit is checked with the issues' own rules
                 // before anything is written (AC-12).
+                eprintln!("T87 update found {:?}", t87.elapsed());
                 let issues_now = self.project_issues(&folder).await?;
+                eprintln!("T87 update issues read {:?}", t87.elapsed());
                 let edits = plan_links(&issues_now, id, &add_issues, &remove_issues, &note)
                     .map_err(|e| anyhow::anyhow!(e))?;
                 // A field resent at its current value changes nothing; with
@@ -394,8 +398,16 @@ impl Control {
                 } else {
                     false
                 };
-                self.link_issues(&folder, &live, session, id, updated, edits, &note, at)
-                    .await?;
+                eprintln!("T87 update requirement written {:?}", t87.elapsed());
+                let linked = self
+                    .link_issues(&folder, &live, session, id, updated, edits, &note, at)
+                    .await;
+                eprintln!(
+                    "T87 update links done {:?} ok={}",
+                    t87.elapsed(),
+                    linked.is_ok()
+                );
+                linked?;
                 self.detail(&folder, id).await
             }
             Request::ListRequirements {

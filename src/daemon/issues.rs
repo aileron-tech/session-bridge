@@ -139,7 +139,9 @@ impl Control {
             .entry(folder.to_owned())
             .or_default()
             .clone();
+        let t87 = std::time::Instant::now();
         let mut slot = slot.lock().await;
+        let t87_slot = t87.elapsed();
         if slot.is_none() {
             let id = project_store::project_id(folder)?;
             let dir = self.data.join(&id);
@@ -158,7 +160,14 @@ impl Control {
             })
         })
         .inspect_err(|e| eprintln!("Issues of {} are refused: {e}", folder.display()))?;
-        Ok(Some(tokio::task::block_in_place(|| work(store))?))
+        let t87_open = t87.elapsed();
+        let out = tokio::task::block_in_place(|| work(store));
+        eprintln!(
+            "T87 with_store slot={t87_slot:?} open={t87_open:?} total={:?} ok={}",
+            t87.elapsed(),
+            out.is_ok()
+        );
+        Ok(Some(out?))
     }
 
     pub(super) async fn issue_call(&self, request: Request) -> Result<Reply> {

@@ -77,7 +77,10 @@ impl Control {
         let (me, slot, folder) = (self.clone(), slot.clone(), folder.to_owned());
         tokio::spawn(async move {
             let last = slot.borrow().last.as_ref().map(|b| b.key);
+            let t87 = std::time::Instant::now();
+            eprintln!("T87 trace start");
             let outcome = me.build_trace(&folder, last).await;
+            eprintln!("T87 trace end {:?} ok={}", t87.elapsed(), outcome.is_ok());
             slot.send_modify(|s| {
                 s.refreshing = false;
                 s.completed += 1;

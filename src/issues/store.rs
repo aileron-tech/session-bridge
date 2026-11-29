@@ -954,10 +954,16 @@ impl IssueStore {
         at: u64,
         live: &dyn Fn(&str) -> bool,
     ) -> Result<Option<Issue>, Refusal> {
+        let t87 = std::time::Instant::now();
         let tx = self
             .db
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(sql)?;
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate);
+        eprintln!(
+            "T87 link_requirement begin immediate {:?} ok={}",
+            t87.elapsed(),
+            tx.is_ok()
+        );
+        let tx = tx.map_err(sql)?;
         let before = Self::read_issue(&tx, number)
             .map_err(sql)?
             .ok_or(IssueError::NotFound(number))?;
