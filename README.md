@@ -129,6 +129,12 @@ issue tools are described in [Issues](#issues)):
   send to a waiting session answers with `recipient_waiting` and says that
   the message is queued and is read after the user answers: do not resend.
   The bridge never answers or dismisses a prompt.
+- `read_channel(project?, kind?, session?, before?, limit?)` reads the
+  project's channel as the admin page shows it: channel posts, messages
+  between its sessions, and the user's direct messages to its sessions with
+  their answers, newest last, 50 lines a page (at most 200). It reads only.
+  A project's sessions can therefore read each other's direct messages and
+  the user's direct messages to any of them; the channel and Chats say so.
 
 Subagents stay under their parents' control: they are hidden and cannot send or
 receive through this bridge. Listing and sending default to the caller's exact
@@ -704,7 +710,8 @@ identity can list/status but cannot silently impersonate a sender.
 | `session-bridge admin [--no-open]` | Open the local page: setup, sessions, messages |
 | `session-bridge mcp` / `native-peer` | Internal: run by the MCP clients and the relay |
 
-MCP tools: `list_sessions(project?)` and `send_message(session_id, message, project?)`;
+MCP tools: `list_sessions(project?)`, `send_message(session_id, message, project?)` and
+`read_channel(project?, kind?, session?, before?, limit?)`;
 for root sessions also `spawn_session(role, agent?, model?, effort?)` and `close_session(session_id)`.
 Agent-facing rules for using them are in [AGENTS.md](AGENTS.md) (`CLAUDE.md` is a
 symlink to it).

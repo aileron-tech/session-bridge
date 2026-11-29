@@ -43,6 +43,11 @@ pub struct Envelope {
     /// on delivery; the text itself never holds them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<crate::attachments::Attached>,
+    /// The channel post this copy belongs to: every copy of one post has
+    /// the same id (REQ-020 A-1, #42). None for older copies and for
+    /// messages that are not posts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post: Option<Uuid>,
 }
 impl Envelope {
     /// The text an agent receives: the user's text, then a line per image.
@@ -444,6 +449,7 @@ mod tests {
             previous: Vec::new(),
             codex_item: None,
             codex_store: None,
+            post: None,
             attachments: Vec::new(),
         };
         store.save(&e).unwrap();
@@ -473,6 +479,7 @@ mod tests {
             previous: Vec::new(),
             codex_item: None,
             codex_store: None,
+            post: None,
             attachments: Vec::new(),
         }
     }
@@ -813,6 +820,7 @@ mod tests {
                 previous: Vec::new(),
                 codex_item: None,
                 codex_store: None,
+                post: None,
                 attachments: Vec::new(),
             })
             .collect();

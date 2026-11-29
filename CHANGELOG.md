@@ -39,6 +39,11 @@ User-facing changes to session-bridge. Newest first. Each version lists
   table follows it, with each session's name, role, agent, state and the
   issue it works on; the bridge's own snapshot line stays first, and a
   missing or invalid file gives the usual table.
+- A project's channel shows all of its communication: next to its posts,
+  every message between its sessions and between you and its sessions,
+  with delivery states, filters and paging (on the admin page and the
+  phone). Sessions read the same stream with the new `read_channel` tool;
+  the channel says that they can.
 - Images in messages: attach up to 4 PNG, JPEG, GIF or WebP images to a
   message or channel post on the admin page or a phone allowed to send as
   you. The bridge stores a re-encoded copy without metadata and adds a line

@@ -278,6 +278,7 @@ async fn subagents_stay_under_parent_control() {
         previous: Vec::new(),
         codex_item: None,
         codex_store: None,
+        post: None,
         attachments: Vec::new(),
     };
     state.save(&pending).unwrap();

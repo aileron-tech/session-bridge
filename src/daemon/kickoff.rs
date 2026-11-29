@@ -239,6 +239,7 @@ impl Control {
             team_report: false,
             attachments: Vec::new(),
             attached,
+            post: None,
         };
         self.ask(|reply| Event::Rpc(Box::new(request), reply)).await
     }

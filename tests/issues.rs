@@ -779,8 +779,9 @@ async fn issue_tools_through_mcp() {
             "{name}"
         );
     }
-    // The issue tools among all 14 (REQ-044 adds five requirement tools).
-    assert_eq!(tools.len(), 14, "{names:?}");
+    // The issue tools among all 15 (REQ-044 adds five requirement tools;
+    // REQ-020 A-1 D-11 adds read_channel).
+    assert_eq!(tools.len(), 15, "{names:?}");
     let text = answers[&3]["result"]["content"][0]["text"]
         .as_str()
         .unwrap();

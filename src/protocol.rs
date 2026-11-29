@@ -189,6 +189,10 @@ pub enum Request {
         /// written to the wire.
         #[serde(skip)]
         attached: Vec<crate::attachments::Attached>,
+        /// The channel post this copy belongs to (#42), set by the daemon
+        /// only.
+        #[serde(skip)]
+        post: Option<uuid::Uuid>,
     },
     /// Stop this bridge (control socket only; REQ-022).
     Shutdown,
@@ -274,6 +278,50 @@ pub enum Request {
         /// The claimed images, set by the daemon only.
         #[serde(skip)]
         attached: Vec<crate::attachments::Attached>,
+    },
+    /// A page of a project's channel (REQ-020 A-1, #42): admin page and
+    /// phone only. Without `before`, the newest page; `states` asks the
+    /// current delivery of lines already shown.
+    ChannelPage {
+        project: String,
+        #[serde(default)]
+        kind: crate::channel::Kind,
+        #[serde(default)]
+        sessions: Vec<String>,
+        #[serde(default)]
+        before: Option<uuid::Uuid>,
+        #[serde(default)]
+        limit: Option<usize>,
+        #[serde(default)]
+        states: Vec<uuid::Uuid>,
+    },
+    /// A session's whole conversation (REQ-020 A-1 M-20): admin page and
+    /// phone only; paged and refreshed as `ChannelPage`.
+    SessionPage {
+        session_id: String,
+        #[serde(default)]
+        kind: crate::channel::StreamKind,
+        #[serde(default)]
+        before: Option<uuid::Uuid>,
+        #[serde(default)]
+        limit: Option<usize>,
+        #[serde(default)]
+        states: Vec<uuid::Uuid>,
+    },
+    /// A session reads a project's channel (M-11): its own project unless
+    /// one is named; read only.
+    ReadChannel {
+        sender: String,
+        #[serde(default)]
+        project: Option<String>,
+        #[serde(default)]
+        kind: crate::channel::Kind,
+        #[serde(default)]
+        session: Vec<String>,
+        #[serde(default)]
+        before: Option<String>,
+        #[serde(default)]
+        limit: Option<usize>,
     },
     /// Begin an image upload (REQ-051), admin page and phone only; a begin
     /// repeated with the same `client_id` answers the same upload.
@@ -1087,6 +1135,29 @@ pub enum Reply {
     },
     Phones {
         phones: crate::phone::view::PhonesView,
+    },
+    ChannelPage {
+        lines: Vec<crate::channel::ChannelLine>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        older: Option<uuid::Uuid>,
+        states: std::collections::BTreeMap<uuid::Uuid, crate::domain::Delivery>,
+        notice: String,
+    },
+    /// A session's stream (M-20), lines oldest first.
+    SessionPage {
+        session_id: String,
+        lines: Vec<crate::channel::ChannelLine>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        older: Option<uuid::Uuid>,
+        states: std::collections::BTreeMap<uuid::Uuid, crate::domain::Delivery>,
+    },
+    /// A channel as `read_channel` returns it (M-11).
+    Channel {
+        project: String,
+        lines: Vec<crate::channel::ToolLine>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        older: Option<String>,
+        note: String,
     },
     /// An upload begun (REQ-051): send `total` chunks of `chunk_max` bytes
     /// (the last may be shorter) within `expires_in` seconds.

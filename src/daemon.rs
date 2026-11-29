@@ -36,6 +36,7 @@ use tokio::{
 use uuid::Uuid;
 
 mod attachments;
+mod channel;
 mod editing;
 mod issues;
 mod kickoff;
@@ -292,6 +293,8 @@ impl Control {
                 | Request::Requirement { .. }
                 | Request::TraceSummary { .. }
                 | Request::UserSaveRequirement { .. }
+                | Request::ChannelPage { .. }
+                | Request::SessionPage { .. }
         ) {
             return Reply::Error {
                 message: "Only the admin page sends messages as the user".into(),
@@ -398,6 +401,7 @@ impl Control {
                 team_report,
                 attachments,
                 attached: _,
+                post,
             } => Request::UserSend {
                 session_id,
                 message,
@@ -406,6 +410,7 @@ impl Control {
                 team_report,
                 attachments,
                 attached: claimed,
+                post,
             },
             Request::ChannelSend {
                 project,
@@ -706,6 +711,7 @@ impl Control {
                         team_report: false,
                         attachments: Vec::new(),
                         attached: Vec::new(),
+                        post: None,
                     };
                     if let Reply::Error { message } = self
                         .ask(|reply| Event::Rpc(Box::new(request), reply))
@@ -725,6 +731,7 @@ impl Control {
                 team_report: true,
                 attachments: _,
                 attached,
+                post: _,
             } => {
                 self.send_with_team(session_id, message, channel, scheduled, attached)
                     .await?
@@ -1254,6 +1261,8 @@ impl Control {
         images: &[Attached],
     ) -> Result<(Vec<crate::protocol::Receipt>, Vec<String>)> {
         let (mut receipts, mut failed) = (Vec::new(), Vec::new());
+        // Every copy of this post carries its id (#42).
+        let post = Uuid::new_v4();
         for member in members {
             let request = Request::UserSend {
                 session_id: member.session_id.clone(),
@@ -1263,6 +1272,7 @@ impl Control {
                 team_report: false,
                 attachments: Vec::new(),
                 attached: images.to_vec(),
+                post: Some(post),
             };
             match self
                 .ask(|reply| Event::Rpc(Box::new(request), reply))
@@ -1284,6 +1294,8 @@ impl Control {
 struct Bridge {
     /// The user's images, for the views of their messages (REQ-051).
     attachments: Attachments,
+    /// The channel pages' indexes (REQ-020 A-1, #42), in memory.
+    channel_index: crate::channel::Index,
     config: Config,
     store: Store,
     messages: BTreeMap<Uuid, Envelope>,
@@ -1623,7 +1635,9 @@ pub async fn run(config: Config) -> Result<()> {
         launches,
         restarting: BTreeMap::new(),
         restart_failed: BTreeMap::new(),
+        channel_index: Default::default(),
     };
+    bridge.index_all();
     // A failed first discovery (a Codex scan timing out under load) does not
     // stop the start: as in the loop, it is logged, the bridge starts with
     // the sessions it knows, and the next pass, 3 s on, fills in (REQ-050).
@@ -2268,11 +2282,13 @@ impl Bridge {
             previous: Vec::new(),
             codex_item: None,
             codex_store: None,
+            post: None,
             attachments: Vec::new(),
         };
         self.store.save(&envelope)?;
         self.first_seen.note(envelope.message_id);
         self.messages.insert(envelope.message_id, envelope.clone());
+        self.index_message(envelope.message_id);
         Ok((delivery, Some(envelope.message_id)))
     }
     /// Hands a message for a session on a paired laptop to that laptop's bridge.
@@ -2406,7 +2422,7 @@ impl Bridge {
                     "Sender session is not registered"
                 );
                 let project = self.project_scope(Some(&sender.to_string()), project)?;
-                self.enqueue(sender, recipient, message, project, false, Vec::new())
+                self.enqueue(sender, recipient, message, project, false, Vec::new(), None)
                     .await
             }
             Request::UserSend {
@@ -2417,6 +2433,7 @@ impl Bridge {
                 team_report: _,
                 attachments: _,
                 attached,
+                post,
             } => {
                 domain::validate_message(&crate::attachments::delivered_text(&message, &attached))?;
                 let recipient = SessionId::parse(&session_id)?;
@@ -2438,8 +2455,10 @@ impl Bridge {
                     Some(project) => (self.channel_address(&project)?, Some(project)),
                     None => (self.user.clone(), None),
                 };
-                self.enqueue(sender, recipient, message, project, scheduled, attached)
-                    .await
+                self.enqueue(
+                    sender, recipient, message, project, scheduled, attached, post,
+                )
+                .await
             }
             Request::ChannelSend { .. }
             | Request::AttachmentBegin { .. }
@@ -2548,6 +2567,29 @@ impl Bridge {
                     .map(|(id, items)| (id, crate::waiting::view(items)))
                     .collect(),
             }),
+            Request::ChannelPage {
+                project,
+                kind,
+                sessions,
+                before,
+                limit,
+                states,
+            } => self.channel_page(&project, kind, &sessions, before, limit, &states),
+            Request::SessionPage {
+                session_id,
+                kind,
+                before,
+                limit,
+                states,
+            } => self.session_page(&session_id, kind, before, limit, &states),
+            Request::ReadChannel {
+                sender,
+                project,
+                kind,
+                session,
+                before,
+                limit,
+            } => self.read_channel(&sender, project, kind, &session, before.as_deref(), limit),
             Request::Messages => {
                 let app_server = self.codex_app_server();
                 let mut messages: Vec<&Envelope> = self.messages.values().collect();
@@ -2637,6 +2679,7 @@ impl Bridge {
         project: Option<String>,
         scheduled: bool,
         attachments: Vec<Attached>,
+        post: Option<Uuid>,
     ) -> Result<Reply> {
         anyhow::ensure!(sender != recipient, "Send to another session, not yourself");
         anyhow::ensure!(
@@ -2677,6 +2720,7 @@ impl Bridge {
             previous: Vec::new(),
             codex_item: None,
             codex_store: None,
+            post,
             attachments,
         };
         // Bound before the message is saved, so no failure after the save
@@ -2687,6 +2731,7 @@ impl Bridge {
         self.store.save(&envelope)?;
         self.first_seen.note(id);
         self.messages.insert(id, envelope);
+        self.index_message(id);
         self.dispatch(id).await?;
         let mut receipt: crate::protocol::Receipt =
             self.messages.get(&id).context("Missing receipt")?.into();
@@ -3040,11 +3085,13 @@ impl Bridge {
             previous: Vec::new(),
             codex_item: None,
             codex_store: None,
+            post: None,
             attachments: Vec::new(),
         };
         self.store.save(&envelope)?;
         self.first_seen.note(id);
         self.messages.insert(id, envelope);
+        self.index_message(id);
         self.dispatch(id).await
     }
 }
