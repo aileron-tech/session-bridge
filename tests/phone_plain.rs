@@ -31,6 +31,44 @@ use common::{AdminPage, Node};
 
 const NAME: &str = "Test iPhone";
 
+/// A PNG of noise, so it spans many chunks (REQ-051).
+fn noisy_png(side: u32) -> Vec<u8> {
+    let mut state = 0x9e37_79b9u32;
+    let image = image::RgbaImage::from_fn(side, side, |_, _| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        image::Rgba(state.to_le_bytes())
+    });
+    let mut out = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+/// The requests that upload `bytes` as one image: begin needs the upload id
+/// of its answer, so the chunks and the finish are built from it.
+fn image_chunks(upload_id: &str, bytes: &[u8]) -> Vec<Value> {
+    use session_bridge::attachments::CHUNK_MAX;
+    bytes
+        .chunks(CHUNK_MAX as usize)
+        .enumerate()
+        .map(|(index, chunk)| {
+            json!({"method": "attachment_chunk", "upload_id": upload_id, "index": index,
+                "data": data_encoding::BASE64.encode(chunk)})
+        })
+        .collect()
+}
+fn image_begin(bytes: &[u8]) -> Value {
+    json!({"method": "attachment_begin", "name": "photo.png", "mime": "image/png",
+        "size": bytes.len(), "sha256": sha256_hex(bytes)})
+}
+
 fn lan_address() -> Option<Ipv4Addr> {
     if_addrs::get_if_addrs()
         .ok()?
@@ -383,10 +421,73 @@ async fn a_phone_pairs_and_calls_without_a_certificate() {
     let send = json!({"method": "user_send", "session_id": a.session, "message": "from the phone"});
     let (inner, _) = phone.call(send.clone()).await;
     assert_eq!(inner, 403, "A-2: sending is off by default");
+    // REQ-051: AC-7: without send-as-user the phone cannot upload, and
+    // phone_info says so.
+    let (inner, body) = phone.call(json!({"method": "phone_info"})).await;
+    assert_eq!(
+        (inner, body["send_as_user"].clone()),
+        (200, json!(false)),
+        "{body}"
+    );
+    let image = noisy_png(512);
+    assert!(image.len() > 1024 * 1024, "{}", image.len());
+    let (inner, _) = phone.call(image_begin(&image)).await;
+    assert_eq!(inner, 403, "REQ-051 U-4");
     page.ok(json!({"method": "phone_send_as_user", "device_id": device["id"], "enabled": true}))
         .await;
     let (inner, body) = phone.call(send).await;
     assert_eq!(inner, 200, "{body}");
+    let (_, body) = phone.call(json!({"method": "phone_info"})).await;
+    assert_eq!(body["send_as_user"], true, "{body}");
+
+    // REQ-051: AC-10: an upload of over 1 MiB in sealed chunks gives the
+    // same stored file as through the admin page.
+    let (inner, begun) = phone.call(image_begin(&image)).await;
+    assert_eq!(inner, 200, "{begun}");
+    let upload_id = begun["upload_id"].as_str().unwrap().to_owned();
+    for chunk in image_chunks(&upload_id, &image) {
+        let (inner, body) = phone.call(chunk).await;
+        assert_eq!(inner, 200, "{body}");
+    }
+    let (inner, finished) = phone
+        .call(json!({"method": "attachment_finish", "upload_id": upload_id}))
+        .await;
+    assert_eq!(inner, 200, "{finished}");
+    let from_phone = finished["attachment"]["id"].as_str().unwrap().to_owned();
+    let begun = page.ok(image_begin(&image)).await;
+    let upload_id = begun["upload_id"].as_str().unwrap().to_owned();
+    for chunk in image_chunks(&upload_id, &image) {
+        page.ok(chunk).await;
+    }
+    let finished = page
+        .ok(json!({"method": "attachment_finish", "upload_id": upload_id}))
+        .await;
+    let from_page = finished["attachment"]["id"].as_str().unwrap().to_owned();
+    let stored = |id: &str| std::fs::read(a.data().join(format!("attachments/{id}.png"))).unwrap();
+    assert_eq!(stored(&from_phone), stored(&from_page));
+    // The phone's image goes with its message; the page's is not the phone's.
+    let (inner, body) = phone
+        .call(
+            json!({"method": "user_send", "session_id": a.session, "message": "",
+            "attachments": [from_page]}),
+        )
+        .await;
+    assert_eq!(
+        (inner, body["result"].clone()),
+        (200, json!("error")),
+        "{body}"
+    );
+    let (inner, body) = phone
+        .call(
+            json!({"method": "user_send", "session_id": a.session, "message": "photo",
+            "attachments": [from_phone]}),
+        )
+        .await;
+    assert_eq!(
+        (inner, body["result"].clone()),
+        (200, json!("receipt")),
+        "{body}"
+    );
 
     // M-3: a mode change unpairs every phone; its session ends.
     let changed = page

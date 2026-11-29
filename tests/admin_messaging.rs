@@ -244,6 +244,8 @@ async fn only_the_admin_page_writes_as_the_user() {
             channel: None,
             scheduled: false,
             team_report: false,
+            attachments: Vec::new(),
+            attached: Vec::new(),
         })
         .await;
     assert!(
@@ -525,6 +527,8 @@ async fn channel_posts_reach_mentioned_sessions() {
             project: PROJECT.into(),
             message: "@channel hi".into(),
             team_report: false,
+            attachments: Vec::new(),
+            attached: Vec::new(),
         })
         .await;
     assert!(

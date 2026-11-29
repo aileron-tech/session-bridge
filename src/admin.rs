@@ -186,6 +186,14 @@ fn allowed(request: &Request) -> bool {
             | Request::PhoneUnpair { .. }
             | Request::PhoneMode { .. }
             | Request::PhoneSendAsUser { .. }
+            | Request::AttachmentBegin { .. }
+            | Request::AttachmentChunk { .. }
+            | Request::AttachmentFinish { .. }
+            | Request::AttachmentCancel { .. }
+            | Request::AttachmentThumb { .. }
+            | Request::AttachmentRead { .. }
+            | Request::AttachmentsUsage
+            | Request::AttachmentsDeleteAll
     )
 }
 
@@ -443,13 +451,17 @@ mod tests {
             message: String::new(),
             channel: None,
             scheduled: false,
-            team_report: false
+            team_report: false,
+            attachments: Vec::new(),
+            attached: Vec::new(),
         }));
         assert!(allowed(&Request::Schedules));
         assert!(allowed(&Request::ChannelSend {
             project: String::new(),
             message: String::new(),
-            team_report: false
+            team_report: false,
+            attachments: Vec::new(),
+            attached: Vec::new(),
         }));
         assert!(allowed(&Request::Channels));
         assert!(allowed(&Request::ChannelDefault {
@@ -556,6 +568,7 @@ mod tests {
             version: String::new(),
             edited: false,
             change: None,
+            attachments: Vec::new(),
         };
         let page = page_reply(Reply::Messages {
             user,

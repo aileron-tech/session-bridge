@@ -22,6 +22,7 @@ fn envelope(delivery: Delivery) -> Envelope {
         edited: false,
         previous: Vec::new(),
         codex_item: None,
+        attachments: Vec::new(),
     }
 }
 

@@ -277,6 +277,7 @@ async fn subagents_stay_under_parent_control() {
         edited: false,
         previous: Vec::new(),
         codex_item: None,
+        attachments: Vec::new(),
     };
     state.save(&pending).unwrap();
     let mut daemon = h.start().await;

@@ -7,6 +7,12 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Changes
 
+- Images in messages: attach up to 4 PNG, JPEG, GIF or WebP images to a
+  message or channel post on the admin page or a phone allowed to send as
+  you. The bridge stores a re-encoded copy without metadata and adds a line
+  per image naming the file, which the agent opens with its own tools;
+  chats show thumbnails. Images are deleted with their message and after
+  30 days, and can all be deleted at once.
 - Issue workflows: a state can require who an issue is assigned to (owner,
   reviewer or QA owner, a live session acting in one of the roles you
   list). A move into it, by a session or by you, is refused naming the
