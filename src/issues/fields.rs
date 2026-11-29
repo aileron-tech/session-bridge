@@ -147,6 +147,19 @@ pub fn check_long_text(name: &'static str, text: &str) -> Result<(), IssueError>
     }
     Ok(())
 }
+/// The longest goal (REQ-043 A-2 W-10).
+pub const GOAL_MAX: usize = 200;
+/// A goal: one line of 1..200 characters after trim, text only; stored
+/// trimmed (REQ-043 A-2 W-10, AC-52).
+pub fn check_goal(goal: &str) -> Result<String, IssueError> {
+    check_chars("goal", goal, false)?;
+    let trimmed = goal.trim();
+    let n = trimmed.chars().count();
+    if n == 0 || n > GOAL_MAX {
+        return Err(field("goal", format!("1 to {GOAL_MAX} characters")));
+    }
+    Ok(trimmed.to_owned())
+}
 /// A title: 1..200 characters after trim; stored trimmed.
 pub fn check_title(title: &str) -> Result<String, IssueError> {
     check_chars("title", title, false)?;

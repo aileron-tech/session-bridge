@@ -158,7 +158,7 @@ impl SessionBridge {
         Ok(CallToolResult::success(content))
     }
     #[tool(
-        description = "List live parent Codex and Claude sessions in the caller's project directory by default. Set project explicitly to view another project. Includes names, status, and this sender's delivery receipts in that project; held means Claude requires recipient approval. waiting_for: the session waits for its user (a prompt or question); queued messages are read after the user answers. Sessions on paired laptops carry a host; their paths differ, so match them by project name."
+        description = "List live parent Codex and Claude sessions in the caller's project directory by default. Set project explicitly to view another project. Includes names, status, and this sender's delivery receipts in that project; held means Claude requires recipient approval. waiting_for: the session waits for its user (a prompt or question); queued messages are read after the user answers. Sessions on paired laptops carry a host; their paths differ, so match them by project name. working_on: the session's current issue from the project's board (number, title, state, the field naming it, others it holds, wip, project and release goals); no_issue: a working session holds no open issue."
     )]
     async fn list_sessions(
         &self,

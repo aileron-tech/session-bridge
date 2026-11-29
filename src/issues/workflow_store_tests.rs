@@ -144,6 +144,7 @@ fn custom() -> Workflow {
         open,
         rules: Vec::new(),
         release: false,
+        wip: true,
     };
     let edge = |from: Source, to: &str, guard: Guard| Transition {
         from,
@@ -240,14 +241,13 @@ fn migrates_a_v1_database_unchanged() {
         (default_workflow(), 0, true)
     );
     // The rebuilt tables keep their triggers, references and numbering.
-    let fourth = store
-        .create(
-            new_issue("Numbat notes", &["REQ-045"], Some(2)),
-            dev(),
-            40,
-            &live,
-        )
-        .unwrap();
+    // Owned by another session: the developer already works on #2, and a
+    // session works on one issue at a time (REQ-043 A-2 W-8).
+    let numbat = NewIssue {
+        owner: Some("mono-reviewer-1".into()),
+        ..new_issue("Numbat notes", &["REQ-045"], Some(2))
+    };
+    let fourth = store.create(numbat, dev(), 40, &live).unwrap();
     assert_eq!(fourth.number, 4);
     store
         .move_issue(4, go(IN_PROGRESS, "aardvark seen"), Mover::User, 41, None)
@@ -467,10 +467,14 @@ fn moves_follow_the_saved_workflow() {
     store
         .save_workflow(0, custom(), &BTreeMap::new(), 1, &any_role)
         .unwrap();
-    for title in ["One", "Two"] {
-        store
-            .create(new_issue(title, &[], None), dev(), 2, &live)
-            .unwrap();
+    // Each its own owner: a session works on one issue at a time (REQ-043
+    // A-2 W-8).
+    for (title, owner) in [("One", "mono-developer-1"), ("Two", "mono-reviewer-1")] {
+        let new = NewIssue {
+            owner: Some(owner.into()),
+            ..new_issue(title, &[], None)
+        };
+        store.create(new, dev(), 2, &live).unwrap();
     }
     let session =
         |roles: &[&str]| Mover::new(dev(), roles.iter().map(|r| (*r).to_owned()).collect());

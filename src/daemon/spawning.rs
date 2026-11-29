@@ -186,10 +186,15 @@ impl Control {
                 address: crate::discovery::Session::in_channel(&self.user, &project).session_id,
             },
         };
-        let prompt = spawn::first_prompt(
-            &roles::assignment_message(&role),
-            note.as_deref(),
-            &decisions,
+        let (project_goal, release_goal) = self.start_goals(&cwd).await;
+        let prompt = spawn::with_goals(
+            spawn::first_prompt(
+                &roles::assignment_message(&role),
+                note.as_deref(),
+                &decisions,
+            ),
+            project_goal.as_deref(),
+            release_goal.as_ref(),
         );
         crate::domain::validate_message(&prompt)?;
         let short = spawn::short_name(&project, &settings);

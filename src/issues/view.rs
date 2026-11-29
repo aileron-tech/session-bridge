@@ -90,6 +90,8 @@ pub struct StateView {
     /// The state releases put issues into (REQ-052).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub release: bool,
+    /// Whether issues here count toward work in progress (REQ-043 A-2 D-B7).
+    pub wip: bool,
 }
 impl StateView {
     /// The workflow's states in board order.
@@ -105,6 +107,7 @@ impl StateView {
                 is_final: workflow.is_final(&s.id),
                 rules: s.rules.clone(),
                 release: s.release,
+                wip: s.wip,
             })
             .collect()
     }
@@ -321,6 +324,9 @@ pub struct Board {
     /// The release cards, shown above the lanes (REQ-052 D-8).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub releases: Vec<ReleaseRow>,
+    /// The project goal the user set (REQ-043 A-2 W-10), text only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
 }
 
 /// A release card in the board's band and `list_issues` (REQ-052).

@@ -17,6 +17,8 @@ fn session(id: &str, name: &str, dir: &str, host: Option<&str>) -> Session {
         host: host.map(str::to_owned),
         waiting_for: None,
         restart: None,
+        working_on: None,
+        no_issue: false,
         pid: 1,
         socket: None,
     }

@@ -7,7 +7,9 @@
 use super::board::{self, Filter};
 use super::fields::{self, Context, Edit, NewIssue};
 use super::release::{self, Barrier, Kind, ReleaseContext, ReleaseState, Version};
-use super::{Change, ChangeKind, Issue, IssueError, Move, Mover, Roster, StateId, Verdict, Who};
+use super::{
+    Change, ChangeKind, Issue, IssueError, Move, Mover, Roster, StateId, Verdict, Who, working,
+};
 use crate::project_store::{self, StoreError};
 use crate::workflow::{self, Checked, Plan, Problem, Workflow, default_workflow};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -541,6 +543,32 @@ impl IssueStore {
         Self::counts(&self.db)
     }
 
+    /// The project goal, when the user set one (REQ-043 A-2 W-10).
+    pub fn goal(&self) -> Result<Option<String>, Refusal> {
+        self.db
+            .query_row("SELECT goal FROM project_goal WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(sql)
+    }
+
+    /// Sets (checked, stored trimmed) or clears the project goal, as the
+    /// user's change (AC-50, AC-52); the stored goal.
+    pub fn set_goal(&mut self, goal: Option<&str>, at: u64) -> Result<Option<String>, Refusal> {
+        let goal = goal.map(fields::check_goal).transpose()?;
+        match &goal {
+            Some(text) => self.db.execute(
+                "INSERT INTO project_goal (id, goal, at) VALUES (1, ?1, ?2) \
+                 ON CONFLICT (id) DO UPDATE SET goal = excluded.goal, at = excluded.at",
+                params![text, stored_time(at).map_err(sql)?],
+            ),
+            None => self.db.execute("DELETE FROM project_goal WHERE id = 1", []),
+        }
+        .map_err(sql)?;
+        Ok(goal)
+    }
+
     /// What saving `next` would do, without saving (`workflow_check`).
     pub fn check_workflow(
         &self,
@@ -624,6 +652,46 @@ impl IssueStore {
             version: saved,
             default: false,
         })
+    }
+
+    /// Every issue as `db` reads it, by number.
+    fn all_in(db: &Connection) -> Result<Vec<Issue>, Refusal> {
+        let numbers: Vec<u32> = {
+            let mut query = db
+                .prepare_cached("SELECT number FROM issues ORDER BY number")
+                .map_err(sql)?;
+            query
+                .query_map([], |r| r.get(0))
+                .map_err(sql)?
+                .collect::<Result<_, _>>()
+                .map_err(sql)?
+        };
+        numbers
+            .into_iter()
+            .map(|n| {
+                Self::read_issue(db, n)
+                    .map_err(sql)?
+                    .ok_or(Refusal::Issue(IssueError::NotFound(n)))
+            })
+            .collect()
+    }
+
+    /// The WIP limit's check of a change from `before` to `next` against
+    /// the issues as read in the change's transaction (REQ-043 A-2 W-8).
+    fn wip_ok(
+        db: &Connection,
+        workflow: &Workflow,
+        before: &Issue,
+        next: &Issue,
+        roster: &Roster,
+    ) -> Result<(), Refusal> {
+        Ok(working::check_wip(
+            workflow,
+            &Self::all_in(db)?,
+            before,
+            next,
+            roster,
+        )?)
     }
 
     fn exists(db: &Connection, number: u32) -> bool {
@@ -766,6 +834,7 @@ impl IssueStore {
             };
             let note = edit.note.clone();
             let next = fields::edit_in(before, edit, who, at, &context, &workflow, roster)?;
+            Self::wip_ok(db, &workflow, before, &next, roster)?;
             let mut others = Vec::new();
             if let Some((from, to)) = link
                 && let Some((card, text)) = release::check_link(
@@ -930,6 +999,7 @@ impl IssueStore {
         } else {
             super::assign_and_move(&workflow, before, assign, change, at, &moving)?
         };
+        Self::wip_ok(db, &workflow, before, &next, roster)?;
         // Rule 8 (D-10): the released card records the reopen.
         let mut others = Vec::new();
         if let Some((number, note)) = reopened {
@@ -1072,18 +1142,7 @@ impl IssueStore {
 
     /// Every issue, by number, with its history.
     pub fn all(&self) -> Result<Vec<Issue>, Refusal> {
-        let numbers: Vec<u32> = {
-            let mut query = self
-                .db
-                .prepare_cached("SELECT number FROM issues ORDER BY number")
-                .map_err(sql)?;
-            query
-                .query_map([], |r| r.get(0))
-                .map_err(sql)?
-                .collect::<Result<_, _>>()
-                .map_err(sql)?
-        };
-        numbers.into_iter().map(|n| self.get(n)).collect()
+        Self::all_in(&self.db)
     }
 
     /// Ranked search (AC-27..AC-32): BM25 best first, ties by number; the
@@ -1151,3 +1210,6 @@ mod tests;
 #[cfg(test)]
 #[path = "workflow_store_tests.rs"]
 mod workflow_tests;
+#[cfg(test)]
+#[path = "working_store_tests.rs"]
+mod working_tests;

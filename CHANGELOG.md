@@ -76,6 +76,18 @@ User-facing changes to session-bridge. Newest first. Each version lists
   shown as "root session" on the Projects tab and in started sessions'
   first prompt. A channel post without a mention goes to the root session
   when the channel has no default recipient.
+- Every session shows what it works on: `list_sessions` gives each
+  session's current issue from the project's board (`working_on`: number,
+  title, state, the field naming it, how many others it holds, and the
+  project goal) or `no_issue` when a working session holds none (root and
+  project-manager sessions are exempt). A session works on one issue at a
+  time: a change that would give it a second issue it is responsible for
+  now (owner in in-progress or fix, reviewer in review, QA owner in qa),
+  by a session or by you on the board, is refused naming the issue it
+  already holds. A workflow state can be marked `wip: false` so issues
+  parked there do not count. You can give each project a goal of up to 200
+  characters on the admin page; sessions see it in `list_sessions`, and a
+  session the bridge starts gets it, labelled, in its first prompt.
 
 ## 0.6.5 - 2026-11-29
 
