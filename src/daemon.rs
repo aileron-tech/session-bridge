@@ -1775,6 +1775,14 @@ fn codex_outcome_applies(current: Option<&str>, about: Option<&str>, edited: boo
         (Some(_), None) => true,
     }
 }
+/// What a send carries besides its text: whether a schedule sent it, the
+/// user's images (REQ-051) and the channel post it is a copy of (#42).
+#[derive(Debug, Default)]
+struct SendExtras {
+    scheduled: bool,
+    attachments: Vec<Attached>,
+    post: Option<Uuid>,
+}
 /// The launch records' file in the data folder (REQ-049).
 const LAUNCHES: &str = "launches.json";
 /// A session as `sessions.json` remembers it: without what it waits for,
@@ -2339,7 +2347,7 @@ impl Bridge {
                     "Sender session is not registered"
                 );
                 let project = self.project_scope(Some(&sender.to_string()), project)?;
-                self.enqueue(sender, recipient, message, project, false, Vec::new(), None)
+                self.enqueue(sender, recipient, message, project, SendExtras::default())
                     .await
             }
             Request::UserSend {
@@ -2372,10 +2380,13 @@ impl Bridge {
                     Some(project) => (self.channel_address(&project)?, Some(project)),
                     None => (self.user.clone(), None),
                 };
-                self.enqueue(
-                    sender, recipient, message, project, scheduled, attached, post,
-                )
-                .await
+                let extras = SendExtras {
+                    scheduled,
+                    attachments: attached,
+                    post,
+                };
+                self.enqueue(sender, recipient, message, project, extras)
+                    .await
             }
             Request::ChannelSend { .. }
             | Request::AttachmentBegin { .. }
@@ -2593,10 +2604,13 @@ impl Bridge {
         recipient: SessionId,
         message: String,
         project: Option<String>,
-        scheduled: bool,
-        attachments: Vec<Attached>,
-        post: Option<Uuid>,
+        extras: SendExtras,
     ) -> Result<Reply> {
+        let SendExtras {
+            scheduled,
+            attachments,
+            post,
+        } = extras;
         anyhow::ensure!(sender != recipient, "Send to another session, not yourself");
         anyhow::ensure!(
             !self.involves_subagent(&sender, &recipient),
