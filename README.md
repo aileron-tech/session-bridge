@@ -411,7 +411,11 @@ not been read yet: from the bridge, or from a Codex session's own queue.
 
 A session's **Close session** button (local sessions only) ends its process
 after you confirm. A Codex session that runs inside a shared Codex app server
-is not closed this way; close it in its terminal. From a shell:
+is not closed this way; close it in its terminal. A session that holds root
+has no Close button and is never closed by the bridge, on any path; the
+answer is `<name> holds root; the bridge does not close or restart it`. End
+it in its own terminal, or give root to another session and another role
+(or none) to this one, and then close it. From a shell:
 `session-bridge spawn <claude|codex> <role> [--project <name-or-path>]
 [--model <model>] [--effort <effort>]` and `session-bridge close <session_id>`.
 
@@ -423,8 +427,9 @@ Only you assign root or start a root session; you can edit root's
 instructions on the Roles tab but not rename or delete it. Root's own project
 is its directory, not just a folder of the same name elsewhere. Root acts only
 through the session you gave it (or the session started as root): another
-session that takes the same name gets no root powers. Any program of your
-account can still run `session-bridge spawn` and `close`, and the control
+session that takes the same name gets no root powers and no protection from
+a close. Any program of your account can still run `session-bridge spawn`
+and `close` (a session that holds root is refused there too), and the control
 socket does not prove which session is calling (only a started session's
 claim is checked: it must come from its own launch process, on macOS and
 Linux), and whoever runs a launch chooses the `claude` or `codex` program it
@@ -491,7 +496,9 @@ What a session was started with is kept in
 session started before restarts existed, or not by the bridge, says it has no
 launch record and cannot be restarted. Sessions sharing a process or running
 in the Codex app server, and a paired laptop's sessions, are restarted where
-they run. Only the admin page restarts sessions.
+they run. A session that holds root is not restarted by the bridge: it has
+no Restart action, and a request answers `<name> holds root; the bridge does
+not close or restart it`. Only the admin page restarts sessions.
 
 ## Issues
 
@@ -692,6 +699,9 @@ The CLI derives sender identity from `CODEX_THREAD_ID`,
 `CLAUDE_CODE_SESSION_ID`, or its Claude ancestor. A human shell without an agent
 identity can list/status but cannot silently impersonate a sender.
 
+Never end a root session's process (no kill, no closing its terminal); the
+bridge refuses to close or restart it.
+
 ### Command reference
 
 | Command | Purpose |
@@ -706,7 +716,7 @@ identity can list/status but cannot silently impersonate a sender.
 | `session-bridge status` | Show the service state and recent messages |
 | `session-bridge send <session_id> <message> [--project <name-or-path>]` | Send from an agent's shell tool |
 | `session-bridge spawn <claude\|codex> <role> [--project <name-or-path>] [--model <model>] [--effort <effort>]` | Start a session with a role in a terminal |
-| `session-bridge close <session_id>` | End a local session's process |
+| `session-bridge close <session_id>` | End a local session's process (refused for a session that holds root) |
 | `session-bridge network on [--port <n>] [--name <host>]` / `network off` | Announce this laptop on the local network and accept paired bridges |
 | `session-bridge discover` | Bridges found on the network, paired or not |
 | `session-bridge pair <host>` | Pair with a discovered laptop; type the code it shows |

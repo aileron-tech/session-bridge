@@ -5,6 +5,16 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ## Unreleased
 
+### Changes
+
+- Never kill root: the bridge no longer closes or restarts the session that
+  holds root, from the admin page, `session-bridge close`, or another session's
+  `close_session`; each says "<name> holds root; the bridge does not close or
+  restart it". The Projects tab and the conversation header show no Close or
+  Restart for it, `list_sessions` marks it with `holds_root`, and the bridge's
+  instructions tell agents never to end its process. To end it, give the
+  session another role first, or close it in its own terminal.
+
 ### Fixes
 
 - Starting a session on macOS no longer brings Terminal or iTerm2 to the
