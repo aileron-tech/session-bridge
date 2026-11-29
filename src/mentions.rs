@@ -1,5 +1,5 @@
 //! Who a channel post reaches (REQ-020): `@channel` names every session of
-//! the project, `@name` one session by its name. Pure.
+//! the project, `@name` one session by its name, spaces included. Pure.
 use thiserror::Error;
 
 /// A session of the channel, as mentions name it.
@@ -31,7 +31,34 @@ pub enum MentionError {
 /// cannot end a word (so `me@example.com` is not a mention), followed by
 /// letters, digits, `.`, `_` or `-`; a trailing `.` or `-` ends the sentence.
 pub fn mentioned(text: &str) -> Vec<String> {
-    let word = |c: char| c.is_alphanumeric() || matches!(c, '.' | '_' | '-');
+    mentioned_in(text, &[])
+}
+
+/// A character of a name under the word rule.
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '.' | '_' | '-')
+}
+
+/// Whether a name may end before `after`: at the end of the text, or before
+/// a character that cannot continue a name. A `.` or `-` continues a name
+/// only when a name character follows it ("@dev." ends a sentence).
+fn ends_name(after: &str) -> bool {
+    let mut chars = after.chars();
+    match chars.next() {
+        None => true,
+        Some('.' | '-') => !chars.next().is_some_and(is_word),
+        Some(c) => !is_word(c),
+    }
+}
+
+/// The names mentioned in `text`, with `known` names (the channel's session
+/// names and roles, REQ-020, REQ-026) read first: at each mention start, the
+/// longest known name the text continues with, compared case-insensitively,
+/// spaces included, where the name may end; otherwise the word rule of
+/// [`mentioned`]. Each name as the text spells it.
+pub fn mentioned_in(text: &str, known: &[&str]) -> Vec<String> {
+    let mut known: Vec<&str> = known.iter().copied().filter(|k| !k.is_empty()).collect();
+    known.sort_by_key(|k| std::cmp::Reverse(k.len()));
     let mut out = Vec::new();
     let mut previous: Option<char> = None;
     for (at, c) in text.char_indices() {
@@ -41,8 +68,14 @@ pub fn mentioned(text: &str) -> Vec<String> {
             continue;
         }
         let rest = &text[at + 1..];
-        let end = rest.find(|c: char| !word(c)).unwrap_or(rest.len());
-        let name = rest[..end].trim_end_matches(['.', '-']);
+        let found = known.iter().find_map(|k| {
+            let spelled = rest.get(..k.len())?;
+            (spelled.eq_ignore_ascii_case(k) && ends_name(&rest[k.len()..])).then_some(spelled)
+        });
+        let name = found.unwrap_or_else(|| {
+            let end = rest.find(|c: char| !is_word(c)).unwrap_or(rest.len());
+            rest[..end].trim_end_matches(['.', '-'])
+        });
         if !name.is_empty() {
             out.push(name.to_owned());
         }
@@ -61,7 +94,11 @@ pub fn resolve(
     if members.is_empty() {
         return Err(MentionError::EmptyChannel(channel.into()));
     }
-    let mut names = mentioned(text);
+    let known: Vec<&str> = std::iter::once("channel")
+        .chain(members.iter().map(|m| m.name.as_str()))
+        .chain(members.iter().filter_map(|m| m.role.as_deref()))
+        .collect();
+    let mut names = mentioned_in(text, &known);
     if names.is_empty() {
         let Some(default) = default else {
             return Err(MentionError::NoMention(channel.into()));

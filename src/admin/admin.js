@@ -1384,12 +1384,25 @@ function insertMention(name) {
   const before = input.value.slice(0, at);
   // A mention being typed ("@", "@le") is completed, not followed: an "@" the
   // bridge reads as a mention start (not after a letter, digit or "_", as in
-  // an address) with name characters after it (REQ-020).
-  const partial = /(?<![\p{L}\p{N}_])@[\p{L}\p{N}._-]*$/u.exec(before);
+  // an address) with name characters after it (REQ-020). A name with spaces
+  // is completed from what begins it ("@My Se" for "My Session"); other
+  // names keep that word rule.
+  const starts = [...before.matchAll(/(?<![\p{L}\p{N}_])@/gu)];
+  const last = starts.length ? starts[starts.length - 1].index : -1;
+  const typed = last < 0 ? null : before.slice(last + 1).toLowerCase();
+  const begins = typed !== null && /\s/.test(typed + name) && name.toLowerCase().startsWith(typed);
+  const partial = begins ? { index: last } : /(?<![\p{L}\p{N}_])@[\p{L}\p{N}._-]*$/u.exec(before);
   const from = partial ? partial.index : at;
-  // With the caret inside that mention ("@le|ad"), its rest is replaced too.
+  // With the caret inside that mention ("@le|ad", "@My Se|ssion"), its rest
+  // is replaced too.
   const end = input.selectionEnd ?? at;
-  const to = partial ? end + /^[\p{L}\p{N}._-]*/u.exec(input.value.slice(end))[0].length : end;
+  const after = input.value.slice(end);
+  let rest = /^[\p{L}\p{N}._-]*/u.exec(after)[0].length;
+  if (begins) {
+    rest = 0;
+    while (rest < after.length && name.toLowerCase().startsWith(typed + after.slice(0, rest + 1).toLowerCase())) rest += 1;
+  }
+  const to = partial ? end + rest : end;
   const space = /^\s/.test(input.value.slice(to)) ? "" : " ";
   const text = `${!partial && before && !/\s$/.test(before) ? " " : ""}@${name}${space}`;
   input.setRangeText(text, from, to, "end");
