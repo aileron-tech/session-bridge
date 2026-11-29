@@ -625,3 +625,79 @@ async fn install_page_and_the_airdrop_profile() {
     let (status, _, _) = get_with(admin, path, &format!("{admin_host}{token}")).await;
     assert_eq!(status, 409);
 }
+
+/// A TLS client trusting only `roots`.
+fn connector(roots: rustls::RootCertStore) -> tokio_rustls::TlsConnector {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tokio_rustls::TlsConnector::from(Arc::new(config))
+}
+
+/* REQ-036: A-1 AC-7, T-1..T-4: a phone that refuses the laptop's
+certificate three times shows the trust hint, with its address as text, in
+the admin page's `phones` reply only (the control socket still gets no
+phone call); a handshake from that address that trusts the certificate
+clears it. */
+#[tokio::test]
+async fn a_phone_refusing_the_certificate_shows_the_trust_hint() {
+    let Some(lan) = lan_address() else {
+        eprintln!(
+            "No private IPv4 address on this machine: phone access cannot be reached; skipped"
+        );
+        return;
+    };
+    let mut a = Node::new("a", None);
+    a.start().await;
+    let page = AdminPage::open(&a).await;
+    page.ok(json!({"method": "phone_mode", "mode": "certificate", "from": "no_certificate"}))
+        .await;
+    let port = free_port_pair();
+    page.ok(json!({"method": "phone_access", "enabled": true, "port": port}))
+        .await;
+    let address = SocketAddr::new(IpAddr::V4(lan), port);
+    let name = ServerName::try_from(lan.to_string()).unwrap();
+    let hints = async || -> Value {
+        page.ok(json!({"method": "phones"})).await["phones"]["trust_hints"].clone()
+    };
+
+    // A phone without the profile trusts no root: it refuses (UnknownCA).
+    let refusing = connector(rustls::RootCertStore::empty());
+    for n in 1..=3 {
+        let stream = TcpStream::connect(address).await.unwrap();
+        assert!(refusing.connect(name.clone(), stream).await.is_err());
+        if n < 3 {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(hints().await, Value::Null, "not before the third");
+        }
+    }
+    let shown = common::eventually("the trust hint", async || {
+        let shown = hints().await;
+        shown.is_array().then_some(shown)
+    })
+    .await;
+    assert_eq!(shown.as_array().unwrap().len(), 1, "{shown}");
+    assert_eq!(shown[0]["address"], lan.to_string(), "{shown}");
+    assert!(shown[0]["since"].as_u64().unwrap() > 0, "{shown}");
+    assert!(matches!(a.rpc(Request::Phones).await, Reply::Error { .. }));
+
+    // The phone installs the profile: a trusted handshake clears the hint.
+    let (status, cert) = plain_get(SocketAddr::new(IpAddr::V4(lan), port + 1), "/bridge.crt").await;
+    assert_eq!(status, 200);
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(CertificateDer::from(cert)).unwrap();
+    let stream = TcpStream::connect(address).await.unwrap();
+    let _trusted = connector(roots)
+        .connect(name, stream)
+        .await
+        .expect("TLS with the installed root");
+    common::eventually("the hint cleared", async || {
+        (hints().await == Value::Null).then_some(())
+    })
+    .await;
+    page.ok(json!({"method": "phone_access", "enabled": false}))
+        .await;
+}

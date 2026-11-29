@@ -7,6 +7,20 @@ use uuid::Uuid;
 
 #[cfg(unix)]
 pub(crate) mod native;
+mod round;
+pub use round::{Discovered, Last, Part, Reports, Round, settle};
+
+/// What discovery has logged, shared by every round of this process.
+static REPORTS: std::sync::LazyLock<std::sync::Mutex<Reports>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// The line to log for `agent`'s part of a round, if any (REQ-015 A-1 D-5).
+pub fn report(agent: &Provider, part: &Part) -> Option<String> {
+    REPORTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .note(agent, part)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
@@ -195,23 +209,64 @@ pub fn project_name(path: &Path) -> String {
 }
 pub use crate::platform::{ancestor_pids, is_alive};
 
+/// The sessions of both agents now, all or nothing (the CLI and MCP): the
+/// first failure's reason when either agent's read fails.
+pub async fn discover(sources: &Sources) -> Result<Vec<Session>> {
+    let round = round(sources, &Last::default()).await;
+    match round.why() {
+        Some(why) => Err(anyhow::anyhow!(why.to_owned())),
+        None => Ok(round.sessions()),
+    }
+}
+
+/// How long the Codex part of [`round`] may take in all: `ps` and `lsof`
+/// together (REQ-015 A-1 N3).
+pub const CODEX_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Windows has no native session discovery yet: the Claude named-pipe inbox
 /// and the Codex handle scan are not implemented there.
 #[cfg(not(unix))]
-pub async fn discover(_sources: &Sources) -> Result<Vec<Session>> {
-    Ok(Vec::new())
+pub async fn round(_sources: &Sources, _last: &Last) -> Round {
+    Round {
+        codex: Part::Read(Vec::new()),
+        claude: Part::Read(Vec::new()),
+    }
+}
+/// One unconditional round (the daemon's start and its in-loop refresh):
+/// Codex's state probe, then its scan of the Codex processes, under one
+/// limit, joined with Claude's read. A failed part keeps `last`'s live
+/// sessions (REQ-015 A-1 D-1..D-3).
+#[cfg(unix)]
+pub async fn round(sources: &Sources, last: &Last) -> Round {
+    let codex = codex_part(sources, tokio::time::Instant::now() + CODEX_LIMIT);
+    let (codex, claude) = tokio::join!(codex, native::discover_claude(sources));
+    Round {
+        codex: settle(codex, last.codex.as_deref(), &is_alive),
+        claude: settle(
+            claude.map_err(claude_failed),
+            last.claude.as_deref(),
+            &is_alive,
+        ),
+    }
+}
+/// Codex's state probe, then its scan, both by `deadline`.
+#[cfg(unix)]
+async fn codex_part(
+    sources: &Sources,
+    deadline: tokio::time::Instant,
+) -> std::result::Result<Vec<Session>, String> {
+    let state = tokio::time::timeout_at(deadline, native::codex_state(sources))
+        .await
+        .map_err(|_| format!("Codex state probe failed: timed out after {CODEX_LIMIT:?}"))?
+        .map_err(|e| format!("Codex state probe failed: {e:#}"))?;
+    tokio::time::timeout_at(deadline, native::discover_codex(sources, &state.pids))
+        .await
+        .map_err(|_| format!("Codex scan failed: timed out after {CODEX_LIMIT:?}"))?
+        .map_err(|e| format!("Codex scan failed: {e:#}"))
 }
 #[cfg(unix)]
-pub async fn discover(sources: &Sources) -> Result<Vec<Session>> {
-    let (codex, claude) = tokio::join!(
-        native::discover_codex(sources),
-        native::discover_claude(sources)
-    );
-    let mut sessions = codex?;
-    sessions.extend(claude?);
-    sessions.sort_by(|a, b| (&a.project, &a.session_id).cmp(&(&b.project, &b.session_id)));
-    sessions.dedup_by(|a, b| a.session_id == b.session_id);
-    Ok(sessions)
+fn claude_failed(e: anyhow::Error) -> String {
+    format!("Claude session read failed: {e:#}")
 }
 
 /// What the expensive Codex scan depends on: the Codex processes and the
@@ -237,51 +292,92 @@ pub fn codex_scan_due(
 /// records every time (cheap file reads); Codex's process scan (`lsof`, the
 /// costly part) only when Codex's processes or lock files changed, and at
 /// least every [`Watcher::SAFETY`]. Between scans the last Codex sessions are
-/// kept while their process lives.
+/// kept while their process lives, and so is an agent's last list when its
+/// read fails (REQ-015 A-1).
 #[derive(Debug, Default)]
 pub struct Watcher {
     #[cfg(unix)]
     state: Option<CodexState>,
     #[cfg(unix)]
     scanned_at: Option<std::time::Instant>,
-    #[cfg(unix)]
-    codex: Vec<Session>,
+    last: Last,
+}
+/// What the Watcher's Codex read gave.
+#[cfg(unix)]
+#[derive(Debug)]
+enum CodexRead {
+    /// The state probe failed (D-2): no scan ran.
+    Probe(String),
+    /// Codex's state is as scanned last, recently: no scan was due.
+    Unchanged,
+    /// A scan of this state ran (D-3 when it failed).
+    Scanned(CodexState, std::result::Result<Vec<Session>, String>),
 }
 impl Watcher {
     pub const SAFETY: std::time::Duration = std::time::Duration::from_secs(30);
 
     #[cfg(not(unix))]
-    pub async fn discover(&mut self, sources: &Sources) -> Result<Vec<Session>> {
-        discover(sources).await
+    pub async fn discover(&mut self, sources: &Sources) -> Round {
+        let round = round(sources, &self.last).await;
+        self.last.update(&round);
+        round
     }
+    /// One round. Each command keeps its own time limit; it never fails as
+    /// a whole.
     #[cfg(unix)]
-    pub async fn discover(&mut self, sources: &Sources) -> Result<Vec<Session>> {
-        let now = native::codex_state(sources).await?;
-        let due = codex_scan_due(
-            self.state.as_ref(),
-            &now,
-            self.scanned_at.map(|t| t.elapsed()),
-            Self::SAFETY,
-        );
-        let (codex, claude) = if due {
-            let (codex, claude) = tokio::join!(
-                native::discover_codex(sources),
-                native::discover_claude(sources)
-            );
-            let codex = codex?;
-            self.codex = codex.clone();
-            self.state = Some(now);
-            self.scanned_at = Some(std::time::Instant::now());
-            (codex, claude?)
-        } else {
-            self.codex.retain(|s| is_alive(s.pid));
-            (self.codex.clone(), native::discover_claude(sources).await?)
+    pub async fn discover(&mut self, sources: &Sources) -> Round {
+        let previous = self.state.clone();
+        let since = self.scanned_at.map(|t| t.elapsed());
+        let codex = async {
+            let now = match native::codex_state(sources).await {
+                Ok(now) => now,
+                Err(e) => return CodexRead::Probe(format!("Codex state probe failed: {e:#}")),
+            };
+            if !codex_scan_due(previous.as_ref(), &now, since, Self::SAFETY) {
+                return CodexRead::Unchanged;
+            }
+            let found = native::discover_codex(sources, &now.pids)
+                .await
+                .map_err(|e| format!("Codex scan failed: {e:#}"));
+            CodexRead::Scanned(now, found)
         };
-        let mut sessions = codex;
-        sessions.extend(claude);
-        sessions.sort_by(|a, b| (&a.project, &a.session_id).cmp(&(&b.project, &b.session_id)));
-        sessions.dedup_by(|a, b| a.session_id == b.session_id);
-        Ok(sessions)
+        let (codex, claude) = tokio::join!(codex, native::discover_claude(sources));
+        self.take(codex, claude.map_err(claude_failed), &is_alive)
+    }
+    /// Takes in one round's reads. Codex's state is taken only from a scan
+    /// that succeeded, so after a failure the next round scans again.
+    #[cfg(unix)]
+    fn take(
+        &mut self,
+        codex: CodexRead,
+        claude: std::result::Result<Vec<Session>, String>,
+        alive: &dyn Fn(u32) -> bool,
+    ) -> Round {
+        let codex = match codex {
+            CodexRead::Scanned(now, Ok(found)) => {
+                self.state = Some(now);
+                self.scanned_at = Some(std::time::Instant::now());
+                Part::Read(found)
+            }
+            CodexRead::Unchanged => Part::Read(
+                self.last
+                    .codex
+                    .iter()
+                    .flatten()
+                    .filter(|s| alive(s.pid))
+                    .cloned()
+                    .collect(),
+            ),
+            CodexRead::Probe(why) | CodexRead::Scanned(_, Err(why)) => {
+                settle(Err(why), self.last.codex.as_deref(), alive)
+            }
+        };
+        let round = Round {
+            codex,
+            claude: settle(claude, self.last.claude.as_deref(), alive),
+        };
+        self.last.update(&round);
+        round
     }
 }
 
@@ -383,6 +479,86 @@ mod tests {
             Some(Duration::from_secs(3)),
             safety
         ));
+    }
+    /* REQ-015: A-1 AC-2: a failed Codex scan keeps the last Codex sessions
+    whose process lives and leaves Codex's state as scanned last, so the
+    next round scans again; a failed state probe keeps them too; Claude's
+    read applies in the same round; a round with no scan due lists the last
+    live sessions. */
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_scan_keeps_the_last_sessions_and_scans_again() {
+        let session = |n: u128, pid: u32| {
+            let raw = format!(
+                r#"{{"type":"session_meta","payload":{{"id":"{}","cwd":"/w/mono","source":"cli"}}}}"#,
+                Uuid::from_u128(n)
+            );
+            parse_codex_record(&raw, pid).unwrap()
+        };
+        let ids = |part: &Part| -> Vec<String> {
+            part.sessions()
+                .unwrap()
+                .iter()
+                .map(|s| s.session_id.clone())
+                .collect()
+        };
+        let state = |pid: u32| CodexState {
+            pids: vec![pid],
+            locks: vec![],
+        };
+        let mut watcher = Watcher::default();
+        let due = |w: &Watcher, now: &CodexState| {
+            codex_scan_due(
+                w.state.as_ref(),
+                now,
+                w.scanned_at.map(|t| t.elapsed()),
+                Watcher::SAFETY,
+            )
+        };
+        let all = |_: u32| true;
+        let first = watcher.take(
+            CodexRead::Scanned(state(1), Ok(vec![session(1, 10), session(2, 20)])),
+            Ok(vec![]),
+            &all,
+        );
+        assert_eq!(ids(&first.codex).len(), 2);
+        assert!(!due(&watcher, &state(1)), "scanned and unchanged");
+
+        let failed = watcher.take(
+            CodexRead::Scanned(state(2), Err("Codex scan failed: timed out".into())),
+            Ok(vec![session(3, 30)]),
+            &|pid| pid != 20,
+        );
+        assert!(
+            matches!(&failed.codex, Part::Kept { why, .. } if why == "Codex scan failed: timed out")
+        );
+        assert_eq!(ids(&failed.codex), [session(1, 10).session_id]);
+        assert_eq!(ids(&failed.claude), [session(3, 30).session_id]);
+        assert_eq!(
+            watcher.state,
+            Some(state(1)),
+            "the failed scan's state is not taken"
+        );
+        assert!(due(&watcher, &state(2)), "the next round scans again");
+
+        let probe = watcher.take(
+            CodexRead::Probe("Codex state probe failed: ps timed out".into()),
+            Err("Claude session read failed: x".into()),
+            &all,
+        );
+        assert_eq!(ids(&probe.codex), [session(1, 10).session_id]);
+        assert_eq!(
+            ids(&probe.claude),
+            [session(3, 30).session_id],
+            "Claude's last read is kept"
+        );
+        assert_eq!(watcher.state, Some(state(1)));
+
+        let unchanged = watcher.take(CodexRead::Unchanged, Ok(vec![]), &|_| false);
+        assert!(
+            matches!(&unchanged.codex, Part::Read(s) if s.is_empty()),
+            "ended processes drop out"
+        );
     }
     /* REQ-001: Metadata extraction does not expose conversation contents. */
     #[test]

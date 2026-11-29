@@ -6,6 +6,7 @@
 // the bridge's root, and it is never installed in the user's keychain.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { connect as tlsConnect } from "node:tls";
 import type { Json } from "../framework/bridge";
 import type { Ctx, Domain } from "../framework/context";
 import { PhoneClient, freePortPair } from "../framework/phone";
@@ -26,6 +27,24 @@ function phoneFunctions(...names: string[]): Record<string, (...args: any[]) => 
   };
   return new Function(`${names.map(body).join("\n")}\nreturn { ${names.join(", ")} };`)();
 }
+
+/** A handshake that refuses the bridge's certificate, as a phone without its profile does (an unknown CA). */
+function refusedHandshake(host: string, port: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const socket = tlsConnect({ host, port, rejectUnauthorized: true });
+    socket.once("secureConnect", () => {
+      socket.destroy();
+      reject(new Error("the handshake was accepted without the bridge's root"));
+    });
+    socket.once("error", () => {
+      socket.destroy();
+      resolve();
+    });
+  });
+}
+
+const TRUST_HINT = (address: string) =>
+  `A phone at ${address} does not trust this laptop's certificate. Install the profile again (Phones > Download profile), or switch the phone to no-certificate mode.`;
 
 async function openPhones(ctx: Ctx) {
   await ctx.open("peers");
@@ -158,6 +177,30 @@ export const phones: Domain = {
           await ctx.page.hidden("#phones-step1");
           const phones = (await ctx.pageOk({ method: "phones" })).phones;
           ctx.expect(!phones.enabled && !phones.listening, `phones: ${JSON.stringify(phones)}`);
+        });
+      } finally {
+        await reset(ctx);
+      }
+    },
+
+    /* REQ-036: A-1 AC-7: a phone that refuses the laptop's certificate three times gets the trust hint on the Phones tab, its address as plain text; Dismiss hides it. */
+    "trust.hint": async (ctx) => {
+      ctx.needsLan("Phone access");
+      await certificateMode(ctx);
+      try {
+        const phones = await ctx.step("on through the page API", () => enable(ctx));
+        await ctx.step("a phone without the profile refuses the certificate three times", async () => {
+          for (let i = 0; i < 3; i++) await refusedHandshake(phones.address, phones.port);
+        });
+        await ctx.step("open Phone access", () => openPhones(ctx));
+        await ctx.step("the Phones tab names the address, as text", async () => {
+          await ctx.page.visible("[data-qa=phones-trust-hint]", 15_000);
+          await ctx.page.textContains("[data-qa=phones-trust-hint]", TRUST_HINT(phones.address));
+          await ctx.page.waitFor(() => document.querySelector("[data-qa=phones-trust-hint] .phones__text")?.children.length === 0, { message: "the hint is plain text" });
+        });
+        await ctx.step("Dismiss hides it", async () => {
+          await ctx.page.click("[data-qa=phones-trust-dismiss]");
+          await ctx.page.hidden("#phones-trust");
         });
       } finally {
         await reset(ctx);

@@ -188,19 +188,38 @@ pub(super) async fn codex_state(sources: &Sources) -> Result<super::CodexState> 
     Ok(super::CodexState { pids, locks })
 }
 
-pub(super) async fn discover_codex(sources: &Sources) -> Result<Vec<Session>> {
+/// The lsof arguments that list the open files of the Codex processes
+/// `pids` only (REQ-015 A-1 D-4); None when there is none to read. Pure.
+pub(super) fn lsof_args(pids: &[u32]) -> Option<Vec<String>> {
+    if pids.is_empty() {
+        return None;
+    }
+    let list = pids
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    Some(
+        ["-nP", "-a", "-p", list.as_str(), "-Fpn"]
+            .map(str::to_owned)
+            .to_vec(),
+    )
+}
+
+/// The Codex sessions held open by the Codex processes `pids`, from
+/// [`codex_state`].
+pub(super) async fn discover_codex(sources: &Sources, pids: &[u32]) -> Result<Vec<Session>> {
     let codex_home = match fs::canonicalize(&sources.codex_home).await {
         Ok(path) => path,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
     };
-    let uid = unsafe { libc::geteuid() }.to_string();
+    let Some(args) = lsof_args(pids) else {
+        return Ok(Vec::new());
+    };
     let output = timeout(
         Duration::from_secs(5),
-        Command::new(LSOF)
-            .args(["-nP", "-a", "-u", &uid, "-Fpn"])
-            .kill_on_drop(true)
-            .output(),
+        Command::new(LSOF).args(&args).kill_on_drop(true).output(),
     )
     .await
     .context("Codex discovery timed out")??;
@@ -450,6 +469,19 @@ pub(super) async fn discover_claude(sources: &Sources) -> Result<Vec<Session>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /* REQ-015: A-1 AC-3: lsof reads only the Codex processes' files: with
+    no Codex process it does not run, otherwise it names exactly their
+    pids. */
+    #[test]
+    fn lsof_reads_only_the_codex_processes() {
+        assert_eq!(lsof_args(&[]), None);
+        assert_eq!(
+            lsof_args(&[7, 42]).unwrap(),
+            ["-nP", "-a", "-p", "7,42", "-Fpn"]
+        );
+        assert_eq!(lsof_args(&[9]).unwrap(), ["-nP", "-a", "-p", "9", "-Fpn"]);
+    }
 
     /* REQ-042: A Claude session waits for its record's waitingFor only
     while its status is waiting; the label is cleaned. */
