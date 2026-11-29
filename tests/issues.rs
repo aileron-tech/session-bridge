@@ -442,6 +442,7 @@ async fn the_user_moves_cards_on_the_admin_page() {
                 result: None,
                 evidence: String::new(),
                 commit: String::new(),
+                assign: Default::default(),
             })
             .await,
     );

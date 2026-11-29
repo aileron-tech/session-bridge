@@ -477,6 +477,12 @@ pub enum Request {
         evidence: String,
         #[serde(default)]
         commit: String,
+        /// Assignees set with the move, in the same change (REQ-048 A-1).
+        #[serde(
+            default,
+            skip_serializing_if = "crate::issues::fields::Assignees::is_empty"
+        )]
+        assign: crate::issues::fields::Assignees,
     },
     /// A project's issue workflow with its version (REQ-048); admin page.
     Workflow {
