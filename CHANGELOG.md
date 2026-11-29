@@ -11,8 +11,8 @@ User-facing changes to session-bridge. Newest first. Each version lists
   holds every issue, closed and released ones included, with its number,
   title, state, owner, reviewer, QA owner, requirements, release and last
   change. Search it as `list_issues` searches, narrow it by state, owner
-  and requirement, sort any column both ways, and page through it 100 rows
-  at a time; the page address keeps the view, search, filters and sort. A
+  and requirement, sort each column but Requirements both ways, and page
+  through it 100 rows at a time; the page address keeps the view, search, filters and sort. A
   row opens its issue, and the link under the board opens the finished
   issues in the List, newest first.
 - Requirements show their issue numbers: `REQ-051 #6 #12` on the
@@ -43,8 +43,7 @@ User-facing changes to session-bridge. Newest first. Each version lists
   tool: its posts, every message between its sessions, and your direct
   messages to them with their answers, with delivery states, newest last,
   paged and filtered by kind or session; read only, and marked as agent
-  input, never your approval. The bridge also serves the channel and each
-  session's whole conversation in pages for the admin page and the phone.
+  input, never your approval.
 - Images in messages: attach up to 4 PNG, JPEG, GIF or WebP images to a
   message or channel post on the admin page or a phone allowed to send as
   you. The bridge stores a re-encoded copy without metadata and adds a line
@@ -84,9 +83,10 @@ User-facing changes to session-bridge. Newest first. Each version lists
   now (owner in in-progress or fix, reviewer in review, QA owner in qa),
   by a session or by you on the board, is refused naming the issue it
   already holds. A workflow state can be marked `wip: false` so issues
-  parked there do not count. You can give each project a goal of up to 200
-  characters on the admin page; sessions see it in `list_sessions`, and a
-  session the bridge starts gets it, labelled, in its first prompt.
+  parked there do not count. A project can have a goal of up to 200
+  characters, set through the admin page's API (`user_set_project_goal`;
+  the page has no goal field yet); sessions see it in `list_sessions`, and
+  a session the bridge starts gets it, labelled, in its first prompt.
 
 ### Fixes
 
