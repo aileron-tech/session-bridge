@@ -4163,6 +4163,52 @@ function offerStateText(offer) {
   return "";
 }
 
+// REQ-036 A-1: a phone that keeps refusing this laptop's certificate. A
+// dismissed hint stays hidden in this browser until a new one starts at that
+// address (another `since`); without storage, for this page load only.
+const TRUST_DISMISSED_KEY = "session-bridge:trust-dismissed";
+// The stored list of dismissed hints; any other stored value (a number, an
+// object, broken JSON, entries that are not text) counts as none, so the page
+// always loads.
+function readDismissedTrust() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(TRUST_DISMISSED_KEY) ?? "[]");
+    return Array.isArray(stored) ? stored.filter((key) => typeof key === "string") : [];
+  } catch {
+    return []; // storage blocked or unreadable: nothing was dismissed
+  }
+}
+const dismissedTrust = new Set(readDismissedTrust());
+function trustKey(hint) {
+  return `${hint.address}@${hint.since}`;
+}
+function dismissTrust(hint) {
+  dismissedTrust.add(trustKey(hint));
+  try {
+    localStorage.setItem(TRUST_DISMISSED_KEY, JSON.stringify([...dismissedTrust].slice(-32)));
+  } catch {
+    // Storage blocked: the hint stays dismissed for this page only.
+  }
+  shownPhones = null;
+  renderPhones();
+}
+function renderTrustHints() {
+  const hints = (phones.trust_hints ?? []).filter((hint) => !dismissedTrust.has(trustKey(hint)));
+  $("phones-trust").hidden = hints.length === 0;
+  $("phones-trust").replaceChildren(...hints.map((hint) => {
+    const row = element("div", "phones__trust-hint");
+    row.dataset.qa = "phones-trust-hint";
+    // The address is text, never markup.
+    const text = element("span", "phones__text", `A phone at ${hint.address} does not trust this laptop's certificate. Install the profile again (Phones > Download profile), or switch the phone to no-certificate mode.`);
+    const dismiss = element("button", "button button--quiet", "Dismiss");
+    dismiss.type = "button";
+    dismiss.dataset.qa = "phones-trust-dismiss";
+    dismiss.addEventListener("click", () => dismissTrust(hint));
+    row.append(text, dismiss);
+    return row;
+  }));
+}
+
 function renderPhones() {
   if (!phones) return;
   const addresses = phones.addresses ?? (phones.address ? [phones.address] : []);
@@ -4186,6 +4232,7 @@ function renderPhones() {
     : phones.problem ? `Not listening: ${phones.problem}`
     : phones.listening ? `Listening on ${plain ? "http" : "https"}://${phoneAddress ?? phones.host}:${phones.port}.`
     : "Starting...";
+  renderTrustHints();
   const ready = phones.enabled && phones.listening;
   // Several addresses (Wi-Fi and Ethernet, a VPN): the user picks the phone's network.
   $("phones-addresses").hidden = !ready || addresses.length < 2;

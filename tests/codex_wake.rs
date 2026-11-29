@@ -27,6 +27,39 @@ echo "Queued message q-$((n + 1)) for thread $3."
 "#;
 const CRONTAB: &str = "#!/bin/sh\nif [ \"$1\" = \"-l\" ]; then cat \"$CRONTAB_FILE\" 2>/dev/null; else cat > \"$CRONTAB_FILE\"; fi\n";
 
+/// Holds its first argument open until killed, from a process whose ps
+/// arguments name `codex-hold`, as a Codex process holds its rollout;
+/// touches its second argument once the file is held. Its `sleep` children
+/// do not inherit the file.
+const HOLD: &str = "#!/bin/sh\nexec 3<\"$1\"\n: > \"$2\"\nwhile :; do sleep 1 3<&-; done\n";
+
+/// A `codex-hold` process holding `file`, started from `dir`, once it holds
+/// it (at most 5 s).
+fn hold(dir: &Path, file: &Path) -> Child {
+    let script = dir.join("codex-hold");
+    if !script.exists() {
+        fs::write(&script, HOLD).unwrap();
+    }
+    let ready = dir.join(format!("held-{}", Uuid::new_v4()));
+    let holder = tokio::process::Command::new("/bin/sh")
+        .arg(&script)
+        .arg(file)
+        .arg(&ready)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    while !ready.exists() {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the codex-hold process did not hold {}",
+            file.display()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    holder
+}
+
 /// How a stand-in app server answers one request: its `result`, or an
 /// error message.
 type Handler = fn(&Value) -> Result<Value, &'static str>;
@@ -119,15 +152,7 @@ fn setup(inbox: Option<&Path>) -> Setup {
         format!("{}\n", json!({"type": "session_meta", "payload": {"id": thread, "cwd": "/work/mono", "source": "cli"}})),
     )
     .unwrap();
-    let holder = tokio::process::Command::new("/bin/sh")
-        .args([
-            "-c",
-            "exec 3<\"$0\"; sleep 300",
-            &rollout.display().to_string(),
-        ])
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
+    let holder = hold(&tools, &rollout);
     Setup {
         node,
         codex_home,
@@ -760,15 +785,7 @@ async fn the_sweep_shows_a_codex_thread_waiting_on_approval() {
         format!("{}\n", json!({"type": "session_meta", "payload": {"id": unloaded, "cwd": "/work/mono", "source": "cli"}})),
     )
     .unwrap();
-    let _second = tokio::process::Command::new("/bin/sh")
-        .args([
-            "-c",
-            "exec 3<\"$0\"; sleep 300",
-            &rollout.display().to_string(),
-        ])
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
+    let _second = hold(&s.node.home.path().join("tools"), &rollout);
     *LOADED.lock().unwrap() = s.thread.to_string();
     let mut requests = app_server(
         &s.codex_home
@@ -1240,5 +1257,135 @@ async fn a_removed_waiting_message_is_never_marked_delivered() {
     let last = state().await;
     assert_eq!(last["state"], "refused", "{last}");
     assert_eq!(last["reason"], "removed by the user", "{last}");
+    s.node.stop().await;
+}
+
+/// The delivery state of message `id` as the admin page shows it.
+async fn state_of(page: &AdminPage, id: &str) -> String {
+    page.ok(json!({"method": "messages"})).await["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["message_id"] == id)
+        .map(|m| m["delivery"]["state"].as_str().unwrap().to_owned())
+        .unwrap_or_default()
+}
+/// Whether `session` is listed now.
+async fn listed(page: &AdminPage, session: &str) -> bool {
+    page.ok(json!({"method": "list", "sender": null, "project": null}))
+        .await["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["session_id"] == session)
+}
+
+/* REQ-015: A-1 AC-5, F-2 (A1, A2), REQ-050, REQ-038: while Codex's state
+probe fails, a Claude session started meanwhile is listed within one round
+and a message to it is delivered. Codex was not read since the start, so
+its absent session says nothing about who ended: the user's pending and
+paused messages to it, saved before, stay pending and paused across
+rounds, and it is not listed. */
+#[tokio::test]
+async fn a_failing_codex_probe_keeps_claude_and_refuses_no_codex_message() {
+    let mut s = setup(None);
+    s.node.start().await;
+    let page = AdminPage::open(&s.node).await;
+    let codex = format!("codex:{}", s.thread);
+    wait_for_session(&page, &codex).await;
+    // Codex cannot be run now: the user's messages to it stay pending.
+    fs::remove_file(s.node.home.path().join("tools/codex")).unwrap();
+    let mut saved = Vec::new();
+    for text in ["kept pending", "kept paused"] {
+        let id = page
+            .ok(json!({"method": "user_send", "session_id": codex, "message": text}))
+            .await["receipt"]["message_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        common::eventually("pending", async || {
+            (state_of(&page, &id).await == "pending").then_some(())
+        })
+        .await;
+        saved.push(id);
+    }
+    let (pending, paused) = (saved[0].clone(), saved[1].clone());
+    let version = page.ok(json!({"method": "messages"})).await["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["message_id"] == paused.as_str())
+        .unwrap()["version"]
+        .clone();
+    let (status, opened) = page
+        .call(json!({"method": "edit_messages", "op": "open",
+            "items": [{"message_id": paused, "version": version}], "text": null}))
+        .await;
+    assert_eq!(status, 200, "{opened}");
+    assert_eq!(state_of(&page, &paused).await, "paused");
+    s.node.stop().await;
+
+    // From the next start on, the Codex state probe fails (its lock folder
+    // is a file), and a Claude session starts.
+    fs::write(s.codex_home.join("thread-writer-locks"), "not a folder").unwrap();
+    let sockets = tempfile::Builder::new()
+        .prefix("sb-cp-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let dir = sockets.path().join("inboxes");
+    session_bridge::store::ensure_private_dir(&dir).unwrap();
+    let inbox = dir.join("late.sock");
+    let listener = UnixListener::bind(&inbox).unwrap();
+    fs::set_permissions(&inbox, fs::Permissions::from_mode(0o600)).unwrap();
+    let late = Uuid::new_v4();
+    let record = json!({"pid": std::process::id(), "sessionId": late, "cwd": "/work/mono",
+        "messagingSocketPath": inbox, "name": "late-1", "status": "idle", "kind": "interactive"});
+    fs::write(
+        s.node.home.path().join(".claude/sessions/late.json"),
+        record.to_string(),
+    )
+    .unwrap();
+    let late = format!("claude:{late}");
+    s.node.start().await;
+    let started = std::time::Instant::now();
+    let page = AdminPage::open(&s.node).await;
+    let mut found = false;
+    for _ in 0..200 {
+        if listed(&page, &late).await {
+            found = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(found, "the Claude session is listed within one round");
+    let read = tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut text = String::new();
+        let _ = timeout(Duration::from_secs(2), stream.read_to_string(&mut text)).await;
+        text
+    });
+    let sent = page
+        .ok(json!({"method": "user_send", "session_id": late, "message": "reached while Codex fails"}))
+        .await;
+    let id = sent["receipt"]["message_id"].as_str().unwrap().to_owned();
+    common::eventually("the Claude message handed over", async || {
+        (state_of(&page, &id).await == "queued").then_some(())
+    })
+    .await;
+    let text = timeout(Duration::from_secs(5), read)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(text.contains("reached while Codex fails"), "{text}");
+
+    // More than one round on: nothing to Codex was refused as ended.
+    if let Some(left) = Duration::from_millis(4500).checked_sub(started.elapsed()) {
+        tokio::time::sleep(left).await;
+    }
+    assert_eq!(state_of(&page, &pending).await, "pending");
+    assert_eq!(state_of(&page, &paused).await, "paused");
+    assert!(!listed(&page, &codex).await, "Codex was not read");
+    assert!(listed(&page, &late).await);
     s.node.stop().await;
 }

@@ -271,6 +271,7 @@ async fn start_listeners(shared: Arc<Shared>, control: Control) -> Result<(Runni
 
     let accepting = {
         let closed = closed.clone();
+        let shared = shared.clone();
         tokio::spawn(async move {
             let total = Arc::new(Semaphore::new(CONNECTIONS));
             let per_address = Arc::new(Mutex::new(BTreeMap::new()));
@@ -302,9 +303,11 @@ async fn start_listeners(shared: Arc<Shared>, control: Control) -> Result<(Runni
                 let acceptor = acceptor.clone();
                 let sender = sender.clone();
                 let closed = closed.clone();
+                let shared = shared.clone();
                 tokio::spawn(async move {
                     match tokio::time::timeout(HANDSHAKE, acceptor.accept(stream)).await {
                         Ok(Ok(inner)) => {
+                            lock(&shared.trust).succeeded(address.ip());
                             let guarded = Guarded {
                                 inner: Idle::new(inner, IDLE),
                                 closed,
@@ -315,7 +318,13 @@ async fn start_listeners(shared: Arc<Shared>, control: Control) -> Result<(Runni
                                 eprintln!("Phone connection dropped: listener stopped");
                             }
                         }
-                        Ok(Err(e)) => eprintln!("Phone TLS handshake from {address} failed: {e}"),
+                        Ok(Err(e)) => {
+                            // A phone refusing the certificate (REQ-036 A-1).
+                            if super::trust::untrusted(&e) {
+                                lock(&shared.trust).failed(address.ip(), now());
+                            }
+                            eprintln!("Phone TLS handshake from {address} failed: {e}");
+                        }
                         Err(_) => eprintln!("Phone TLS handshake from {address} timed out"),
                     }
                 });

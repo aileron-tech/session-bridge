@@ -110,6 +110,8 @@ pub struct Shared {
     /// No-certificate mode's key, offer and sessions (REQ-047).
     #[cfg(not(windows))]
     pub plain: super::plain::state::PlainState,
+    /// Handshakes phones refused, per address (REQ-036 A-1).
+    pub trust: Mutex<super::trust::TrustFailures>,
 }
 impl Shared {
     /// This laptop's LAN addresses, the default route's first: read again
@@ -149,7 +151,7 @@ impl Shared {
         let host = self.host();
         #[cfg(not(windows))]
         let plain_sessions = lock(&self.plain.sessions).clone();
-        let view = phones_view(ViewInput {
+        let mut view = phones_view(ViewInput {
             book: &book,
             offer: offer.as_ref(),
             runtime: &runtime,
@@ -169,9 +171,15 @@ impl Shared {
             },
             now,
         });
+        view.trust_hints = lock(&self.trust)
+            .hints()
+            .into_iter()
+            .map(|(ip, since)| super::view::TrustHintView {
+                address: ip.to_string(),
+                since,
+            })
+            .collect();
         // No-certificate mode (REQ-047): its own offer, no certificate.
-        #[cfg(not(windows))]
-        let mut view = view;
         #[cfg(not(windows))]
         if book.mode() == super::model::PhoneMode::NoCertificate {
             view.fingerprint = String::new();
@@ -234,6 +242,7 @@ impl PhoneService {
                 addresses: Mutex::default(),
                 #[cfg(not(windows))]
                 plain: super::plain::state::PlainState::new(state),
+                trust: Mutex::default(),
             }),
             notify,
             #[cfg(not(windows))]

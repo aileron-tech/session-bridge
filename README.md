@@ -412,6 +412,10 @@ Linux), and whoever runs a launch chooses the `claude` or `codex` program it
 starts, so root is a convenience for coordinating agents, not a security
 boundary.
 
+Known issue: Codex sessions the bridge starts on the Codex app server keep
+Codex's own title and cannot be closed or restarted from the bridge yet;
+close them in their terminal (#82).
+
 The **Projects** tab shows this laptop's projects (directories with live
 sessions, and every existing, non-temporary directory the bridge knew a
 session in before, so a project stays after its sessions end) with their sessions, roles and master,
@@ -791,6 +795,9 @@ limit of 5 phones. Details: [docs/mobile.md](docs/mobile.md).
   the bridge; to stop the phone trusting the certificate, remove the profile
   on the phone (iOS: Settings > General > VPN & Device Management, the
   session-bridge profile, Remove Profile).
+- When a phone keeps refusing the certificate (3 failed handshakes within
+  10 minutes from one address), the Phones tab says so and how to fix it,
+  until a handshake from that address succeeds or you dismiss the hint.
 - A phone cannot start or close sessions, give or change the root role, or
   change networking, pairing or how sessions run. Its messages are your words
   and never approve an action.

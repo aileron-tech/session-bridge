@@ -443,6 +443,9 @@ body.app-full .chat { height: 100%; min-height: 0; grid-template-rows: minmax(0,
 .phones__step > .button { justify-self: start; }
 .phones__row { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
 .phones__text { margin: 0 0 6px; }
+.phones__trust { display: grid; gap: 8px; }
+.phones__trust-hint { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 8px 12px; border: 1px solid var(--warn-line); border-radius: 6px; background: var(--warn-bg); }
+.phones__trust-hint > .phones__text { flex: 1 1 18em; margin: 0; overflow-wrap: anywhere; }
 .phones__fingerprint, .phones__code { margin: 0 0 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 15px; font-weight: 600; letter-spacing: 0.04em; overflow-wrap: anywhere; }
 .phones__code { font-size: 22px; }
 .phones__full { margin: 0 0 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
