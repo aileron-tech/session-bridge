@@ -201,3 +201,103 @@ No test covers REQ-048 yet. Planned:
 | AC-5..AC-8 | `src/issues/store_tests.rs`, `tests/issues.rs` |
 | AC-9..AC-10 | `tests/issues.rs` (MCP) |
 | AC-11..AC-14 | `qa/domains/workflow.ts`, headless; the layout function unit-tested with bun |
+
+## Amendment A-1: assignment rules (requested as #20)
+
+Status: D-8..D-13 and V-7 confirmed by master as recommended
+(2026-11-28); design by architect-1. The user asked: "project manager also should
+control who is assigned to issues based on SDLC". Today a guard checks only
+the mover's role (`roles`); nothing checks who an issue is assigned to.
+
+### Rules
+
+- A state may carry assignment rules: each names an assignee field
+  (`owner`, `reviewer` or `qa_owner`) and the roles its session must hold
+  (one or more role names, or none for any session). At most one rule per
+  field per state. Example (not the default, D-9): `in-progress` needs
+  `owner`; `review` needs `reviewer` with `reviewer` or `architect`; `qa`
+  needs `qa_owner` with `qa`.
+- A move into a state with rules is refused, with nothing changed, unless
+  for every rule the field is set and names a live session of the project at
+  move time that acts in one of the rule's roles. A session's role is the
+  role assigned to its name (REQ-026); `root` counts only for the session
+  that holds it (REQ-028's holds_root), and root does not stand in for other
+  roles (D-10). The refusal names the state, the field and the reason (not
+  set; not a live session; holds role X, needs one of Y).
+- The rules apply to every move into the state, `any open` transitions
+  included, and to the user's moves on the admin page (D-11): they are about
+  the assignee, not the mover, so D-5's exemption of the user from `roles`
+  does not extend to them.
+- While an issue is in a state with rules, an edit that clears a ruled field
+  or sets it to a session that does not satisfy the rule is refused (D-12);
+  other edits are not checked. An assignee that ends later does not move or
+  block the issue; only the next move or edit of that field is checked.
+- Adding or changing rules re-checks and moves no issue (as for guards).
+- Validation: V-7 a rule's field is one of the three and appears at most
+  once per state; the start state carries no rules (issues are created in it
+  without a move); a role name that no longer exists is a warning, as V-6.
+- Sessions read the rules: `show_issue` and the board list each allowed
+  move's guard items and the target state's rules (`qa_owner: qa`), and a
+  refusal names the rule. The graph labels a state with its rules. Only the
+  user on the admin page changes them (D-2).
+- A state of the workflow may also be marked `release`, the state REQ-052
+  releases issues into (at most one; the default marks `released`); see
+  [release-requirements.md](release-requirements.md).
+
+### Acceptance criteria
+
+15. AC-15: The default workflow carries no assignment rules; REQ-043's and
+    REQ-048's existing tests pass unchanged on it.
+16. AC-16: A move into a state with a rule succeeds when the field names a
+    live session acting in a listed role, and is refused naming the state,
+    field and reason when the field is unset, names a session that is not
+    live, or names a session with another role or none; the issue is
+    unchanged.
+17. AC-17: A rule listing `root` is met only by the session that holds root;
+    a session named for root without holding it, and a root holder against a
+    rule that does not list `root`, are refused.
+18. AC-18: The rules apply on `any open` transitions and to the user's moves
+    on the admin page; a rule with no roles is met by any live session of the
+    project.
+19. AC-19: In a state with a rule, clearing the field or setting it to a
+    session that does not meet the rule is refused; other edits succeed.
+20. AC-20: Validation refuses an unknown field, a duplicate field in a
+    state, and rules on the start state, each named; an unknown role name is
+    a warning; a workflow saved before rules existed loads with no rules
+    and no `release` mark (D-14); a second `release` mark is refused.
+21. AC-21: `show_issue`, the board and the graph show the rules of each
+    target state; the control socket, MCP and a phone cannot change them.
+
+Tests (to write, annotated `/* REQ-048: ... */`): AC-15..AC-20 in
+`src/workflow_tests.rs` and `src/issues/guard_tests.rs` (pure; the live
+sessions and their roles passed in, no I/O), AC-16 and AC-19 end to end in
+`tests/workflow.rs` with live fake sessions, AC-21 in `tests/issues.rs` and
+`qa/domains/workflow.ts`.
+
+### Decisions (confirmed as recommended)
+
+- D-8 Rules live on the state, not the transition: "who must be assigned in
+  QA" is a property of QA, and one rule covers every way in.
+- D-9 The default workflow gets no rules, so no project's board breaks on
+  upgrade (this project's own issues have no reviewer or QA owner set on
+  several cards). The admin page offers the example above as a one-click
+  preset the user can save. Alternative: the example as default; rejected
+  (an upgrade would refuse moves on existing boards).
+- D-10 Root does not satisfy other roles' rules: the rule says which role
+  does the work; root assigning itself as QA would defeat it.
+- D-11 The rules bind the user's moves too: the user assigns on the page in
+  the same dialog, so this costs one field, not a refusal without remedy.
+- D-12 Edits of a ruled field are checked while in that state, otherwise an
+  edit right after the move undoes the rule. This is the only edit guard;
+  other guards stay on moves only.
+- D-13 Liveness is checked at move time only (the sessions the daemon
+  discovers then); a "different from owner" rule for reviewer or QA owner is
+  out of scope for this amendment (`not_owner` stays on the mover).
+- D-14 A workflow saved before A-1 loads with no `release` mark; no state is
+  marked silently, not even one whose id is `released`. A project on the
+  default workflow (none saved) gets the default's mark on `released`. In a
+  project without a mark, freezing and publishing a release are refused
+  naming the missing mark (REQ-052 AC-14), issues move as before, and the
+  admin page asks the user to mark a state. Decided by requirements-1 on
+  architect-1's open point, 2026-11-28: a silent mark would switch on the
+  barrier without the user's choice.

@@ -311,3 +311,93 @@ No test covers REQ-044 yet. Planned:
 | AC-10..AC-13a | MCP e2e in `tests/`; search on a fixed corpus |
 | AC-14..AC-18 | `tests/trace.rs` on fixture repositories |
 | AC-19..AC-24 | `qa/domains/requirements.ts`, headless |
+
+## Amendment A-1: requirement numbers carry their issue numbers (board #19)
+
+Status: master's reading, confirmed by master (2026-11-29); design by
+architect-1, build by ui-ux-2, target 0.7.0. The user asked: "requirment
+number should contain issue number".
+
+Assumption (master, not asked of the user): the user wants to see, wherever
+a requirement number appears, which issues it belongs to; the id itself
+stays `REQ-NNN`. If the user meant ids that embed the issue number, D-14
+records why that was rejected and the decision returns to the user.
+
+### Rules
+
+- Label: wherever the bridge shows a requirement number, it shows its label:
+  the id followed by the numbers of the issues that name it (REQ-043's link,
+  still stored only on the issue), ascending, each `#N`, separated by spaces:
+  `REQ-051 #6`, `REQ-028 #13 #14 #15`. A requirement no issue names shows its
+  bare id. Released and closed issues count; a list view may show the first
+  three and `+n` with the full list on hover and in the detail.
+- Places: the Requirements tab (tree, list, detail, search results); the
+  trace report (matrix and reverse table, all formats); the export and so
+  the register (`docs/requirements.md`); the requirement tools' results
+  (`list_requirements` rows and table, `show_requirement`, the results of
+  `create_requirement` and `update_requirement`) carry `label` beside `id`;
+  an issue's requirement ids on the Issues tab and in `show_issue` stay bare
+  ids (the issue number is already there).
+- Export: the attribute line gains `issues: #6, #12` after the other
+  attributes whenever the requirement has issues; import ignores it (links
+  live on the issues and are not imported). A link added or removed changes
+  the export, so G-8 reports the register as out of date until it is
+  exported again.
+- Ids stay the only input: tools, annotations (`/* REQ-NNN: ... */`), the
+  trace scan and import read `REQ-NNN` only; a label given where an id is
+  expected is refused naming the id form. The trace never reads issue
+  numbers from code.
+- Link at creation: `create_requirement` takes optional `issues` (issue
+  numbers of the project). All of them are checked before anything is
+  written; then the requirement is created and each issue linked, recorded
+  in that issue's history. Requirements and issues live in two databases
+  (`requirements.db`, `issues.db`, WAL), which share no atomic commit, so a
+  failure after the creation is reported naming each step done and not done,
+  and never retried (as AC-12 for `update_requirement`). The Requirements
+  tab's create form offers the same. A requirement created for an issue is
+  linked to it at once; the requirements role's instructions say so.
+- Labels in annotations: the trace scan reads `REQ-NNN` followed by ` #`
+  and a digit as a label, not as a test or code reference, so a test
+  annotated only with a label counts as unannotated (G-2).
+
+### Acceptance criteria
+
+25. AC-25: The label of a requirement named by issues #6 and #12 is
+    `REQ-051 #6 #12`; with no issue it is `REQ-051`; numbers ascend; a
+    property test: the label's numbers are exactly the issues that name the
+    id, for random link sets.
+26. AC-26: `list_requirements`, `show_requirement`, `create_requirement` and
+    `update_requirement` results carry `label`; the list table shows labels;
+    passing a label as `id` is refused naming the `REQ-NNN` form.
+27. AC-27: The export writes `issues: #6, #12` in the attribute line of a
+    linked requirement and nothing for an unlinked one; import of that export
+    into an empty project creates the requirements with no links and the
+    same text and attributes; two exports of the same store are identical.
+28. AC-28: After a link is added, `trace --check` reports G-8 for a
+    committed register exported before it.
+29. AC-29: `create_requirement` with `issues` checks every issue before
+    anything is written, then links them, each recorded in the issue's
+    history; with an unknown issue nothing is created and the refusal names
+    the number; a failure after the creation names each step (as AC-12).
+30. AC-30: The trace report's matrix and reverse table show labels in md
+    and csv; `/* REQ-051 #6: ... */` is neither a test nor a code reference,
+    and a test annotated only so is reported as G-2.
+31. AC-31: The Requirements tab shows labels in the tree, list, detail and
+    search results, updated within 5 seconds of a link change on the board;
+    the create form links issues; labels are text only.
+
+### Decisions (D-13..D-15 confirmed by master)
+
+- D-13 Display, not identity: the issue numbers are a derived label, never
+  stored on the requirement, so they cannot drift from the links.
+- D-14 Rejected: ids that embed the issue number (`REQ-6-1`, `REQ-051-6`).
+  (a) Ids must be stable: every test annotation, detail doc, history entry
+  and the export cite them, and DO-178C configuration identification (Table
+  A-8) needs ids that never change. (b) A requirement links several issues
+  (REQ-028: three) and gains more over time; an id can embed only one. (c)
+  Issue numbers are not stable here: this project's board was renumbered on
+  2026-11-28 (#16 became #7). (d) A requirement can exist before its first
+  issue.
+- D-15 The register becomes the export: once A-1 lands, `docs/requirements.md`
+  is regenerated by `requirements export`, not edited by hand, so the labels
+  in it stay true.

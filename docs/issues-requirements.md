@@ -366,3 +366,265 @@ were read.
 Search (AC-27..AC-32) is tested on the store, not through the MCP server
 as the heading says; the MCP path is covered by one query through the
 daemon.
+
+## Amendment A-1: a List view to search issues (requested by the user for 0.7.0)
+
+Status: master's spec (2026-11-29); decisions D-A1..D-A6 confirmed by
+master as recommended; design by architect-1. The user asked:
+"issues page shold have list view to search". Amends AC-18..AC-25 (the
+Issues tab); the board stays as it is.
+
+### Rules
+
+- The Issues tab offers two views of the selected project, Board (today's
+  lanes, the default) and List, switched by a two-option control above them;
+  the page remembers the choice in the page URL's hash together with the
+  list's query, filters and sort (D-A5), so a list can be reloaded or shared.
+- The List view shows one row per issue, closed and released ones included
+  (D-A1), with the columns: number (`#N`), title, state (its workflow label,
+  REQ-048), owner, reviewer, QA owner (names without the project prefix,
+  each with the live state of AC-20), requirements (ids, as A-1 of REQ-044
+  labels them once that lands), release (REQ-052's version; `-` until
+  REQ-052 lands or when unlinked), and updated (relative time, the exact
+  time on hover). Release cards (REQ-052) are not rows; they keep their band.
+- A search box searches with REQ-043's search (FTS5, BM25, words only:
+  AC-27..AC-32): rows are the matches, ranked best first, each with its
+  snippet under the title; an empty box lists every issue.
+- Filters, combined with each other and with the search (AND): state (any of
+  the workflow's states), owner (as AC-20's Owner filter, plus "No owner"),
+  and release (a version, or "No release"; offered once REQ-052 lands).
+- Every column sorts ascending or descending on a click of its header; the
+  default order is rank with a query and newest first without one (by when
+  the issue was created, "last added", D-A7); state sorts in workflow order;
+  empty values sort last.
+  Sorting a ranked list keeps only the matches.
+- A click on a row (or Enter on a focused row) opens the same card as on the
+  board (AC-21), with its Move menu.
+- The list follows the board's 5-second refresh, keeping the scroll position
+  and the focused row; a change made by a session appears within 5 seconds.
+- The list is a table with column headers (`scope="col"`, `aria-sort`) and
+  keyboard focus per row; all text is text only (AC-25).
+- The admin page reads the list through one admin call that takes the
+  query, filters, sort and a page (D-A3); the control socket, MCP and the
+  phone gain nothing (sessions already have `list_issues`).
+
+### Acceptance criteria
+
+33. AC-33: The Issues tab switches between Board and List; the hash keeps
+    view, query, filters and sort; reloading the page restores them.
+34. AC-34: The List shows every issue of the project, closed and released
+    included, with the nine columns; release cards are not rows.
+35. AC-35: A query lists only the matches, ranked as `list_issues` ranks
+    them, each with its snippet; REQ-043's injection and limit cases
+    (AC-30, AC-31) give the same results and refusals on the page.
+36. AC-36: State, owner and release filters narrow the rows and combine with
+    each other and with the query.
+37. AC-37: Each column except Requirements sorts both ways (a set of
+    requirement ids has no natural order); state follows workflow order;
+    empty values sort last; the default orders are rank (query) and newest
+    created first (no query).
+38. AC-38: A row opens its card; a move made there updates the row.
+39. AC-39: A move made through MCP shows in the open List within 5 seconds
+    without losing the scroll position or the focused row.
+40. AC-40: A title, name or snippet with markup is shown as text; the table
+    has column headers with `aria-sort`, and rows are reachable by keyboard.
+41. AC-41: The board's Closed lane link opens the List filtered to the
+    closed state, newest created first, paged, with the search box empty;
+    a query then ranks within the closed issues.
+
+### Decisions (confirmed as recommended)
+
+- D-A1 Closed issues included by default, as master asked: the list is for
+  finding any issue; the state filter hides them in one click.
+- D-A2 The release column and filter come with REQ-052 (#10); before that
+  the column shows `-` and the filter is not offered. So the List can ship
+  before release cards.
+- D-A3 Rows come from the bridge in pages of 100 (the `list_issues` limit),
+  with the total count and next or previous; a project with more issues pages
+  instead of loading all.
+- D-A4 Snippets use the store's FTS5 snippet as `list_issues` returns it,
+  shown as text with the matched words marked by the page, never by markup
+  from the store.
+- D-A5 The view's state lives in the URL hash (not the browser's storage),
+  as master asked for the Requirements tab's filters, so both tabs behave
+  alike.
+- D-A6 Out of scope: editing in the list, bulk moves, export of the list,
+  saved searches, the phone.
+- D-A7 History lives in the List (user's request, 2026-11-29: "for history
+  user must use list view with filter and pager with bm25 searching ordered
+  by last added instead of kanban view"): without a query the List starts
+  newest created first, so the latest issues come first page; the board's
+  Closed lane shows only the previous release's issues (REQ-052 A-1 P-7) and
+  links here, filtered to the closed state, for the rest.
+
+## Amendment A-2: every working session shows its issue (requested by the user for 0.7.0)
+
+Status: root's spec (2026-11-29); D-B1..D-B5 confirmed by the root session (2026-11-29); backend by developer-2 after #42, badges by
+ui-ux-1 with #42's page. The user asked: "each working agent should have
+assigned issue number". Goes with REQ-048 A-3's "no work without an issue".
+
+### Rules
+
+- W-1 A session's current issue is derived, never typed: among the
+  project's open issues (not release cards) that name the session (by name,
+  REQ-043) as owner, reviewer or QA owner, the first by: issues it holds
+  actively (W-7) before the others, and among those a fix returned to it by
+  a NOT PASS verdict first (W-8); then the session is the state's
+  responsible field (W-2) before it is another field; then board order
+  (priority, then number) (D-B11). A queued issue (start state) never ranks
+  above an active one, whatever its priority. The others it holds are
+  counted.
+- W-2 The responsible field of a state: the first field of its A-1
+  assignment rules when it has any; otherwise `reviewer` for a state named
+  in the workflow's guard as needing a reviewer's verdict (the default
+  workflow's `review`), `qa_owner` for the state with a transition into the
+  release state (the default's `qa`), and `owner` for every other state
+  (D-B2).
+- W-3 Shown wherever sessions are listed: the admin page's chat list and
+  chat header (a `#N title` badge, "+n" when it holds more), the Projects
+  tab, `list_sessions` (a `working_on` field: number, title, state, the
+  field it holds, and the count of others), and the kickoff team snapshot's
+  `{working_on}` (REQ-031 A-1, which uses this same derivation, D-B3).
+- W-4 A live local session holding no open issue shows "no issue" visibly
+  (a warning badge on the page; `working_on: null` with `no_issue: true` in
+  `list_sessions`), so root and the project manager see untracked work.
+  Exempt, shown without the warning: the session that holds root (REQ-028)
+  and sessions acting as `project-manager` (D-B4).
+- W-5 The badge follows the board's 5-second refresh; a move or an
+  assignment change shows within 5 seconds.
+- W-6 Text only. Paired laptops' sessions get the same derivation from this
+  laptop's issues by their name (as REQ-031 A-1 D-5).
+
+### Acceptance criteria
+
+42. AC-42 (pure): the derivation of W-1 and W-2 on fixtures: a session that
+    is reviewer of an issue in review and owner of another issue in review
+    gets the one it reviews first (it is that state's responsible field; the
+    owner is not), board order breaks ties between issues where it is
+    responsible (owner of one in in-progress and reviewer of one in review), release cards and closed or released issues never count, and the
+    others are counted; an issue the session holds actively ranks above a
+    queued one of higher priority (D-B11).
+43. AC-43: `list_sessions` carries `working_on` (number, title, state,
+    field, others) or `no_issue: true`; the root holder and a
+    `project-manager` session carry no `no_issue` warning.
+44. AC-44: the chat list, chat header and Projects tab show the `#N title`
+    badge or the "no issue" warning, updated within 5 seconds of a move or
+    an assignment; titles show as text.
+45. AC-45: the kickoff snapshot's `{working_on}` equals `list_sessions`'
+    `working_on` for every session (one derivation).
+
+### Decisions (confirmed by the root session, 2026-11-29)
+
+- D-B1 Derived from the store only; a session cannot declare what it works
+  on.
+- D-B2 Without A-1 rules, the responsible field follows the default
+  workflow's meaning (review: reviewer, qa: QA owner, else owner), taken
+  from the workflow's structure so a custom workflow maps too.
+- D-B3 One derivation for every place, REQ-031 A-1's `{working_on}`
+  included (that spec said "the open issues the session owns"; it now
+  follows W-1).
+- D-B4 Root and project-manager are exempt from the warning as
+  coordinators; every other role, requirements and architect included,
+  shows "no issue" when it holds none.
+- D-B5 Enforcement belongs to REQ-048 A-3 (G-20): this amendment only shows.
+
+### One issue at a time, with its goal (root session, 2026-11-29, from the user)
+
+The user's rule: "session always work only on one issue with project
+context and global target goal".
+
+- W-7 Active: a session holds an issue actively when the issue is open, its
+  state is not the workflow's start state, the state counts toward work in
+  progress (D-B7), and the session is the state's responsible field (W-2):
+  for the default workflow, the owner in `in-progress` or `fix`, the
+  reviewer in `review`, the QA owner in `qa`. Issues in the start state
+  (`defined`) are queued and never count.
+- W-8 WIP limit 1: a change that would give a session a second active issue
+  is refused, with nothing changed, and the refusal names the issue it
+  already holds actively: an `update_issue` (or the page) setting owner,
+  reviewer or QA owner, and a `move_issue` (or the page) into a state whose
+  responsible field names that session. This binds every mover, the user
+  included (D-B8). Exempt as holders: the session that holds root and
+  sessions acting as `project-manager` (as W-4). Not refused (D-B12): a
+  verdict move (result NOT PASS, for the default workflow review -> fix and
+  qa -> fix) that returns an issue to its owner's state, and the moves a
+  workflow save makes for issues in a removed state (REQ-048); the excess
+  they cause is W-9's.
+- W-9 Excess: issues a session holds actively beyond one, from before this
+  lands or from a move W-8 does not refuse (D-B12), are not moved; the
+  session's badge shows "WIP n" as a warning, the next change that would add
+  one is refused, and its current issue is the returned fix (W-1), so the
+  owner takes the fix before other work.
+- W-10 Goals: the project has an optional goal (one sentence, 1 to 200
+  characters, text only), set by the user on the admin page only; each
+  release card (REQ-052) has an optional goal of the same form, set by its
+  release managers (REQ-052 A-2). A session's current issue carries the goal
+  of the release it is linked to and the project goal: in `list_sessions`'
+  `working_on` (`release_goal`, `project_goal`), the chat header badge's
+  tooltip and details, and the kickoff snapshot (`{goal}` and
+  `{release_goal}` placeholders, REQ-031 A-1).
+- W-11 First prompt: a session started by the bridge (REQ-028, REQ-034)
+  gets, after its role's instructions, the project goal and the goal of the
+  project's current release (the frozen one, else the planning release with
+  the lowest version order, else none), each on its own labelled line; a
+  release goal set by a session is labelled with its author and given as
+  information, not as an instruction (D-B10).
+- W-12 With 0.8.0's guardrails, `mover_holds_issue` (REQ-048 A-3 G-20)
+  relies on W-8 for the limit; no second WIP check is added there.
+
+Acceptance criteria:
+
+46. AC-46 (pure): W-7's active set on fixtures: owner in in-progress and
+    fix, reviewer in review, QA owner in qa are active; the start state and
+    final or not-open states are not; a state with `wip: false` is not.
+47. AC-47: assigning a session as reviewer of a second issue in review is
+    refused naming its active issue; moving its queued issue into
+    in-progress while it owns one in fix is refused the same way; nothing
+    changes; root and a `project-manager` session are not limited.
+48. AC-48: the user on the admin page is refused the same way and sees the
+    reason next to the card.
+49. AC-49: a session holding two active issues from before shows "WIP 2"
+    and cannot gain a third; a NOT PASS move of its issue from review or QA
+    into fix while it owns another issue in in-progress succeeds, shows
+    "WIP 2", makes the fix its current issue, and a third active assignment
+    is refused; a workflow save that remaps issues into an active state of
+    the same owner does the same.
+50. AC-50: the project goal is set and cleared on the page only (MCP, the
+    control socket and a phone cannot); `list_sessions` and the badge
+    tooltip show both goals for a session whose issue is linked to a release
+    with a goal.
+51. AC-51: a session started by the bridge has the project goal and the
+    current release's goal, labelled, in its first prompt; a goal set by a
+    session is labelled with its author.
+52. AC-52: goals with markup show as text; a goal over 200 characters is
+    refused.
+
+Decisions (confirmed by the root session, 2026-11-29):
+
+- D-B6 Active means "the session is the one the issue waits on now", from
+  the workflow's responsible field (W-2), so holding an issue as owner while
+  it sits in review or QA does not count: the developer can start the next
+  one while review runs.
+- D-B7 A workflow state may be marked `wip: false` (REQ-048 workflow
+  schema, user-edited; default true for open non-start states) for wait
+  states such as a custom "waiting" or "blocked", so parked work does not
+  hold the slot; the default workflow needs none.
+- D-B8 The limit binds the user too, as A-1's assignment rules do: the
+  remedy is visible (unassign, or move the other issue back to a queue
+  state), and an exception would make the rule advisory.
+- D-B9 Goals live where they belong: the project goal in the project's
+  issues database (a project setting, beside its workflow, same project id
+  and storage rules, REQ-043), the release goal on the release card
+  (REQ-052 A-2); both text only, one sentence.
+- D-B10 Agent-written text in a first prompt is labelled with its author:
+  a release goal may be written by a project-manager session, and a first
+  prompt is otherwise the user's and the role's text; labelling keeps it
+  from reading as the user's instruction.
+- D-B11 (root session, from reviewer-2's review of #47) `working_on` ranks
+  active holds first, then the responsible field, then board order, so a
+  queued `defined` issue never hides the one in progress.
+- D-B12 (root session, from reviewer-2's review of #47) A verdict move into
+  the owner's state (NOT PASS into fix from review or QA) and a workflow
+  save's remap are not refused by WIP 1: refusing them would leave a failed
+  review or QA without its fix; the excess shows as "WIP n", cannot grow,
+  and the fix is the owner's current issue.
