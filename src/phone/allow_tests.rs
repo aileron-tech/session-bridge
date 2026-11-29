@@ -248,20 +248,20 @@ as the user: always in certificate mode, only with sending on in
 no-certificate mode; usage and delete-all stay on the admin page. */
 #[test]
 fn phone_attaches_images_only_where_it_sends() {
-    for (i, call) in image_calls().into_iter().enumerate() {
+    for call in image_calls() {
         assert!(phone_allowed(&request(call.clone())), "{call}");
-        #[cfg(not(windows))]
-        {
-            use crate::phone::plain::allow::plain_allowed;
-            assert!(plain_allowed(&request(call.clone()), true), "{call}");
-            // Uploads need sending on; thumbnails and reads are as messages (V-2).
-            let reads = i >= 4;
-            assert_eq!(
-                plain_allowed(&request(call.clone()), false),
-                reads,
-                "{call}"
-            );
-        }
+    }
+    #[cfg(not(windows))]
+    for (i, call) in image_calls().into_iter().enumerate() {
+        use crate::phone::plain::allow::plain_allowed;
+        assert!(plain_allowed(&request(call.clone()), true), "{call}");
+        // Uploads need sending on; thumbnails and reads are as messages (V-2).
+        let reads = i >= 4;
+        assert_eq!(
+            plain_allowed(&request(call.clone()), false),
+            reads,
+            "{call}"
+        );
     }
     for admin_only in [
         json!({"method": "attachments_usage"}),
