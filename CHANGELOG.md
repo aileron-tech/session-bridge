@@ -56,11 +56,10 @@ User-facing changes to session-bridge. Newest first. Each version lists
   state, and no new issue joins it; publish it (result pass, evidence and
   the commit) and every linked issue moves into the release state
   together, or nothing moves and each unready issue is named. Release
-  managers are project-manager sessions, the root session and you; create
-  one on the admin page or with `create_issue` (`kind`, `version`), link
-  issues with `release`, and filter `list_issues` and the board by release.
-  The Issues tab shows releases above the lanes. Projects without release
-  cards work as before.
+  managers are project-manager sessions and the root session: they create
+  one with `create_issue` (`kind`, `version`), link issues with `release`,
+  and filter `list_issues` by release. Projects without release cards work
+  as before.
 - Issue workflows: a state can require who an issue is assigned to (owner,
   reviewer or QA owner, a live session acting in one of the roles you
   list). A move into it, by a session or by you, is refused naming the
