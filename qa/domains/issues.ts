@@ -44,6 +44,113 @@ async function openCard(ctx: Ctx, n: number) {
 export const issues: Domain = {
   name: "issues",
   actions: {
+    /** A-1 AC-33..AC-40: the List: every issue with closed ones, a search
+     * with snippets, filters, sorts both ways, the address keeps the view and
+     * a reload restores it, a row opens its panel, a session's move shows
+     * within 5 seconds keeping the focused row, markup is text, and the
+     * table's headers and rows work by keyboard. */
+    list: async (ctx) => {
+      const p = await ctx.step("a project with four issues, one closed", () => project(ctx));
+      const markup = '<img src=x onerror="window.__list=1"> Checkout';
+      const [cart, nobody, closed, odd] = await ctx.step("create them", async () => [
+        await p.create({ title: "Cart total is wrong", owner: p.name }),
+        await p.create({ title: "Address form loses the postcode" }),
+        await p.create({ title: "Old banner" }),
+        await p.create({ title: markup, owner: p.name }),
+      ]);
+      await ctx.step("close one, start one", async () => {
+        await p.move(closed, "closed", { note: "not needed" });
+        await p.move(cart, "in-progress");
+      });
+      const rows = () => ctx.page.evaluate(() => [...document.querySelectorAll('[data-qa="issues-table"] tbody tr')].map((r) => Number((r as HTMLElement).dataset.key)));
+      await ctx.step("AC-33, AC-34: List shows every issue, closed included, with the nine columns", async () => {
+        await openBoard(ctx, p.folder);
+        await ctx.page.click('[data-qa="issues-switch"] [data-value="list"]');
+        await ctx.eventually("four rows", async () => (await rows()).length === 4);
+        const heads = await ctx.page.evaluate(() => [...document.querySelectorAll('[data-qa="issues-table"] th')].map((th) => [th.textContent, th.getAttribute("scope"), th.getAttribute("aria-sort")]));
+        ctx.expect(heads.length === 9 && heads.every(([, scope]) => scope === "col"), JSON.stringify(heads));
+        ctx.expect(heads.filter(([, , sort]) => sort === "none").length === 8, "eight sortable columns");
+        ctx.expect((await ctx.page.evaluate(() => location.hash)).includes("view=list"), "the hash has no view=list");
+      });
+      await ctx.step("AC-40: a title with markup is text", async () => {
+        await ctx.page.textContains(`[data-qa="row:${odd}"]`, "<img src=x");
+        ctx.expect(await ctx.page.evaluate(() => !document.querySelector('[data-qa="issues-table"] img') && !(window as any).__list), "markup was built");
+      });
+      await ctx.step("AC-35: a search lists the matches with their snippet marked", async () => {
+        await ctx.page.type('[data-qa="filter:q"] input', "postcode");
+        await ctx.eventually("one match", async () => JSON.stringify(await rows()) === JSON.stringify([nobody]));
+        ctx.expect((await ctx.page.text(`[data-qa="row:${nobody}"] mark`)).toLowerCase() === "postcode", "no marked word");
+        ctx.expect((await ctx.page.evaluate(() => location.hash)).includes("q=postcode"), "the hash has no query");
+      });
+      await ctx.step("AC-36: the state and owner filters narrow and combine", async () => {
+        await ctx.page.evaluate(() => {
+          // Esc clears the search box (the filter bar's own key).
+          const input = document.querySelector('[data-qa="filter:q"] input') as HTMLInputElement;
+          input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        });
+        await ctx.eventually("four again", async () => (await rows()).length === 4);
+        await ctx.page.click('[data-qa="filter:state"] input[value="closed"]');
+        await ctx.eventually("the closed one", async () => JSON.stringify(await rows()) === JSON.stringify([closed]));
+        await ctx.page.click('[data-qa="filter:state"] input[value="closed"]');
+        await ctx.page.select('[data-qa="filter:owner"] select', "-");
+        await ctx.eventually("the ownerless ones", async () => JSON.stringify((await rows()).sort()) === JSON.stringify([nobody, closed].sort()));
+        await ctx.page.select('[data-qa="filter:owner"] select', "");
+        await ctx.eventually("four again", async () => (await rows()).length === 4);
+      });
+      await ctx.step("AC-37: a column sorts both ways and says so", async () => {
+        await ctx.page.click('[data-qa="issues-table"] th:nth-child(2) button');
+        await ctx.eventually("ascending", async () => (await ctx.page.evaluate(() => document.querySelector('[data-qa="issues-table"] th:nth-child(2)')!.getAttribute("aria-sort"))) === "ascending");
+        await ctx.eventually("by title", async () => JSON.stringify(await rows()) === JSON.stringify([odd, nobody, cart, closed]));
+        await ctx.page.click('[data-qa="issues-table"] th:nth-child(2) button');
+        await ctx.eventually("descending", async () => JSON.stringify(await rows()) === JSON.stringify([closed, cart, nobody, odd]));
+        ctx.expect((await ctx.page.evaluate(() => location.hash)).includes("sort=title%3Adesc") || (await ctx.page.evaluate(() => location.hash)).includes("sort=title:desc"), await ctx.page.evaluate(() => location.hash));
+      });
+      await ctx.step("AC-33: a reload restores the List and its sort", async () => {
+        await ctx.page.evaluate(() => location.reload());
+        await ctx.page.visible('[data-qa="issues-table"] tbody tr', 15_000);
+        await ctx.eventually("the sorted list", async () => JSON.stringify(await rows()) === JSON.stringify([closed, cart, nobody, odd]));
+        ctx.expect((await ctx.page.evaluate(() => document.querySelector('[data-qa="issues-switch"] [aria-checked="true"]')?.getAttribute("data-value"))) === "list", "not the List");
+      });
+      await ctx.step("AC-40: rows are reachable by keyboard; Enter opens; AC-38 the panel", async () => {
+        await ctx.page.evaluate(() => (document.querySelector('[data-qa="issues-table"] tbody tr[tabindex="0"]') as HTMLElement).focus());
+        await ctx.page.evaluate(() => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+        ctx.expect((await ctx.page.evaluate(() => (document.activeElement as HTMLElement).dataset.key)) === String(cart), "ArrowDown did not move to the next row");
+        await ctx.page.evaluate(() => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+        await ctx.page.visible('[data-qa="issue-detail"]');
+        await ctx.page.textContains('[data-qa="issue-detail"]', "Cart total is wrong");
+        await ctx.page.textContains('[data-qa="issue-detail"]', "None linked.");
+        await ctx.page.click('[data-qa="issue-detail-close"]');
+      });
+      await ctx.step("AC-39: a session's move shows within 5 seconds, the focused row kept", async () => {
+        await ctx.page.evaluate((n: number) => (document.querySelector(`[data-qa="row:${n}"]`) as HTMLElement).focus(), cart);
+        await p.move(cart, "review");
+        await ctx.eventually("Review in its row", async () => (await ctx.page.text(`[data-qa="row:${cart}"]`)).includes("Review"), 8_000);
+        ctx.expect((await ctx.page.evaluate(() => (document.activeElement as HTMLElement).dataset?.key)) === String(cart), "the focus left the row");
+      });
+      await ctx.step("the state filter is one key: on the Board it says it applies to the List, and Clear removes it", async () => {
+        await ctx.page.click('[data-qa="filter:state"] input[value="closed"]');
+        await ctx.eventually("the closed one", async () => JSON.stringify(await rows()) === JSON.stringify([closed]));
+        await ctx.page.click('[data-qa="issues-switch"] [data-value="board"]');
+        await ctx.page.visible('[data-qa="issues-state-note"]');
+        await ctx.page.textContains('[data-qa="issues-state-note"]', "applies to the List view");
+        ctx.expect((await ctx.page.evaluate(() => location.hash)).includes("state=closed"), "the key was dropped on the Board");
+        await ctx.page.click('[data-qa="issues-state-clear"]');
+        await ctx.page.hidden('[data-qa="issues-state-note"]');
+        ctx.expect(!(await ctx.page.evaluate(() => location.hash)).includes("state="), "the key stayed after Clear");
+      });
+      await ctx.step("AC-41: the board's link opens the List filtered to the finished issues, newest first, the search empty", async () => {
+        await ctx.page.textContains('[data-qa="issues-closed-open"]', "1 finished issue in the List");
+        await ctx.page.click('[data-qa="issues-closed-open"]');
+        await ctx.eventually("the closed one in the List", async () => JSON.stringify(await rows()) === JSON.stringify([closed]));
+        const view = await ctx.page.evaluate(() => ({ hash: location.hash, q: (document.querySelector('[data-qa="filter:q"] input') as HTMLInputElement).value }));
+        ctx.expect(view.hash.includes("view=list") && view.hash.includes("state=closed") && !view.hash.includes("sort=") && view.q === "", JSON.stringify(view));
+      });
+      await ctx.step("AC-37: without a query the List is newest first", async () => {
+        await ctx.page.click('[data-qa="filter:state"] input[value="closed"]');
+        await ctx.eventually("newest first", async () => JSON.stringify(await rows()) === JSON.stringify([odd, closed, nobody, cart]));
+      });
+    },
+
     /** #19: a card names its owner, reviewer and QA owner as chips with
      * their live state (live, waiting for your answer, ended); a chip opens
      * that session's chat (an ended one opens nothing, REQ-038); a session
