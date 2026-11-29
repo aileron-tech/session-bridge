@@ -665,7 +665,8 @@ mod tests {
         let found = |scope| successors("claude:old", Some(&ended), scope, &live);
         assert_eq!(found(Some("mono")), ["claude:a-new", "claude:b-new"]);
         assert_eq!(found(None), ["claude:a-new", "claude:b-new"]);
-        assert_eq!(found(Some("/work/elsewhere")), ["claude:other"]);
+        // By project name: "/work/elsewhere" is not an absolute path on Windows.
+        assert_eq!(found(Some("elsewhere")), ["claude:other"]);
         assert!(found(Some("nothing")).is_empty());
         assert!(successors("claude:old", None, Some("mono"), &live).is_empty());
         let unnamed = session("old", "old", "/work/mono");
