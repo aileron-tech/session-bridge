@@ -86,7 +86,7 @@ The demo uses no volumes; all state ends with its containers.
 `demo/media/features.sh` (bun, ffmpeg, Google Chrome) refreshes the README
 media of the newer features: the Issues board with assignees, an issue, the
 workflow graph, the Requirements tab and a requirement's trace, and the
-Restart dialog, plus `features.mp4` and `features.gif`. It starts its own
+Restart dialog, plus the `features.mp4` tour. It starts its own
 bridge (`SB_BIN`, default `target/debug/session-bridge`) with a separate
 HOME and SESSION_BRIDGE_STATE under `/tmp` and stand-in sessions, seeds an
 invented shop project, and drives headless Chrome; nothing is read from

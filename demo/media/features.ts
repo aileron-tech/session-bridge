@@ -7,7 +7,7 @@
 // $MEDIA_OUT/frames for features.sh to assemble. Nothing is read from this
 // machine's own bridge; every name is invented.
 //   bun features.ts [record] [only...]   e.g. bun features.ts issues workflow
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { launch } from "../../qa/framework/browser";
 import { Bridge } from "../../qa/framework/bridge";
@@ -131,6 +131,33 @@ const until = async (what: string, fn: () => Promise<unknown>, ms = 20_000) => {
     await Bun.sleep(250);
   }
 };
+// Widen the page from `width` until the element's content fits its box, so
+// no lane or state is cut off at the right edge.
+const fitWidth = async (id: string, width: number, height = 900) => {
+  const overflow = await p.evaluate((i: string) => {
+    const box = document.getElementById(i)!;
+    return box.scrollWidth - box.clientWidth;
+  }, id);
+  if (overflow > 0) await size(width + overflow + 24, height);
+  await until(`#${id} to fit`, () => p.evaluate((i: string) => {
+    const box = document.getElementById(i)!;
+    return box.scrollWidth <= box.clientWidth;
+  }, id));
+};
+// Settled: the summary reads "Trace as of ..." (not "Updating the trace...")
+// and the gaps are drawn (a badge per gap, or "No gaps.").
+const traceSettled = () => until("the trace", () => p.evaluate(() =>
+  /^Trace /.test(document.getElementById("req-trace-state")?.textContent ?? "") &&
+  (document.getElementById("req-trace-gaps")?.childElementCount ?? 0) > 0), 30_000);
+// The Restart dialog names this run's scratch folder and the stand-in's pid,
+// neither of them the demo's: show the folder as ~/work/shop, leave the pid out.
+const scrubRestart = () => p.evaluate((dirs: string[]) => {
+  const what = document.getElementById("restart-what");
+  if (!what) return;
+  let text = what.textContent ?? "";
+  for (const d of dirs) text = text.split(d).join("~/work/shop");
+  what.textContent = text.replace(/ \(pid \d+\)/, "");
+}, [realpathSync(folder), folder]);
 const openBoard = async () => {
   await tab("issues");
   await p.select("#issues-project", folder);
@@ -145,6 +172,7 @@ try {
     await openBoard();
     // The chips show the waiting QA owner and the ended developer.
     await until("the chips", () => p.evaluate(() => !!document.querySelector('[data-qa="assignee:QA"][data-state="asking"]') && !!document.querySelector('[data-state="ended"]')));
+    await fitWidth("issues-board", 1920, 560);
     await shot("issues");
     await size(1440);
   }
@@ -159,12 +187,14 @@ try {
     await openBoard();
     await nav("issues", "workflow");
     await p.visible('[data-qa="wf-graph"] svg', 10_000);
+    await fitWidth("wf-graph", 1440);
     await shot("workflow");
+    await size(1440);
   }
   if (want("requirements")) {
     await tab("requirements");
     await p.select("#requirements-project", folder);
-    await until("the trace", () => p.evaluate(() => (document.getElementById("req-trace-state")?.textContent ?? "").length > 0 && !/not traced yet|tracing/i.test(document.getElementById("req-trace-state")!.textContent!)), 30_000);
+    await traceSettled();
     await shot("requirements");
     await p.click(`[data-qa="req:${total}"]`);
     await Bun.sleep(500);
@@ -176,6 +206,7 @@ try {
     await p.click('[data-qa="restart-session"]:not([aria-disabled])');
     await p.visible('[data-qa="restart-dialog"]');
     await until("the preview", async () => (await p.text('[data-qa="restart-args"]')).length > 0);
+    await scrubRestart();
     await shot("restart");
     await p.click('[data-qa="restart-cancel"]');
   }
@@ -194,8 +225,10 @@ try {
     });
     await p.send("Page.startScreencast", { format: "jpeg", quality: 85, maxWidth: 1440, maxHeight: 900 });
     let n = 0;
+    // While paused no frames are kept: the tour cuts past a loading state.
+    let paused = false;
     const ticker = setInterval(() => {
-      if (latest) writeFileSync(join(FRAMES, `${String(n++).padStart(5, "0")}.jpg`), latest);
+      if (latest && !paused) writeFileSync(join(FRAMES, `${String(n++).padStart(5, "0")}.jpg`), latest);
     }, 1000 / FPS);
     const wait = (s: number) => Bun.sleep(s * 1000);
     try {
@@ -205,9 +238,19 @@ try {
       await wait(3);
       await p.click('[data-qa="issue-detail-close"]');
       await nav("issues", "workflow");
-      await wait(3.5);
+      await p.visible('[data-qa="wf-graph"] svg', 10_000);
+      // The tour stays 1440 wide: scroll the graph to show its right-hand states.
+      await wait(2);
+      await p.evaluate(() => document.getElementById("wf-graph")!.scrollTo({ left: 1e5, behavior: "smooth" }));
+      await wait(2.5);
+      paused = true;
+      // The summary still reads "Trace as of ..." from the still; clear it so
+      // only the reply to this visit (often "Updating the trace...") counts.
+      await p.evaluate(() => { document.getElementById("req-trace-state")!.textContent = ""; });
       await tab("requirements");
       await nav("requirements", "all");
+      await traceSettled();
+      paused = false;
       await wait(2.5);
       await p.click(`[data-qa="req:${total}"]`);
       await wait(3);
@@ -215,6 +258,9 @@ try {
       await p.click(`[data-qa="chat:${(await bridge.waitSession(started.name)).session_id}"]`);
       await wait(1);
       await p.click('[data-qa="restart-session"]:not([aria-disabled])');
+      await p.visible('[data-qa="restart-dialog"]');
+      await until("the preview", async () => (await p.text('[data-qa="restart-args"]')).length > 0);
+      await scrubRestart();
       await wait(3.5);
       await p.click('[data-qa="restart-cancel"]');
       await wait(1);
