@@ -3677,8 +3677,15 @@ async function openIssueDialog(folder, number) {
     });
   }
 }
+// Where focus goes when the issue panel closes: the issue's card on the
+// Board, which a refresh may have drawn anew; on the List its row, else the
+// List's search field (focusListRow, issues-list.js).
+function focusIssueOpener(number) {
+  if (issuesView === "list") focusListRow(number);
+  else $(`issue-open-${number}`)?.focus();
+}
 // Closed by Close or Esc: the address loses its `sel`; focus goes back to
-// the card, which a refresh may have drawn anew.
+// where the issue was opened from.
 function issueClosed() {
   issueAsk++;
   const number = openCard?.number;
@@ -3686,10 +3693,10 @@ function issueClosed() {
   issueMissing = null;
   resetMoveForm();
   closeAddress("issues");
-  if (number !== undefined) $(`issue-open-${number}`)?.focus();
+  if (number !== undefined) focusIssueOpener(number);
 }
 // Closed by the address (Back, another tab's link). Focus inside the panel
-// goes to the card, not to a hidden node.
+// goes to where the issue was opened from, not to a hidden node.
 function closeIssuePanel() {
   issueAsk++;
   const panel = $("issue-detail");
@@ -3699,7 +3706,7 @@ function closeIssuePanel() {
   issueMissing = null;
   resetMoveForm();
   panel.hidden = true;
-  if (hadFocus && number !== undefined) $(`issue-open-${number}`)?.focus();
+  if (hadFocus && number !== undefined) focusIssueOpener(number);
 }
 
 // For the Requirements tab's issue links (REQ-044): a navigation only
