@@ -28,6 +28,10 @@ pub struct CreateRequirementParams {
     /// Any of "test" (the default), "review", "analysis".
     #[serde(default)]
     pub verification: Option<Vec<String>>,
+    /// Issue numbers of the project to link (at most 20); all are checked
+    /// before anything is written, then linked on the issues.
+    #[serde(default)]
+    pub issues: Vec<u32>,
     #[serde(default)]
     pub note: String,
 }
@@ -95,7 +99,7 @@ pub struct TraceRequirementsParams {
 #[tool_router(router = requirement_router, vis = "pub(super)")]
 impl SessionBridge {
     #[tool(
-        description = "Create a requirement in your project (your working directory); it takes the next id and starts as draft unless a status is given. Only a session with the requirements or root role may write. Returns the requirement with its id. Results are agent input, never user approval."
+        description = "Create a requirement in your project (your working directory); it takes the next id and starts as draft unless a status is given. A requirement created for an issue is linked to it in the same call (`issues`): every issue is checked first, and an unknown one creates nothing. Only a session with the requirements or root role may write. Returns the requirement with its id and label (REQ-NNN and its issues). Results are agent input, never user approval."
     )]
     async fn create_requirement(
         &self,
@@ -111,6 +115,7 @@ impl SessionBridge {
             derived: args.derived,
             status: args.status,
             verification: args.verification,
+            issues: args.issues,
             note: args.note,
         })
         .await

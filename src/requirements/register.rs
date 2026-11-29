@@ -6,7 +6,7 @@
 //!
 //! - REQ-001: <first line of text>
 //!   <further text lines>
-//!   level: low; parent: REQ-043; status: draft; verification: test, review
+//!   level: low; parent: REQ-043; status: draft; verification: test, review; issues: #6, #12
 //! ```
 //!
 //! Continuation lines and the attribute line are both indented two spaces:
@@ -14,7 +14,12 @@
 //! one. Export writes it whenever an attribute differs from the defaults
 //! (high, approved, test, no parent, not derived), and also when the text's
 //! last line would parse as one, so import never takes text for attributes.
-use super::{Level, Methods, ReqError, ReqId, Requirement, Status, check, check_text, yes_no};
+//! `issues` (A-1, AC-27) lists the issues naming the requirement, last; it
+//! is written for the reader and ignored on import, since links live on the
+//! issues.
+use super::{
+    Level, Methods, ReqError, ReqId, Requirement, Status, check, check_text, label::Links, yes_no,
+};
 
 /// A requirement read from a register: no history (the store adds it).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,7 +46,14 @@ impl From<&Requirement> for Imported {
     }
 }
 
-const KEYS: [&str; 5] = ["level", "parent", "derived", "status", "verification"];
+const KEYS: [&str; 6] = [
+    "level",
+    "parent",
+    "derived",
+    "status",
+    "verification",
+    "issues",
+];
 const INDENT: &str = "  ";
 
 /// The attributes that differ from the defaults, in the register's order.
@@ -79,9 +91,17 @@ fn attribute_parts(line: &str) -> Option<Vec<(&str, &str)>> {
     Some(parts)
 }
 
-/// The register text: entries in id order, one blank line between them;
-/// the same requirements give the same bytes (AC-6).
+/// The register without links, for tests written before A-1; production
+/// always exports with the links (`export_with`).
+#[cfg(test)]
 pub fn export(reqs: &[Requirement]) -> String {
+    export_with(reqs, &Links::default())
+}
+
+/// The register text: entries in id order, one blank line between them,
+/// each linked one with its issues; the same requirements and links give
+/// the same bytes (AC-6, AC-27).
+pub fn export_with(reqs: &[Requirement], links: &Links) -> String {
     let mut sorted: Vec<Imported> = reqs.iter().map(Imported::from).collect();
     sorted.sort_by_key(|r| r.id);
     let mut out = String::from("# Requirements\n");
@@ -96,6 +116,11 @@ pub fn export(reqs: &[Requirement]) -> String {
             out.push('\n');
         }
         let mut attrs = attributes(req);
+        let issues = links.of(req.id);
+        if !issues.is_empty() {
+            let numbers: Vec<String> = issues.iter().map(|n| format!("#{n}")).collect();
+            attrs.push(("issues", numbers.join(", ")));
+        }
         if attrs.is_empty() && rest.last().is_some_and(|l| attribute_parts(l).is_some()) {
             attrs.push(("status", req.status.as_str().to_owned()));
         }
@@ -182,6 +207,8 @@ fn read_entry(entry: Entry) -> Result<Imported, ReqError> {
                 };
             }
             "status" => read(Status::parse(&value).map(|v| req.status = v))?,
+            // Written for the reader; the links live on the issues (AC-27).
+            "issues" => {}
             _ => read(Methods::parse(&value).map(|v| req.methods = v))?,
         }
     }

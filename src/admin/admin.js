@@ -2908,7 +2908,8 @@ async function refreshRequirements(force = false) {
     reqRows = reply.rows ?? [];
     reqRowsTraced = reply.trace ?? null;
     renderReqPicker();
-    const key = JSON.stringify([reply.project, reply.revision, request, reqRowsTraced, reqMissing()]);
+    // Labels too: a link made on the board changes no requirement (AC-31).
+    const key = JSON.stringify([reply.project, reply.revision, request, reqRowsTraced, reqMissing(), reqRows.map((r) => r.label)]);
     if (force || key !== shownReq) {
       shownReq = key;
       renderReqTree();
@@ -2918,7 +2919,7 @@ async function refreshRequirements(force = false) {
     $("requirements-note").textContent = reqMissing() ? `This project's folder no longer exists; its requirements are read-only.` : "";
     // The open requirement follows a change made elsewhere, by an agent too (AC-24).
     const row = reqDetail && reqRows.find((r) => r.id === reqDetail.id);
-    if (row && row.version !== reqDetail.version && navSelection.requirements === "detail") await openReqDetail(reqDetail.id, true);
+    if (row && (row.version !== reqDetail.version || row.label !== reqDetail.label) && navSelection.requirements === "detail") await openReqDetail(reqDetail.id, true);
   } catch (error) {
     $("requirements-note").textContent = error.message;
   } finally {
@@ -3006,7 +3007,11 @@ function reqItem(row, children, orphan) {
   const text = element("span", "req-row__text");
   if (row.snippet) text.append(...snippetNodes(row.snippet));
   else text.textContent = row.text;
-  button.append(element("span", "req-row__id", row.id), badge(row.status, `req-${row.status}`), text);
+  // The label (A-1): the id and its issues, "+n" over three; all of them on hover.
+  const label = Views.label(row.id, row.issues ?? []);
+  const id = element("span", "req-row__id", label.text);
+  id.title = label.full;
+  button.append(id, badge(row.status, `req-${row.status}`), text);
   for (const gap of row.gaps ?? []) {
     const mark = badge(gap, "req-gap");
     mark.title = GAP_NAMES[gap] ?? gap;
@@ -3136,8 +3141,12 @@ function closeReqPanel() {
 function openRequirement(folder, id) {
   Views.go({ ...viewState("requirements"), project: folder, sel: id }, { push: true, fromLink: true });
 }
+// A requirement id in the detail (parent, children): its label as the rows
+// have it, the bare id when the rows do not show it.
 function reqLink(id) {
-  const button = element("button", "link-button", id);
+  const label = Views.label(id, reqRows.find((r) => r.id === id)?.issues ?? []);
+  const button = element("button", "link-button", label.text);
+  button.title = label.full;
   button.type = "button";
   button.dataset.qa = `req-link:${id}`;
   button.addEventListener("click", () => Views.go({ ...viewState("requirements"), sel: id }, { push: true, fromLink: true }));
@@ -3188,7 +3197,7 @@ function renderReqDetail(open = false) {
   else if (panel.hidden || panel.classList.contains("pane--off")) return;
   // The shared panel (C-5): header, fields, linked issues, trace, history.
   Views.detail(panel, {
-    title: r.id,
+    title: Views.label(r.id, r.issues.map((i) => i.number)).full,
     badges: [badge(r.status, `req-${r.status}`), badge(`${r.level} level`, "req-level")],
     sections: [
       { nodes: [reqPart("text"), reqPart("attrs")] },
@@ -3244,6 +3253,9 @@ async function startReqForm(detail) {
     box.checked = (detail?.verification ?? ["test"]).includes(box.value);
   }
   $("req-note").value = "";
+  $("req-issues").value = "";
+  $("req-issues").setCustomValidity("");
+  for (const id of ["req-issues-field", "req-issues-help"]) $(id).hidden = Boolean(detail);
   $("req-form-changed").textContent = "";
   // Parents: the project's high-level requirements, whatever the list shows.
   let parents = [];
@@ -3270,6 +3282,11 @@ function syncReqForm() {
   $("req-derived-field").hidden = !low;
   $("req-parent").disabled = $("req-derived").checked;
 }
+/** "#6, 12" -> [6, 12]: the numbers the Issues field holds (its pattern
+ * has checked the form). */
+function issueNumbers(text) {
+  return [...new Set((text.match(/[0-9]+/g) ?? []).map(Number))];
+}
 async function saveReq(event) {
   event.preventDefault();
   const body = {
@@ -3280,6 +3297,8 @@ async function saveReq(event) {
     ...reqFormFields(),
     note: $("req-note").value.trim(),
   };
+  // A new requirement links the issues given (AC-29); the bridge checks them.
+  if (!reqEditing) body.issues = issueNumbers($("req-issues").value);
   try {
     const reply = await call(body);
     reqDetail = reply.requirement;
@@ -3340,6 +3359,9 @@ document.addEventListener("DOMContentLoaded", () => {
   $("req-form-level").addEventListener("change", syncReqForm);
   $("req-derived").addEventListener("change", syncReqForm);
   $("req-form").addEventListener("submit", saveReq);
+  // The Issues field says how to fix its value; cleared as it is edited.
+  $("req-issues").addEventListener("invalid", () => $("req-issues").setCustomValidity("Issue numbers, such as #6, 12."));
+  $("req-issues").addEventListener("input", () => $("req-issues").setCustomValidity(""));
   $("req-cancel").addEventListener("click", () => {
     reqEditing = null;
     openNavItem("requirements", reqDetail ? "detail" : "all");

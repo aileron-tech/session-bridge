@@ -81,6 +81,29 @@ let x = \"REQ-015\";
     assert_eq!(sites, [(14, "bare"), (18, "line_comment")]);
 }
 
+/* REQ-044: AC-30: a label (`REQ-051 #6`) is no reference: a test annotated
+only with a label is a G-2 site; an id beside a label still counts. */
+#[test]
+fn a_label_is_no_reference() {
+    assert_eq!(
+        ids("REQ-051 #6 #12 and REQ-007, REQ-008 #"),
+        [ReqId(7), ReqId(8)]
+    );
+    let text = "\
+/* REQ-051 #6: labelled only */
+#[test]
+fn labelled() {}
+
+/* REQ-052, REQ-051 #6: one id, one label */
+#[test]
+fn mixed() {}
+";
+    let scan = scan_file("tests/a.rs", text);
+    assert_eq!(kinds(&scan), [(5, 52, RefKind::Test)]);
+    let sites: Vec<&str> = scan.unannotated.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(sites, ["labelled"]);
+}
+
 /* REQ-044: Trace rules, qa domains: a member `<name>: async (ctx) =>` is a
 test, annotated by a comment directly before it or inside its body before
 its first step (the forms of qa/domains/asking.ts, chats.ts and cron.ts); a
@@ -291,6 +314,44 @@ fn markdown_and_csv_hold_the_same_rows() {
     assert_eq!(md_rows.len(), trace.findings.len() + trace.rows.len());
     assert_eq!(md_rows, csv_rows);
 }
+/* REQ-044: AC-30: the matrix shows labels in text, md and csv; md and csv
+keep the id as a column of its own, the label beside it, for gap rows too. */
+#[test]
+fn reports_show_labels() {
+    let trace = build(&gapped(), annotation());
+    let text = render(&trace, Format::Text);
+    assert!(
+        text.lines()
+            .any(|l| l.starts_with("REQ-001 #7 high approved")),
+        "{text}"
+    );
+    assert!(
+        text.lines().any(|l| l.starts_with("REQ-002 low approved")),
+        "{text}"
+    );
+    let csv = render(&trace, Format::Csv);
+    assert!(csv.starts_with("record,requirement,label,gap,"), "{csv}");
+    let rows: Vec<Vec<String>> = csv.lines().skip(1).map(csv_fields).collect();
+    let req1 = rows
+        .iter()
+        .find(|r| r[0] == "requirement" && r[1] == "REQ-001")
+        .unwrap();
+    assert_eq!(req1[2], "REQ-001 #7");
+    let req6 = rows
+        .iter()
+        .find(|r| r[0] == "requirement" && r[1] == "REQ-006")
+        .unwrap();
+    assert_eq!(req6[2], "REQ-006 #8");
+    for gap in rows.iter().filter(|r| r[0] == "gap" && r[1] == "REQ-003") {
+        assert_eq!(gap[2], "REQ-003 #7");
+    }
+    let md = render(&trace, Format::Markdown);
+    assert!(
+        md.contains("| requirement | REQ-001 | REQ-001 #7 |"),
+        "{md}"
+    );
+}
+
 /// The fields of one CSV line: quoted fields may hold commas and `""`.
 fn csv_fields(line: &str) -> Vec<String> {
     let mut fields = vec![String::new()];

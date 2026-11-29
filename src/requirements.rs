@@ -3,6 +3,7 @@
 //! entry per change. Pure: no I/O and no clock (callers pass `at`); the
 //! store applies a checked requirement in one transaction.
 pub mod cli;
+pub mod label;
 pub mod register;
 pub mod store;
 pub mod view;
@@ -21,6 +22,13 @@ pub const TEXT_MAX: usize = 4000;
 pub struct ReqId(pub u32);
 impl ReqId {
     pub fn parse(text: &str) -> Result<ReqId, ReqError> {
+        // A label where an id belongs says which id to give (AC-26).
+        if let Some(id) = label::label_id(text) {
+            return Err(ReqError::Label {
+                label: text.to_owned(),
+                id,
+            });
+        }
         let bad = || ReqError::Id(text.to_owned());
         let digits = text.strip_prefix("REQ-").ok_or_else(bad)?;
         let canonical = digits.len() >= 3
@@ -289,6 +297,8 @@ pub enum ReqError {
     Field { field: &'static str, rule: String },
     #[error("id: {0} is not a requirement id")]
     Id(String),
+    #[error("id: give the id alone ({id}), not its label \"{label}\"")]
+    Label { label: String, id: ReqId },
     #[error("{0} not found")]
     NotFound(ReqId),
     #[error("nothing to change")]

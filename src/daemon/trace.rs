@@ -6,7 +6,7 @@
 //! never waits; the CLI and the tool wait for a current trace.
 use super::{Control, now};
 use crate::{
-    requirements::{Requirement, register},
+    requirements::{Requirement, label::Links, register},
     trace::{self, Input, IssueRef, Trace, files},
 };
 use anyhow::{Context, Result};
@@ -162,10 +162,13 @@ impl Control {
         if last == Some(key) {
             return Ok(None);
         }
-        // G-8 compares the committed register (HEAD's), not the working copy.
+        // G-8 compares the committed register (HEAD's), not the working
+        // copy, with the export as it is now, links included (AC-28).
+        let links =
+            Links::from_issues(issues.iter().map(|i| (i.number, i.requirements.as_slice())));
         let register_differs = files::committed(folder, "docs/requirements.md")
             .await
-            .map(|text| text != register::export(&requirements));
+            .map(|text| text != register::export_with(&requirements, &links));
         let (mode, scan) = {
             let owned = folder.to_owned();
             tokio::task::spawn_blocking(move || {

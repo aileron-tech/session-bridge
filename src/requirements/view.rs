@@ -1,7 +1,7 @@
 //! What the tools and the admin page read about requirements (REQ-044,
 //! architect-1's admin API): rows, the detail, the tab's list and the trace
 //! state. Pure shapes built from the domain values.
-use super::{FieldChange, Requirement, Who};
+use super::{FieldChange, Requirement, Who, label::label};
 use crate::issues::view::BoardProject;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -81,6 +81,8 @@ pub struct Traced {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequirementRow {
     pub id: String,
+    /// The id and the issues naming it, `REQ-051 #6 #12` (A-1, AC-26).
+    pub label: String,
     pub level: String,
     pub status: String,
     pub parent: Option<String>,
@@ -102,6 +104,7 @@ impl RequirementRow {
     ) -> RequirementRow {
         RequirementRow {
             id: req.id.to_string(),
+            label: label(req.id, &issues.iter().copied().collect()),
             level: req.level.as_str().into(),
             status: req.status.as_str().into(),
             parent: req.parent.map(|p| p.to_string()),
@@ -127,6 +130,8 @@ fn methods(req: &Requirement) -> Vec<String> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequirementView {
     pub id: String,
+    /// The id and the issues naming it, `REQ-051 #6 #12` (A-1, AC-26).
+    pub label: String,
     pub text: String,
     pub level: String,
     pub status: String,
@@ -151,6 +156,7 @@ impl RequirementView {
     ) -> RequirementView {
         RequirementView {
             id: req.id.to_string(),
+            label: label(req.id, &issues.iter().map(|i| i.number).collect()),
             text: req.text.clone(),
             level: req.level.as_str().into(),
             status: req.status.as_str().into(),
@@ -216,8 +222,8 @@ impl TraceSummary {
     }
 }
 
-/// `list_requirements` as a Markdown table: id, level, status, parent and
-/// the text's first line.
+/// `list_requirements` as a Markdown table: the id with its issues (the
+/// label), level, status, parent and the text's first line.
 pub fn table(rows: &[RequirementRow]) -> String {
     let mut out = String::from("| id | level | status | parent | text |\n|---|---|---|---|---|\n");
     for row in rows {
@@ -225,7 +231,7 @@ pub fn table(rows: &[RequirementRow]) -> String {
         let first = text.lines().next().unwrap_or("").replace('|', "\\|");
         out.push_str(&format!(
             "| {} | {} | {} | {} | {} |\n",
-            row.id,
+            row.label,
             row.level,
             row.status,
             row.parent.as_deref().unwrap_or(""),

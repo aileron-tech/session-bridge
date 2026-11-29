@@ -143,6 +143,7 @@ fn create(sender: &str, text: &str, level: &str, parent: Option<&str>) -> Reques
         derived: false,
         status: None,
         verification: None,
+        issues: vec![],
         note: "from the spec".into(),
     }
 }
@@ -416,6 +417,144 @@ async fn linking_issues_writes_on_the_issues() {
     );
 }
 
+/// A new issue of the project, created by `sender`; its number.
+async fn new_issue(s: &Setup, sender: &str, title: &str) -> u32 {
+    match s
+        .node
+        .rpc(Request::CreateIssue {
+            sender: sender.into(),
+            title: title.into(),
+            criteria: vec!["It works".into()],
+            owner: None,
+            reviewer: None,
+            qa_owner: None,
+            next_step: String::new(),
+            blocker: String::new(),
+            waits_for: None,
+            requirements: vec![],
+            priority: None,
+            note: String::new(),
+            kind: None,
+            version: None,
+            release: None,
+        })
+        .await
+    {
+        Reply::IssueShown { issue } => issue.issue.number,
+        other => panic!("expected the issue, got {other:?}"),
+    }
+}
+/// The history notes of issue `number`.
+async fn issue_notes(s: &Setup, number: u32) -> Vec<Value> {
+    match s
+        .node
+        .rpc(Request::ShowIssue {
+            sender: s.reader.clone(),
+            number,
+        })
+        .await
+    {
+        Reply::IssueShown { issue } => serde_json::to_value(issue).unwrap()["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| json!({"who": h["who"], "note": h["note"]}))
+            .collect(),
+        other => panic!("expected the issue, got {other:?}"),
+    }
+}
+
+/* REQ-044: AC-29, AC-26: create_requirement with `issues` checks every issue first (an unknown one creates nothing and is named), then links each on the issue with its history entry; the result carries the label; the admin page's create form links as the user; a label given as an id is refused naming the id. */
+#[tokio::test(flavor = "multi_thread")]
+async fn creating_with_issues_links_them() {
+    let s = setup().await;
+    let page = AdminPage::open(&s.node).await;
+    assign(&page, &s.writer, "requirements").await;
+    let six = new_issue(&s, &s.reader, "Board lanes").await;
+    let seven = new_issue(&s, &s.reader, "Board cards").await;
+
+    let mut unknown = create(&s.writer, "Lanes show the delivery", "high", None);
+    if let Request::CreateRequirement { issues, .. } = &mut unknown {
+        *issues = vec![six, 99];
+    }
+    let refused = error(s.node.rpc(unknown).await);
+    assert!(refused.contains("#99 not found"), "{refused}");
+    let listed = s
+        .node
+        .rpc(Request::ListRequirements {
+            sender: s.reader.clone(),
+            level: None,
+            status: None,
+            gaps: false,
+            query: None,
+            limit: None,
+        })
+        .await;
+    match listed {
+        Reply::RequirementList { rows, .. } => {
+            assert!(rows.is_empty(), "nothing created: {rows:?}")
+        }
+        other => panic!("expected the list, got {other:?}"),
+    }
+    assert_eq!(
+        issue_notes(&s, six).await.len(),
+        1,
+        "the issue is unchanged"
+    );
+
+    let mut linked = create(&s.writer, "Lanes show the delivery", "high", None);
+    if let Request::CreateRequirement { issues, .. } = &mut linked {
+        *issues = vec![seven, six];
+    }
+    let made = shown(s.node.rpc(linked).await);
+    assert_eq!(made["id"], "REQ-001");
+    assert_eq!(made["label"], format!("REQ-001 #{six} #{seven}"));
+    assert_eq!(made["issues"].as_array().unwrap().len(), 2);
+    for number in [six, seven] {
+        let last = issue_notes(&s, number).await.last().unwrap().clone();
+        assert_eq!(
+            last,
+            json!({"who": {"kind": "session", "name": WRITER}, "note": "links REQ-001: from the spec"})
+        );
+    }
+
+    // The admin page's create form, as the user.
+    let reply = page
+        .ok(json!({"method": "user_save_requirement", "project": s.folder, "id": null, "version": null, "text": "Cards show the label", "level": "high", "parent": null, "derived": false, "status": "draft", "verification": ["test"], "issues": [six], "note": ""}))
+        .await;
+    assert_eq!(
+        reply["requirement"]["label"],
+        format!("REQ-002 #{six}"),
+        "{reply}"
+    );
+    let last = issue_notes(&s, six).await.last().unwrap().clone();
+    assert_eq!(
+        last,
+        json!({"who": {"kind": "user"}, "note": "links REQ-002"})
+    );
+    let (_, edit) = page
+        .call(json!({"method": "user_save_requirement", "project": s.folder, "id": "REQ-002", "version": 1, "text": "Cards show the label", "level": "high", "parent": null, "derived": false, "status": "draft", "verification": ["test"], "issues": [seven], "note": ""}))
+        .await;
+    assert!(
+        edit.to_string()
+            .contains("only a new requirement links issues"),
+        "{edit}"
+    );
+
+    let label = error(
+        s.node
+            .rpc(Request::ShowRequirement {
+                sender: s.reader.clone(),
+                id: format!("REQ-001 #{six}"),
+            })
+            .await,
+    );
+    assert_eq!(
+        label,
+        format!("id: give the id alone (REQ-001), not its label \"REQ-001 #{six}\"")
+    );
+}
+
 /* REQ-044: AC-19..AC-23 on the bridge: the admin page lists a project's requirements with its projects and a revision, shows one, creates and edits as the user (history who user), refuses a stale edit with HTTP 409 and a field rule by name; the control socket cannot write as the user; a trace that cannot be built is shown as failed, with why. */
 #[tokio::test(flavor = "multi_thread")]
 async fn the_user_edits_on_the_admin_page() {
@@ -553,6 +692,7 @@ async fn the_user_edits_on_the_admin_page() {
                 derived: false,
                 status: "draft".into(),
                 verification: vec!["test".into()],
+                issues: vec![],
                 note: String::new(),
             })
             .await,
@@ -831,6 +971,15 @@ async fn requirement_tools_through_mcp() {
         tool_result(&answers[&6])["requirement"]["text"],
         "Sessions message each other"
     );
+    assert_eq!(tool_result(&answers[&6])["requirement"]["label"], "REQ-001");
+    let answers = mcp_calls(
+        &mut input,
+        &mut output,
+        &[(7, "list_requirements", json!({}))],
+    )
+    .await;
+    // AC-26: rows carry the label; the table's id column shows it.
+    assert_eq!(tool_result(&answers[&7])["rows"][0]["label"], "REQ-001");
     drop(input);
 }
 
@@ -1018,11 +1167,12 @@ fn git_repo(folder: &Path, files: &[(&str, &str)]) {
     ]);
 }
 
-/* REQ-044: AC-14 (store), AC-22, AC-21, AC-5: the bridge traces a project
-from its store and its issues: `trace --check` fails on G-1, G-6 and G-8
-and names them; the tab's summary counts them, a gap filter lists them, a
+/* REQ-044: AC-14 (store), AC-22, AC-21, AC-5, AC-28: the bridge traces a
+project from its store and its issues: `trace --check` fails on G-1, G-6 and
+G-8 and names them; the tab's summary counts them, a gap filter lists them, a
 detail shows its tests; the tool gives the same report; nothing is written
-in the project folder. */
+in the project folder; a link added after the register was committed brings
+G-8 back. */
 #[tokio::test(flavor = "multi_thread")]
 async fn the_bridge_traces_the_store_and_the_issues() {
     let s = setup().await;
@@ -1090,7 +1240,8 @@ async fn the_bridge_traces_the_store_and_the_issues() {
         "G-1 REQ-001: approved and verified by test, but no test names it",
         "G-6 REQ-001: approved, but no issue names it",
         "G-8 docs/requirements.md: the committed register differs from an export of the store",
-        "REQ-002 high approved [test]; tests: tests/a.rs:1; issues: #1",
+        // The row starts with the label: the id and the issue naming it (AC-30).
+        "REQ-002 #1 high approved [test]; tests: tests/a.rs:1; issues: #1",
     ] {
         assert!(report.contains(line), "missing {line:?} in\n{report}");
     }
@@ -1144,8 +1295,12 @@ async fn the_bridge_traces_the_store_and_the_issues() {
     {
         Reply::TraceReport { report, fails } => {
             assert!(fails);
-            assert!(report.starts_with("record,requirement,gap,"), "{report}");
-            assert!(report.contains("gap,REQ-001,G-6,"), "{report}");
+            assert!(
+                report.starts_with("record,requirement,label,gap,"),
+                "{report}"
+            );
+            // The label column sits beside the id (AC-30).
+            assert!(report.contains("gap,REQ-001,REQ-001,G-6,"), "{report}");
         }
         other => panic!("expected the report, got {other:?}"),
     }
@@ -1159,7 +1314,8 @@ async fn the_bridge_traces_the_store_and_the_issues() {
     );
     // G-8 compares the committed register: a working copy equal to the
     // export does not clear it; committing it does.
-    let export = "# Requirements\n\n- REQ-001: Sessions message each other\n\n- REQ-002: Messages are kept\n";
+    // The export lists the issue naming REQ-002 (A-1, AC-27).
+    let export = "# Requirements\n\n- REQ-001: Sessions message each other\n\n- REQ-002: Messages are kept\n  issues: #1\n";
     fs::write(s.folder.join("docs/requirements.md"), export).unwrap();
     let trace_text = async || {
         let output = s
@@ -1193,6 +1349,19 @@ async fn the_bridge_traces_the_store_and_the_issues() {
     assert!(committed.success());
     let traced = trace_text().await;
     assert!(!traced.contains("G-8"), "committed: {traced}");
+    // AC-28: a link made after the commit: the committed register is stale.
+    shown(
+        s.node
+            .rpc(update_with(&s.writer, "REQ-001", None, vec![1], vec![]))
+            .await,
+    );
+    eventually("G-8 after the link", async || {
+        trace_text()
+            .await
+            .contains("G-8 docs/requirements.md")
+            .then_some(())
+    })
+    .await;
 }
 
 /* REQ-044: AC-6, AC-7, AC-9 through the CLI: `requirements export` prints

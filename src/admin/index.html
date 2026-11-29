@@ -537,6 +537,8 @@
           <label><input type="checkbox" name="req-verification" value="review" data-qa="req-verify-review"> Review</label>
           <label><input type="checkbox" name="req-verification" value="analysis" data-qa="req-verify-analysis"> Analysis</label>
         </fieldset>
+        <label class="req-form__wide" id="req-issues-field">Issues to link <input id="req-issues" name="req-issues" data-qa="req-issues" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" pattern="\s*#?[0-9]{1,9}(\s*[, ]\s*#?[0-9]{1,9})*\s*" aria-describedby="req-issues-help"></label>
+        <p class="schedule-form__hint req-form__wide" id="req-issues-help">A new requirement only: issue numbers of this project, such as #6, 12. Each is checked first; an unknown one creates nothing.</p>
         <label class="req-form__wide">Note for the history <input id="req-note" data-qa="req-note" autocomplete="off"></label>
         <p class="req-form__changed" id="req-form-changed" role="status"></p>
         <div class="schedule-form__actions req-form__wide">

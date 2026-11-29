@@ -16,7 +16,7 @@ use crate::requirements::ReqId;
 use std::collections::BTreeSet;
 
 /// The requirement ids named on `line`: `REQ-` and at least 3 digits, not
-/// part of a longer word.
+/// part of a longer word, and not a label's (`REQ-051 #6`).
 pub fn ids(line: &str) -> Vec<ReqId> {
     let bytes = line.as_bytes();
     let mut found = Vec::new();
@@ -30,8 +30,13 @@ pub fn ids(line: &str) -> Vec<ReqId> {
         let before_ok = start == 0 || !is_word(bytes[start - 1]);
         let end = start + 4 + digits;
         let after_ok = end == bytes.len() || !is_word(bytes[end]);
+        // `REQ-051 #6` is a label (A-1, AC-30): shown to readers, never a
+        // reference, so a test annotated only so stays unannotated (G-2).
+        let label =
+            bytes[end..].starts_with(b" #") && bytes.get(end + 2).is_some_and(u8::is_ascii_digit);
         if before_ok
             && after_ok
+            && !label
             && (3..=9).contains(&digits)
             && let Ok(n) = line[start + 4..end].parse::<u32>()
         {

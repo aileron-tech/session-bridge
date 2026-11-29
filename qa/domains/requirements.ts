@@ -335,6 +335,52 @@ export const requirements: Domain = {
       });
     },
 
+    /* REQ-044: AC-31: the tab shows labels (id and issues) in the tree, the search results, the detail and its links, updated within 5 seconds of a link made elsewhere; the create form links issues; labels are text only. */
+    labels: async (ctx) => {
+      const p = await ctx.step("a project with a requirements keeper", () => project(ctx));
+      const [high, low] = await ctx.step("a requirement and its child", async () => {
+        const high = await p.create("Sessions message each other");
+        return [high, await p.create("A send to an ended session is refused", { level: "low", parent: high })];
+      });
+      const [six, seven] = await ctx.step("two issues", async () => [await p.issue("Messaging"), await p.issue("Delivery")]);
+      const rowLabel = (id: string) => ctx.page.evaluate((i: string) => document.querySelector(`[data-qa="req:${i}"] .req-row__id`)?.textContent ?? null, id);
+      await ctx.step("open the tab on that project", () => openTab(ctx, p.folder));
+      ctx.expect((await rowLabel(high)) === high, `no issue yet: ${await rowLabel(high)}`);
+      await ctx.step("a link made by the agent shows within 5 seconds", async () => {
+        await p.update(high, { add_issues: [seven, six] });
+        await ctx.eventually("the row's label", async () => ((await rowLabel(high)) === `${high} #${six} #${seven}`) || null, 5_000);
+      });
+      await ctx.step("search results show labels too", async () => {
+        await ctx.page.type("#req-query", "message");
+        await ctx.eventually("the match", async () => ((await rowLabel(high)) === `${high} #${six} #${seven}`) || null);
+        await ctx.page.type("#req-query", "");
+      });
+      await ctx.step("the detail: its label as title; its child's link shows the child's label", async () => {
+        await openDetail(ctx, high);
+        const title = await ctx.page.text("#req-detail-title");
+        ctx.expect(title === `${high} #${six} #${seven}`, title);
+        ctx.expect((await ctx.page.text(`[data-qa="req-link:${low}"]`)) === low, "the child has no issue");
+      });
+      await ctx.step("the create form links issues; the label is text", async () => {
+        await ctx.nav("requirements", "new");
+        await ctx.page.type("#req-text", "Delivery states show <b>bold</b>");
+        await ctx.page.type("#req-issues", `#${six}, ${seven}`);
+        await ctx.page.click('[data-qa="req-save"]');
+        await ctx.eventually("created with its label", async () =>
+          ((await ctx.page.text("#req-detail-title")) === `REQ-003 #${six} #${seven}`) || null);
+        const markup = await ctx.page.evaluate(() => document.querySelectorAll("#req-detail b, #req-tree b").length);
+        ctx.expect(markup === 0, "text only");
+      });
+      await ctx.step("an unknown issue creates nothing and says which", async () => {
+        await ctx.nav("requirements", "new");
+        await ctx.page.type("#req-text", "Never created");
+        await ctx.page.type("#req-issues", "9999");
+        await ctx.page.click('[data-qa="req-save"]');
+        await ctx.eventually("the refusal", async () => ((await ctx.page.text("#req-form-changed")).includes("#9999 not found")) || null);
+        ctx.expect((await ids(ctx)).length === 3, "nothing created");
+      });
+    },
+
     /** AC-23, AC-24: the user creates (a refused check names the field),
      * edits, meets a change made meanwhile (409, the form kept), saves after
      * review; an agent's change appears while the tab is open; a project

@@ -18,7 +18,9 @@ use crate::{
     project_store::{self, StoreError},
     protocol::{Reply, Request},
     requirements::{
-        Draft, Level, Methods, Patch, ReqError, ReqId, Requirement, Status, Who, register,
+        Draft, Level, Methods, Patch, ReqError, ReqId, Requirement, Status, Who,
+        label::Links,
+        next_id, register,
         store::{FILE, Filter, Found, Refusal, ReqStore},
         view::{
             IssueLink, Ref, RequirementRow, RequirementView, TraceState, TraceSummary, Traced,
@@ -27,7 +29,7 @@ use crate::{
     },
 };
 use anyhow::{Context, Result};
-use links::{LinkEdit, LinkOutcome, link_note, link_report, plan_links};
+use links::{LinkEdit, LinkOutcome, Written, link_note, link_report, plan_links};
 use std::path::Path;
 
 mod links;
@@ -67,6 +69,9 @@ fn caller<'a>(live: &'a [Session], sender: &str) -> Result<&'a Session> {
 }
 /// The role a session needs to write requirements (AC-11).
 pub const WRITER_ROLE: &str = "requirements";
+/// The most issues one create links (AC-29).
+const LINK_MAX: usize = 20;
+
 fn may_write(role: Option<&str>) -> bool {
     role == Some(WRITER_ROLE) || crate::spawn::is_root(role)
 }
@@ -300,6 +305,7 @@ impl Control {
                 derived,
                 status,
                 verification,
+                issues: numbers,
                 note,
             } => {
                 let session = self.writer(&live, &sender).await?;
@@ -321,14 +327,12 @@ impl Control {
                     note,
                 };
                 let who = Who::Session(session.name.clone());
+                let issue_who = issues::Who::Session(session.name.clone());
                 let at = now()?;
-                let made = self
-                    .with_requirements(&folder, true, |store| {
-                        store.create(draft, who, at).map_err(refusal)
-                    })
-                    .await?
-                    .context("The project's requirements cannot be opened")?;
-                self.detail(&folder, made.id).await
+                let id = self
+                    .create_linked(&folder, &live, draft, who, issue_who, &numbers, at)
+                    .await?;
+                self.detail(&folder, id).await
             }
             Request::UpdateRequirement {
                 sender,
@@ -394,7 +398,13 @@ impl Control {
                 } else {
                     false
                 };
-                self.link_issues(&folder, &live, session, id, updated, edits, &note, at)
+                let written = if updated {
+                    Written::Updated
+                } else {
+                    Written::Unchanged
+                };
+                let who = issues::Who::Session(session.name.clone());
+                self.link_issues(&folder, &live, who, id, written, edits, &note, at)
                     .await?;
                 self.detail(&folder, id).await
             }
@@ -491,8 +501,13 @@ impl Control {
                     .with_requirements(&folder, false, |store| store.all().map_err(refusal))
                     .await?
                     .unwrap_or_default();
+                // Each requirement with the issues naming it (A-1, AC-27).
+                let naming = self.project_issues(&folder).await?;
+                let links = Links::from_issues(
+                    naming.iter().map(|i| (i.number, i.requirements.as_slice())),
+                );
                 Ok(Reply::RequirementsExport {
-                    text: register::export(&all),
+                    text: register::export_with(&all, &links),
                 })
             }
             Request::RequirementsImport {
@@ -526,6 +541,7 @@ impl Control {
                 derived,
                 status,
                 verification,
+                issues: numbers,
                 note,
             } => {
                 let folder = project_store::spell(&project)?;
@@ -551,15 +567,24 @@ impl Control {
                             methods,
                             note,
                         };
-                        let made = self
-                            .with_requirements(&folder, true, |store| {
-                                store.create(draft, Who::User, at).map_err(refusal)
-                            })
-                            .await?
-                            .context("The project's requirements cannot be opened")?;
-                        Ok(made.id)
+                        let id = self
+                            .create_linked(
+                                &folder,
+                                &live,
+                                draft,
+                                Who::User,
+                                issues::Who::User,
+                                &numbers,
+                                at,
+                            )
+                            .await?;
+                        Ok(id)
                     }
                     Some(id) => {
+                        anyhow::ensure!(
+                            numbers.is_empty(),
+                            "issues: only a new requirement links issues here; link an existing one from its issues"
+                        );
                         let id = req_id(&id)?;
                         let version =
                             version.context("version: an edit carries the version it showed")?;
@@ -682,17 +707,79 @@ impl Control {
         })
     }
 
+    /// AC-29: creates a requirement and links `numbers` to it. Every link
+    /// is planned with the next id before anything is written, so an unknown
+    /// issue creates nothing (the refusal names it). The two stores are
+    /// separate files, so a failure after the creation is reported step by
+    /// step and never retried (as AC-12).
+    #[allow(clippy::too_many_arguments)]
+    async fn create_linked(
+        &self,
+        folder: &Path,
+        live: &[Session],
+        draft: Draft,
+        who: Who,
+        issue_who: issues::Who,
+        numbers: &[u32],
+        at: u64,
+    ) -> Result<ReqId> {
+        anyhow::ensure!(numbers.len() <= LINK_MAX, "issues: at most {LINK_MAX}");
+        let note = draft.note.clone();
+        let issues_now = if numbers.is_empty() {
+            Vec::new()
+        } else {
+            let all = self
+                .with_requirements(folder, false, |store| store.all().map_err(refusal))
+                .await?
+                .unwrap_or_default();
+            let issues_now = self.project_issues(folder).await?;
+            plan_links(&issues_now, next_id(&all), numbers, &[], &note)
+                .map_err(|e| anyhow::anyhow!(e))?;
+            issues_now
+        };
+        let made = self
+            .with_requirements(folder, true, |store| {
+                store.create(draft, who, at).map_err(refusal)
+            })
+            .await?
+            .context("The project's requirements cannot be opened")?;
+        if numbers.is_empty() {
+            return Ok(made.id);
+        }
+        // Another create may have taken the peeked id: plan again with the
+        // real one (pure; only the id's length can change the outcome).
+        let edits = plan_links(&issues_now, made.id, numbers, &[], &note).map_err(|e| {
+            anyhow::anyhow!(
+                "{} created; no issue linked: {e}. Nothing else was changed; check the issues before trying again.",
+                made.id
+            )
+        })?;
+        self.link_issues(
+            folder,
+            live,
+            issue_who,
+            made.id,
+            Written::Created,
+            edits,
+            &note,
+            at,
+        )
+        .await?;
+        Ok(made.id)
+    }
+
     /// AC-12: writes the checked `edits` on the issues in order, each in
-    /// that issue's history (who the session). The first failure stops the
-    /// rest, and the reply names every step; nothing is retried.
+    /// that issue's history (`who`: the session, or the user). The first
+    /// failure stops the rest, and the reply names every step; nothing is
+    /// retried.
     #[allow(clippy::too_many_arguments)]
     async fn link_issues(
         &self,
         folder: &Path,
         live: &[Session],
-        session: &Session,
+        who: issues::Who,
         id: ReqId,
-        updated: bool,
+        written: Written,
         edits: Vec<LinkEdit>,
         note: &str,
         at: u64,
@@ -710,7 +797,7 @@ impl Control {
                 outcomes.push(LinkOutcome::NotTried(edit));
                 continue;
             }
-            let who = issues::Who::Session(session.name.clone());
+            let who = who.clone();
             let names = names.clone();
             let note = link_note(id, edit.adding, note);
             let (number, adding, id_text) = (edit.number, edit.adding, id.to_string());
@@ -736,7 +823,7 @@ impl Control {
                 }
             }
         }
-        anyhow::ensure!(!failed, "{}", link_report(id, updated, &outcomes));
+        anyhow::ensure!(!failed, "{}", link_report(id, written, &outcomes));
         Ok(())
     }
 }

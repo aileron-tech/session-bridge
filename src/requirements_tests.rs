@@ -360,6 +360,47 @@ fn export_writes_the_register_format() {
     assert_eq!(register::export(&[]), "# Requirements\n");
 }
 
+/* REQ-044: AC-27, AC-28: the export writes `issues: #6, #12` last on a linked requirement's attribute line and nothing for an unlinked one; importing it gives the same requirements and no links; two exports are identical; a register exported before a link differs from the export after it (G-8). */
+#[test]
+fn export_lists_the_issues() {
+    use super::label::Links;
+    let named = [
+        (12, vec!["REQ-001".to_string()]),
+        (6, vec!["REQ-001".to_string(), "REQ-045".to_string()]),
+    ];
+    let links = Links::from_issues(named.iter().map(|(n, ids)| (*n, ids.as_slice())));
+    let text = register::export_with(&fixture(), &links);
+    assert!(
+        text.contains("- REQ-001: Discover sessions\n  issues: #6, #12\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("  level: low; derived: yes; verification: analysis; issues: #6\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("- REQ-043: Issues along the SDLC\n\n"),
+        "unlinked: no attribute line\n{text}"
+    );
+    assert_eq!(register::import(&text).unwrap(), as_imported(&fixture()));
+    let mut shuffled = fixture();
+    shuffled.reverse();
+    assert_eq!(
+        register::export_with(&shuffled, &links),
+        text,
+        "same store, same bytes"
+    );
+    assert_ne!(
+        register::export(&fixture()),
+        text,
+        "exported before the link: G-8"
+    );
+    // A text whose last line looks like the new key stays text.
+    let tricky = vec![high(9, "Shows links\nissues: #1")];
+    let exported = register::export_with(&tricky, &Links::default());
+    assert_eq!(register::import(&exported).unwrap(), as_imported(&tricky));
+}
+
 fn as_imported(reqs: &[Requirement]) -> Vec<Imported> {
     let mut out: Vec<Imported> = reqs.iter().map(Imported::from).collect();
     out.sort_by_key(|r| r.id);
@@ -501,7 +542,63 @@ fn register_set() -> impl Strategy<Value = Vec<Requirement>> {
     })
 }
 
+/* REQ-044: AC-25: a label is the id, then the numbers of the issues naming it, ascending; the bare id with none. */
+#[test]
+fn labels() {
+    use super::label::{Links, label};
+    let issues = [
+        (12, vec!["REQ-051".to_string()]),
+        (6, vec!["REQ-051".to_string(), "REQ-007".to_string()]),
+        (9, vec!["not an id".to_string()]),
+    ];
+    let links = Links::from_issues(issues.iter().map(|(n, ids)| (*n, ids.as_slice())));
+    assert_eq!(label(id(51), links.of(id(51))), "REQ-051 #6 #12");
+    assert_eq!(label(id(7), links.of(id(7))), "REQ-007 #6");
+    assert_eq!(label(id(2), links.of(id(2))), "REQ-002");
+}
+
+/* REQ-044: AC-26: a label given as an id is refused, naming the id to give. */
+#[test]
+fn a_label_is_no_id() {
+    assert_eq!(
+        ReqId::parse("REQ-051 #6 #12"),
+        Err(ReqError::Label {
+            label: "REQ-051 #6 #12".into(),
+            id: id(51)
+        })
+    );
+    assert_eq!(
+        ReqId::parse("REQ-051 #6").unwrap_err().to_string(),
+        "id: give the id alone (REQ-051), not its label \"REQ-051 #6\""
+    );
+    for bad in ["REQ-051 #", "REQ-051 #6x", "REQ-51 #6", "REQ-051 # 6"] {
+        assert_eq!(ReqId::parse(bad), Err(ReqError::Id(bad.into())), "{bad}");
+    }
+    // Through serde too (the tools' and the store's way in).
+    let parsed: Result<ReqId, _> = serde_json::from_str("\"REQ-051 #6\"");
+    assert!(parsed.unwrap_err().to_string().contains("not its label"));
+}
+
 proptest! {
+    /* REQ-044: AC-25: for random link sets, a label's numbers are exactly the issues naming the id, ascending. */
+    #[test]
+    fn label_numbers_are_the_naming_issues(
+        named in proptest::collection::btree_map(1u32..500, proptest::collection::btree_set(1u32..6, 0..4), 0..30),
+        asked in 1u32..6,
+    ) {
+        use super::label::{Links, label};
+        let issues: Vec<(u32, Vec<String>)> = named
+            .iter()
+            .map(|(n, ids)| (*n, ids.iter().map(|i| id(*i).to_string()).collect()))
+            .collect();
+        let links = Links::from_issues(issues.iter().map(|(n, ids)| (*n, ids.as_slice())));
+        let text = label(id(asked), links.of(id(asked)));
+        let want: Vec<u32> = named.iter().filter(|(_, ids)| ids.contains(&asked)).map(|(n, _)| *n).collect();
+        let got: Vec<u32> = text.split(" #").skip(1).map(|n| n.parse().unwrap()).collect();
+        prop_assert_eq!(text.split(" #").next().unwrap(), id(asked).to_string());
+        prop_assert_eq!(got, want);
+    }
+
     /* REQ-044: AC-7: for any valid set of requirements (multi-line texts, empty lines, leading spaces, unicode, lines shaped like attributes or entries), importing the export gives the same requirements. */
     #[test]
     fn export_then_import_is_identity(set in register_set()) {

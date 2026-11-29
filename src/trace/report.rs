@@ -2,7 +2,7 @@
 //! same trace gives the same bytes. Markdown and CSV hold the same rows:
 //! one per gap found, then one per requirement.
 use super::{Finding, Gap, Mode, Row, Trace};
-use crate::requirements::Method;
+use crate::requirements::{Method, ReqId, label::label};
 
 /// The report's format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +85,19 @@ fn issues(row: &Row) -> String {
         .collect::<Vec<_>>()
         .join(", ")
 }
+/// A requirement's label (A-1, AC-30): its id and the issues naming it.
+fn row_label(row: &Row) -> String {
+    label(row.id, &row.issues.iter().copied().collect())
+}
+/// The label of `id` as the matrix has it; the bare id when it has no row.
+fn id_label(trace: &Trace, id: ReqId) -> String {
+    trace
+        .rows
+        .iter()
+        .find(|r| r.id == id)
+        .map(row_label)
+        .unwrap_or_else(|| id.to_string())
+}
 fn gaps(list: &[Gap]) -> String {
     list.iter().map(|g| g.code()).collect::<Vec<_>>().join(", ")
 }
@@ -121,8 +134,8 @@ fn text(trace: &Trace) -> String {
         out.push(String::new());
         for f in &trace.findings {
             let subject = match (f.id, finding_where(f)) {
-                (Some(id), w) if w.is_empty() => id.to_string(),
-                (Some(id), w) => format!("{id} at {w}"),
+                (Some(id), w) if w.is_empty() => id_label(trace, id),
+                (Some(id), w) => format!("{} at {w}", id_label(trace, id)),
                 (None, w) => w,
             };
             out.push(format!("{} {subject}: {}", f.gap.code(), f.detail));
@@ -132,7 +145,7 @@ fn text(trace: &Trace) -> String {
     for row in &trace.rows {
         let mut line = format!(
             "{} {} {} [{}]",
-            row.id,
+            row_label(row),
             row.level.as_str(),
             row.status.as_str(),
             verification(row)
@@ -156,10 +169,12 @@ fn text(trace: &Trace) -> String {
     out.join("\n") + "\n"
 }
 
-/// The cells of the two kinds of rows, in the shared column order.
-const COLUMNS: [&str; 12] = [
+/// The cells of the two kinds of rows, in the shared column order. The
+/// id stays a column of its own, a stable key; the label sits beside it.
+const COLUMNS: [&str; 13] = [
     "record",
     "requirement",
+    "label",
     "gap",
     "where",
     "detail",
@@ -171,12 +186,13 @@ const COLUMNS: [&str; 12] = [
     "code",
     "issues",
 ];
-fn records(trace: &Trace) -> Vec<[String; 12]> {
+fn records(trace: &Trace) -> Vec<[String; 13]> {
     let mut out = Vec::new();
     for f in &trace.findings {
         out.push([
             "gap".to_owned(),
             f.id.map(|i| i.to_string()).unwrap_or_default(),
+            f.id.map(|i| id_label(trace, i)).unwrap_or_default(),
             f.gap.code().to_owned(),
             finding_where(f),
             f.detail.clone(),
@@ -193,6 +209,7 @@ fn records(trace: &Trace) -> Vec<[String; 12]> {
         out.push([
             "requirement".to_owned(),
             row.id.to_string(),
+            row_label(row),
             gaps(&row.gaps),
             String::new(),
             String::new(),

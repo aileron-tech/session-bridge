@@ -15,6 +15,13 @@ User-facing changes to session-bridge. Newest first. Each version lists
   at a time; the page address keeps the view, search, filters and sort. A
   row opens its issue, and the link under the board opens the finished
   issues in the List, newest first.
+- Requirements show their issue numbers: `REQ-051 #6 #12` on the
+  Requirements tab, in `list_requirements` and `show_requirement`, in the
+  trace report (a `label` column beside the id in md and csv) and in the
+  export (`issues: #6, #12`). The id alone stays the requirement's id; a
+  label given as an id is refused with the id to give.
+- `create_requirement` and the tab's create form link a new requirement to
+  issues in the same call (`issues`); an unknown issue creates nothing.
 - The Issues and Requirements tabs keep what they show in the page address
   (project, filters and the open issue or requirement), so a reload or a
   shared link opens the same view and Back and Forward step through views.

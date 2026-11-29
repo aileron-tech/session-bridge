@@ -571,11 +571,20 @@ name, so a session that takes a role holder's name also writes, and the
 history records the name. The admin page's **Requirements** tab shows them
 as a tree; you create and edit them there as `user`.
 
+A requirement is shown with its label: the id and the issues that name it,
+`REQ-051 #6 #12` (just `REQ-051` while no issue names it). The label is
+derived from the issues each time, never stored, and the id stays the
+requirement's identity: give `REQ-051`, not the label, wherever an id is
+asked for. `create_requirement` (and the tab's create form) takes `issues`
+to link a new requirement to the issues it was written for in the same
+call; every issue is checked first, so an unknown one creates nothing.
+
 `session-bridge trace` checks requirements against the code: a
 `/* REQ-NNN: ... */` comment directly before a test (a Rust test function,
 a `qa/domains` action, or a `test(` in a `*.test.ts` file) is a test
 reference; any other `REQ-NNN` in a tracked, non-Markdown file is a code
-reference. It reports the gaps: an approved, test-verified requirement no
+reference. A label (`REQ-051 #6`) is neither, so annotate tests with the id
+alone. It reports the gaps: an approved, test-verified requirement no
 test names (G-1), a test that names none (G-2), an unknown id (G-3), a
 deprecated id (G-4), a low-level requirement without a high-level parent
 (G-5), an approved requirement no issue names (G-6), a released issue
@@ -594,6 +603,11 @@ session-bridge requirements import docs/requirements.md   # into an empty projec
 `requirements export` prints the project's requirements as a Markdown
 register (the same bytes for the same requirements), or writes it with
 `--out`; commit it as the baseline, since the store itself is not in git.
+Each requirement that issues name lists them last on its attribute line
+(`issues: #6, #12`); import ignores that, since links live on the issues.
+A link made later changes the export, so regenerate the committed
+`docs/requirements.md` with `requirements export` (the trace reports G-8
+until you do).
 `requirements import` moves a register into a project that has no
 requirements yet. The tab shows the trace summary and filters by gap;
 agents call `trace_requirements`. The phone has no requirement calls.

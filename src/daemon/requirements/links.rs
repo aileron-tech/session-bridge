@@ -81,14 +81,24 @@ pub(super) enum LinkOutcome {
     NotTried(LinkEdit),
 }
 
+/// What happened to the requirement itself before its links were written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Written {
+    Created,
+    Updated,
+    Unchanged,
+}
+
 /// The reply when an edit failed after `id` (and the edits before it) were
 /// written: each step, so the caller knows what to check before any retry.
-pub(super) fn link_report(id: ReqId, updated: bool, outcomes: &[LinkOutcome]) -> String {
+pub(super) fn link_report(id: ReqId, written: Written, outcomes: &[LinkOutcome]) -> String {
     let verb = |e: &LinkEdit| if e.adding { "linked" } else { "unlinked" };
-    let mut steps = vec![format!(
-        "{id} {}",
-        if updated { "updated" } else { "unchanged" }
-    )];
+    let first = match written {
+        Written::Created => "created",
+        Written::Updated => "updated",
+        Written::Unchanged => "unchanged",
+    };
+    let mut steps = vec![format!("{id} {first}")];
     for outcome in outcomes {
         steps.push(match outcome {
             LinkOutcome::Done(e) => format!("#{} {}", e.number, verb(e)),
@@ -192,9 +202,9 @@ mod tests {
         assert_eq!(link_note(id(44), false, " link "), "unlinks REQ-044: link");
     }
 
-    /* REQ-044: AC-12, a link that fails after the requirement and earlier
-    links were written is reported step by step, so nothing is retried
-    blindly. */
+    /* REQ-044: AC-12, AC-29: a link that fails after the requirement (created
+    or updated) and earlier links were written is reported step by step, so
+    nothing is retried blindly. */
     #[test]
     fn a_failure_part_way_names_each_step() {
         let edit = |number, adding| LinkEdit { number, adding };
@@ -207,12 +217,16 @@ mod tests {
             LinkOutcome::NotTried(edit(15, false)),
         ];
         assert_eq!(
-            link_report(id(45), true, &outcomes),
+            link_report(id(45), Written::Updated, &outcomes),
             "REQ-045 updated; #12 linked; #14 not linked: issues.db is locked by another program; #15 not tried. Nothing else was changed; check the issues before trying again."
         );
         assert!(
-            link_report(id(45), false, &outcomes[1..])
+            link_report(id(45), Written::Unchanged, &outcomes[1..])
                 .starts_with("REQ-045 unchanged; #14 not linked")
+        );
+        assert!(
+            link_report(id(46), Written::Created, &outcomes[..1])
+                .starts_with("REQ-046 created; #12 linked.")
         );
     }
 }

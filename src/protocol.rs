@@ -636,6 +636,10 @@ pub enum Request {
         /// Any of "test" (the default), "review", "analysis".
         #[serde(default)]
         verification: Option<Vec<String>>,
+        /// Issues of the project to link (A-1, AC-29): all checked before
+        /// anything is written, then linked on the issues.
+        #[serde(default)]
+        issues: Vec<u32>,
         #[serde(default)]
         note: String,
     },
@@ -749,6 +753,9 @@ pub enum Request {
         derived: bool,
         status: String,
         verification: Vec<String>,
+        /// A new requirement only: issues of the project to link (AC-29).
+        #[serde(default)]
+        issues: Vec<u32>,
         #[serde(default)]
         note: String,
     },
