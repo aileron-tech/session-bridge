@@ -318,8 +318,10 @@ pub struct Page<T> {
 /// Takes up to `limit` lines from `candidates` (newest first, already
 /// filtered), joining copies of one post (`group` says when two belong
 /// together). A page that ends inside a group takes the group's next copies
-/// while they come next, so a group never straddles a page and no message
-/// is skipped (AC-12).
+/// while they come next. A copy that comes after another line once the page
+/// is full goes to the next page, where it shows as a line of its own; so a
+/// group straddles a page only then, and no message is skipped or shown
+/// twice (AC-12).
 pub fn page<T: Clone>(
     candidates: impl Iterator<Item = (Key, T)>,
     limit: usize,
@@ -425,6 +427,9 @@ pub struct ToolLine {
     pub other_project: Option<String>,
     pub created_at: u64,
     pub text: String,
+    /// Removed by the user from every copy (REQ-046): no text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removed: bool,
     pub addressed_to_you: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_note: Option<String>,
@@ -485,9 +490,11 @@ pub fn table(lines: &[ToolLine]) -> String {
 }
 
 /// A text as `read_channel` returns it (M-15): control and format
-/// characters removed as for labels (REQ-042), line breaks kept.
+/// characters removed as for labels (REQ-042), line breaks kept, a
+/// "\r\n" or a lone "\r" being one break.
 pub fn clean_text(text: &str) -> String {
-    text.chars()
+    text.replace("\r\n", "\n")
+        .chars()
         .map(|c| if c == '\r' { '\n' } else { c })
         .filter(|c| *c == '\n' || !(c.is_control() || crate::text::is_format(*c)))
         .collect()
