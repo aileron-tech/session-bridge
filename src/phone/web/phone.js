@@ -6,9 +6,9 @@
 const $ = (id) => document.getElementById(id);
 const POLL_MS = 5000;
 
-// A random v4 UUID (a send's client_id). Not crypto.randomUUID: it exists
-// only in a secure context, and the No certificate mode serves this app
-// over plain http.
+// A random v4 UUID (a send's client_id, an image's key). Not
+// crypto.randomUUID: it exists only in a secure context, and the No
+// certificate mode serves this app over plain http.
 function newId() {
   const b = crypto.getRandomValues(new Uint8Array(16));
   b[6] = (b[6] & 0x0f) | 0x40;
@@ -331,8 +331,8 @@ function renderChats() {
     if (count) name.append(element("span", "badge", `${count} unread`));
     button.append(name);
     const last = messages.filter((m) => inConversation(m, c)).sort((a, b) => chronological(b, a))[0];
-    button.append(element("span", "list__meta", last ? `${last.sender_label}: ${previewText(last)}` : c.kind === "channel" ? "Channel" : c.project));
-    button.addEventListener("click", () => { open = c; show("conversation"); renderThread(); });
+    button.append(element("span", "list__meta", last ? `${last.sender_label}: ${previewText(last) || imagesText(last)}` : c.kind === "channel" ? "Channel" : c.project));
+    button.addEventListener("click", () => { open = c; show("conversation"); renderThread(); renderPendingImages(); });
     item.append(button);
     list.append(item);
   }
@@ -353,6 +353,7 @@ function renderThread() {
       : stateText(m.delivery);
     item.append(element("div", "message__meta", `${mine ? "You" : m.sender_label} - ${when(m.created_at)}${mine ? ` - ${states}` : ""}`));
     item.append(blockNodes(m.blocks || [], element("div")));
+    if (m.attachments && m.attachments.length) item.append(messageImages(m.attachments));
     thread.append(item);
   }
   const note = $("waiting-note");
@@ -464,6 +465,10 @@ async function refresh() {
   if (refreshing) { again = true; return; }
   refreshing = true;
   try {
+    // Asked when the session opens, and on every refresh while sending as
+    // you is off: the switch may be turned on on the laptop meanwhile, and
+    // with the controls off no 403 would ever ask again.
+    if (!phoneInfoAsked || !sendAsUser) await askPhoneInfo();
     const listed = await call({ method: "list", sender: null, project: null });
     sessions = listed.sessions || [];
     const mail = await call({ method: "messages" });
@@ -509,11 +514,14 @@ let draftId = null;
 async function send(event) {
   event.preventDefault();
   const text = $("composer-text").value.trim();
-  if (!text || !open) return;
+  const ready = pendingImages.filter((i) => i.state === "ready");
+  if ((!text && !ready.length) || !open) return;
+  if (pendingImages.some((i) => i.state !== "ready")) return;
   if (!draftId) draftId = newId();
   const body = open.kind === "channel"
     ? { method: "channel_send", project: open.project, message: text, client_id: draftId }
     : { method: "user_send", session_id: open.session_id, message: text, client_id: draftId };
+  if (ready.length) body.attachments = ready.map((i) => i.attachment.id);
   const state = $("send-state");
   state.hidden = false;
   state.textContent = "Sending...";
@@ -521,6 +529,9 @@ async function send(event) {
     const reply = await call(body);
     draftId = null;
     $("composer-text").value = "";
+    // Sent: the thumbnails stay cached for the thread.
+    pendingImages = [];
+    renderPendingImages();
     state.textContent = reply.result === "posted" && reply.failed && reply.failed.length
       ? `Not reached: ${reply.failed.join(", ")}` : "";
     state.hidden = !state.textContent;
@@ -529,11 +540,316 @@ async function send(event) {
     if (error instanceof Refused) {
       draftId = null;
       state.textContent = error.message;
+      refusedAsUser(error);
     } else {
       // No answer: the bridge may have saved it. Never resent on its own.
       state.textContent = "Unknown whether it was sent: check the conversation before sending again.";
     }
   }
+}
+
+// --- Images (REQ-051) ------------------------------------------------------
+// Picking a photo uploads it at once in chunks (attachment_begin, _chunk,
+// _finish); its preview is the bridge's own thumbnail. Every image the app
+// shows is a blob made from the bridge's bytes: no URL is ever loaded.
+
+const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+const IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+const IMAGES_MAX = 4;
+let pendingImages = []; // { key, name, state: "waiting" | "uploading" | "ready" | "failed", done, total, uploadId, attachment, error }
+// One upload at a time: image calls share the phone's request budget with
+// the page's polling (REQ-036 limits).
+let uploadQueue = Promise.resolve();
+// Whether this phone may send as the user (REQ-047's per-phone switch in
+// no-certificate mode): asked when the session opens and after any 403 on a
+// send or an image call, since the switch may change meanwhile.
+let sendAsUser = true;
+let phoneInfoAsked = false;
+async function askPhoneInfo() {
+  phoneInfoAsked = true;
+  try {
+    sendAsUser = (await call({ method: "phone_info" })).send_as_user !== false;
+    // The refusal that led here says the same less usefully: the hint
+    // beside the controls says what to do.
+    if (!sendAsUser) $("send-state").hidden = true;
+  } catch (error) {
+    // Not answered: keep what was known; the next 403 asks again.
+    if (!(error instanceof Refused)) phoneInfoAsked = false;
+  }
+  renderPendingImages();
+}
+function refusedAsUser(error) {
+  if (error instanceof Refused && error.status === 403) askPhoneInfo();
+}
+const thumbUrls = new Map(); // attachment id -> blob URL, or null when it cannot be shown
+const thumbErrors = new Map(); // attachment id -> why
+const thumbLoads = new Map(); // attachment id -> Promise
+
+function toBase64(bytes) {
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(text);
+}
+function fromBase64(text) {
+  const raw = atob(text);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return bytes;
+}
+// SHA-256 as hex: WebCrypto where the page is a secure context (certificate
+// mode); no-certificate mode has no crypto.subtle over plain HTTP, so the
+// vendored noble-hashes module from its import map.
+async function sha256Hex(bytes) {
+  let digest;
+  if (globalThis.crypto && crypto.subtle) {
+    digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  } else {
+    const { sha256 } = await import("@noble/hashes/sha2.js");
+    digest = sha256(bytes);
+  }
+  return [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function sizeText(bytes) {
+  // Binary units, labelled as such (KiB, MiB).
+  return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MiB` : `${Math.max(1, Math.round(bytes / 1024))} KiB`;
+}
+
+/** A transfer call (a chunk up or down): after a 429 it waits as the
+ * bridge says and sends the same request again (a chunk repeated with the
+ * same bytes is accepted); it gives up after 5 tries. */
+async function transferCall(body) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await call(body);
+    } catch (error) {
+      if (!(error instanceof Refused) || error.status !== 429 || attempt >= 5) throw error;
+      await new Promise((resolve) => setTimeout(resolve, Math.max(1, error.retryAfter || 1) * 1000));
+    }
+  }
+}
+
+/** A message with images and no text, in the chat list. */
+function imagesText(m) {
+  const n = (m.attachments || []).length;
+  return n ? (n === 1 ? "Image" : `${n} images`) : "";
+}
+
+/** The thumbnail of an attachment as a blob URL, fetched once. */
+function loadThumb(id) {
+  if (!thumbLoads.has(id)) {
+    thumbLoads.set(id, call({ method: "attachment_thumb", id }).then((reply) => {
+      const url = URL.createObjectURL(new Blob([fromBase64(reply.data)], { type: reply.mime }));
+      thumbUrls.set(id, url);
+      return url;
+    }, (error) => {
+      thumbUrls.set(id, null);
+      thumbErrors.set(id, error.message);
+      // A refusal is kept; no answer may be tried again later.
+      if (!(error instanceof Refused)) thumbLoads.delete(id);
+      return null;
+    }));
+  }
+  return thumbLoads.get(id);
+}
+function forgetThumb(id) {
+  const url = thumbUrls.get(id);
+  if (url) URL.revokeObjectURL(url);
+  thumbUrls.delete(id);
+  thumbErrors.delete(id);
+  thumbLoads.delete(id);
+}
+
+async function uploadImage(item, file) {
+  if (!pendingImages.includes(item)) return; // removed while waiting
+  item.state = "uploading";
+  renderPendingImages();
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const begun = await call({
+      method: "attachment_begin",
+      name: file.name || "image",
+      mime: file.type,
+      size: bytes.length,
+      sha256: await sha256Hex(bytes),
+      client_id: item.key,
+    });
+    item.uploadId = begun.upload_id;
+    if (!pendingImages.includes(item)) return cancelUpload(item); // removed meanwhile
+    item.total = Math.max(1, Math.ceil(bytes.length / begun.chunk_max));
+    renderPendingImages();
+    for (let index = 0; index < item.total; index++) {
+      if (!pendingImages.includes(item)) return; // removed while uploading
+      const chunk = bytes.subarray(index * begun.chunk_max, (index + 1) * begun.chunk_max);
+      await transferCall({ method: "attachment_chunk", upload_id: begun.upload_id, index, data: toBase64(chunk) });
+      item.done = index + 1;
+      updatePendingProgress(item);
+    }
+    const finished = await call({ method: "attachment_finish", upload_id: begun.upload_id });
+    item.attachment = finished.attachment;
+    item.state = "ready";
+    await loadThumb(item.attachment.id);
+  } catch (error) {
+    item.state = "failed";
+    item.error = error instanceof Refused ? error.message : "No answer from the laptop. Remove it and pick it again.";
+    refusedAsUser(error);
+  }
+  renderPendingImages();
+}
+
+function pickImages() {
+  const input = $("attach-input");
+  const files = [...input.files];
+  input.value = "";
+  const state = $("send-state");
+  const refused = [];
+  for (const file of files) {
+    if (!IMAGE_TYPES.includes(file.type)) refused.push(`${file.name}: not a PNG, JPEG, GIF or WebP image`);
+    else if (file.size > IMAGE_MAX_BYTES) refused.push(`${file.name}: over 10 MiB`);
+    else if (pendingImages.length >= IMAGES_MAX) refused.push(`${file.name}: at most ${IMAGES_MAX} images per message`);
+    else {
+      const item = { key: newId(), name: file.name || "image", state: "waiting", done: 0, total: 0 };
+      pendingImages.push(item);
+      uploadQueue = uploadQueue.then(() => uploadImage(item, file));
+    }
+  }
+  state.textContent = refused.join(". ");
+  state.hidden = !state.textContent;
+  renderPendingImages();
+}
+
+/** Tells the bridge to drop an unfinished upload, so it no longer counts
+ * against the client's unfinished uploads. */
+async function cancelUpload(item) {
+  try {
+    await call({ method: "attachment_cancel", upload_id: item.uploadId });
+  } catch (error) {
+    // The bridge drops it by itself after 10 minutes; say so.
+    const state = $("send-state");
+    state.textContent = `${item.name}: the laptop keeps the unfinished upload for up to 10 minutes (${error.message}).`;
+    state.hidden = false;
+  }
+}
+
+function removePendingImage(item) {
+  pendingImages = pendingImages.filter((i) => i !== item);
+  if (item.uploadId && item.state !== "ready") cancelUpload(item);
+  if (item.attachment) forgetThumb(item.attachment.id);
+  renderPendingImages();
+  $("attach-button").focus();
+}
+
+function updatePendingProgress(item) {
+  const bar = document.querySelector(`[data-key="${item.key}"] progress`);
+  if (bar) { bar.max = item.total; bar.value = item.done; }
+}
+
+function renderPendingImages() {
+  const list = $("attach-list");
+  list.replaceChildren(...pendingImages.map((item) => {
+    const li = element("li", `attach-item attach-item--${item.state}`);
+    li.dataset.key = item.key;
+    if (item.state === "ready" && thumbUrls.get(item.attachment.id)) {
+      const img = element("img", "attach-item__img");
+      img.src = thumbUrls.get(item.attachment.id);
+      img.alt = `${item.name}, ${item.attachment.width} by ${item.attachment.height}`;
+      li.append(img);
+    } else if (item.state === "uploading" || item.state === "waiting") {
+      // Indeterminate while waiting its turn, then chunk by chunk.
+      const bar = element("progress", "attach-item__progress");
+      bar.setAttribute("aria-label", `${item.state === "waiting" ? "Waiting to upload" : "Uploading"} ${item.name}`);
+      if (item.total) { bar.max = item.total; bar.value = item.done; }
+      li.append(bar, element("span", "attach-item__name", item.state === "waiting" ? `${item.name} (waiting)` : item.name));
+    } else {
+      li.append(element("span", "attach-item__name", item.state === "failed" ? `${item.name}: ${item.error}` : item.name));
+    }
+    const remove = element("button", "attach-item__remove", "Remove");
+    remove.type = "button";
+    remove.setAttribute("aria-label", `Remove ${item.name}`);
+    remove.addEventListener("click", () => removePendingImage(item));
+    li.append(remove);
+    return li;
+  }));
+  list.hidden = !pendingImages.length;
+  const failed = pendingImages.some((i) => i.state === "failed");
+  // Images do not reach a paired laptop's sessions yet (REQ-051 S-2).
+  const remote = open && open.kind === "direct" ? (sessions.find((s) => s.session_id === open.session_id) || {}).host : null;
+  $("attach-remote").textContent = remote ? `Images to sessions on ${remote} are not supported yet.` : "";
+  $("attach-remote").hidden = !remote;
+  const busy = pendingImages.some((i) => i.state === "uploading" || i.state === "waiting");
+  $("attach-button").disabled = !sendAsUser || Boolean(remote) || pendingImages.length >= IMAGES_MAX;
+  // A message never goes without an image the user picked (REQ-051 S-1).
+  // Images picked elsewhere cannot go to a paired laptop's session either.
+  $("send-button").disabled = !sendAsUser || busy || failed || Boolean(remote && pendingImages.length);
+  $("attach-blocked").hidden = !failed;
+  $("send-off").hidden = sendAsUser;
+}
+
+/** The images of a message in the thread: thumbnails that open the full image. */
+function messageImages(attachments) {
+  const box = element("div", "message__images");
+  for (const att of attachments) {
+    // A removed image keeps its place; it is never fetched (REQ-051 R-1, R-2).
+    if (att.removed) {
+      box.append(element("p", "hint", att.removed === "expired" ? "Image removed after 30 days." : "Image removed."));
+      continue;
+    }
+    const button = element("button", "image-thumb");
+    button.type = "button";
+    button.setAttribute("aria-label", `Open image ${att.name}, ${att.width} by ${att.height}`);
+    const img = element("img", "image-thumb__img");
+    img.alt = "";
+    const shown = (url) => {
+      if (url) img.src = url;
+      else button.replaceWith(element("p", "hint", `Image not shown: ${thumbErrors.get(att.id) || "unavailable"}`));
+    };
+    if (thumbUrls.has(att.id)) shown(thumbUrls.get(att.id));
+    else loadThumb(att.id).then((url) => { if (button.isConnected) shown(url); });
+    button.append(img);
+    button.addEventListener("click", () => openImage(att));
+    box.append(button);
+  }
+  return box;
+}
+
+let viewerUrl = null;
+// Each opening has its own generation: a load still running for an earlier
+// one stops and shows nothing.
+let viewerGen = 0;
+async function openImage(att) {
+  const gen = ++viewerGen;
+  const dialog = $("image-viewer");
+  const img = $("image-viewer-img");
+  const state = $("image-viewer-state");
+  $("image-viewer-title").textContent = `${att.name} (${att.width} x ${att.height}, ${sizeText(att.bytes)})`;
+  img.hidden = true;
+  state.textContent = "Loading the image...";
+  dialog.showModal();
+  try {
+    const parts = [];
+    let mime = att.mime;
+    for (let index = 0, total = 1; index < total; index++) {
+      const reply = await transferCall({ method: "attachment_read", id: att.id, index });
+      total = reply.total;
+      mime = reply.mime;
+      parts.push(fromBase64(reply.data));
+      if (gen !== viewerGen) return;
+    }
+    viewerUrl = URL.createObjectURL(new Blob(parts, { type: mime }));
+    img.src = viewerUrl;
+    img.alt = att.name;
+    img.hidden = false;
+    state.textContent = "";
+  } catch (error) {
+    if (gen === viewerGen) state.textContent = error instanceof Refused ? error.message : "No answer from the laptop.";
+  }
+}
+function closeImage() {
+  viewerGen += 1;
+  const img = $("image-viewer-img");
+  img.removeAttribute("src");
+  img.hidden = true;
+  if (viewerUrl) URL.revokeObjectURL(viewerUrl);
+  viewerUrl = null;
 }
 
 // --- Pairing ---------------------------------------------------------------
@@ -637,6 +953,9 @@ async function start() {
   }
   $("pair-form").addEventListener("submit", pair);
   $("composer").addEventListener("submit", send);
+  $("attach-button").addEventListener("click", () => $("attach-input").click());
+  $("attach-input").addEventListener("change", pickImages);
+  $("image-viewer").addEventListener("close", closeImage);
   $("composer-text").addEventListener("input", () => { if (!$("composer-text").value) draftId = null; });
   $("schedule-new").addEventListener("click", () => editSchedule(null));
   $("schedule-form").addEventListener("submit", (event) => {

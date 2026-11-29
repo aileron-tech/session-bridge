@@ -68,10 +68,39 @@ body {
 .message__meta { color: var(--muted); font-size: 0.8em; }
 .composer {
   position: sticky; bottom: calc(3.5rem + env(safe-area-inset-bottom));
-  display: grid; grid-template-columns: 1fr auto; gap: 0.5rem; align-items: end;
+  display: grid; grid-template-columns: auto 1fr auto; gap: 0.5rem; align-items: end;
   padding: 0.5rem 0; background: var(--bg);
 }
-.composer .hint { grid-column: 1 / -1; margin: 0; }
+.composer .hint, .attach-list { grid-column: 1 / -1; margin: 0; }
+.attach-note { font-size: 0.8em; }
+/* Images (REQ-051): only blobs made from the bridge's bytes are shown. */
+.attach-button { padding-inline: 0.75rem; }
+.attach-list { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.attach-item {
+  position: relative; display: grid; place-items: center; gap: 0.25rem;
+  inline-size: 5.5rem; min-block-size: 5.5rem; padding: 0.25rem;
+  border: 1px solid var(--line); border-radius: 0.6rem; background: var(--panel); overflow: hidden;
+}
+.attach-item__img { inline-size: 100%; block-size: 4rem; object-fit: cover; border-radius: 0.4rem; }
+.attach-item__name { font-size: 0.75em; color: var(--muted); overflow-wrap: anywhere; text-align: center; }
+.attach-item--failed .attach-item__name { color: var(--error); }
+.attach-item__progress { inline-size: 100%; accent-color: var(--accent); }
+.attach-item__remove { min-height: 0; padding: 0.15rem 0.4rem; font-size: 0.75em; background: var(--panel); color: var(--text); border: 1px solid var(--line); }
+.message__images { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.4rem; }
+.image-thumb { padding: 0; min-height: 0; background: none; border-radius: 0.5rem; overflow: hidden; line-height: 0; }
+.image-thumb__img { display: block; max-inline-size: min(12rem, 60vw); max-block-size: 12rem; object-fit: contain; }
+.image-thumb:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.viewer {
+  inline-size: min(100vw - 1rem, 60rem); max-block-size: calc(100dvh - 1rem); padding: 0.75rem;
+  border: 1px solid var(--line); border-radius: 0.9rem; background: var(--bg); color: var(--text);
+}
+.viewer::backdrop { background: rgb(0 0 0 / 0.6); }
+.viewer:modal { overscroll-behavior: contain; }
+.viewer__bar { display: flex; gap: 0.5rem; align-items: center; justify-content: space-between; }
+.viewer__title { margin: 0; font-size: 0.95rem; overflow-wrap: anywhere; }
+.viewer__img { display: block; max-inline-size: 100%; max-block-size: calc(100dvh - 7rem); margin: 0.5rem auto 0; object-fit: contain; border: 1px solid var(--line); border-radius: 0.4rem; }
+/* Off controls look off, not only behave so (sending as you turned off). */
+.composer button:disabled { opacity: 0.45; cursor: not-allowed; }
 .form { display: flex; flex-direction: column; gap: 0.4rem; margin: 1rem 0; }
 .row { display: flex; gap: 0.5rem; }
 .check { display: flex; gap: 0.5rem; align-items: center; min-height: var(--tap); }
