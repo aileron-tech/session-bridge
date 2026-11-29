@@ -305,6 +305,71 @@ fn the_release_column_sorts_with_no_release_last() {
     assert_eq!(by(Direction::Desc), [1, 3, 2]);
 }
 
+/* REQ-043: A-1 AC-37: release versions sort in semver order, numbers as
+numbers (0.7.0 before 0.10.0), a pre-release before its release, build
+metadata ignored; issues in no release stay last both ways. */
+#[test]
+fn the_release_column_sorts_versions_in_semver_order() {
+    let order = [
+        "0.9",
+        "0.10.0-rc.1",
+        "0.10.0",
+        "0.10.1",
+        "1.0.0-alpha",
+        "1.0.0-alpha.1",
+        "1.0.0-beta",
+        "1.0.0",
+    ];
+    // Created in no particular order, so newest first is no version order;
+    // the issue in no release is the newest.
+    let scrambled = [
+        "1.0.0-alpha.1",
+        "0.10.0",
+        "1.0.0",
+        "0.9",
+        "1.0.0-beta",
+        "0.10.1",
+        "1.0.0-alpha",
+        "0.10.0-rc.1",
+    ];
+    let issues: Vec<Issue> = scrambled
+        .iter()
+        .zip(1..)
+        .map(|(version, number)| in_release(number, "qa", version))
+        .chain([issue(99, "defined")])
+        .collect();
+    let all = RowFilter::default();
+    let versions = |dir| -> Vec<Option<String>> {
+        run(&issues, None, &all, sort(Column::Release, dir), 0)
+            .rows
+            .into_iter()
+            .map(|r| r.release.map(|v| v.as_str().to_owned()))
+            .collect()
+    };
+    let ascending: Vec<Option<String>> = order
+        .iter()
+        .map(|v| Some((*v).to_owned()))
+        .chain([None])
+        .collect();
+    assert_eq!(versions(Direction::Asc), ascending);
+    let descending: Vec<Option<String>> = order
+        .iter()
+        .rev()
+        .map(|v| Some((*v).to_owned()))
+        .chain([None])
+        .collect();
+    assert_eq!(versions(Direction::Desc), descending);
+    // Pairs: leading zeros, a longer version, build metadata, case.
+    let cmp = |a: &str, b: &str| version_order(&v(a), &v(b));
+    assert_eq!(cmp("0.7.0", "0.10.0"), Ordering::Less);
+    assert_eq!(cmp("1.0", "1.0.1"), Ordering::Less);
+    assert_eq!(cmp("1.02.0", "1.2.0"), Ordering::Equal);
+    assert_eq!(cmp("1.0.0+build.5", "1.0.0"), Ordering::Equal);
+    assert_eq!(cmp("1.0.0-RC.1", "1.0.0-rc.1"), Ordering::Equal);
+    assert_eq!(cmp("1.0.0-rc.2", "1.0.0-rc.10"), Ordering::Less);
+    assert_eq!(cmp("2.0.0", "10.0.0"), Ordering::Less);
+}
+
 /* REQ-043: A-1 D-A3: pages of 100 with the total; a page past the last
 gives the last page. */
 #[test]

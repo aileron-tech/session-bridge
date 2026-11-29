@@ -191,12 +191,49 @@ fn compare(workflow: &Workflow, sort: Sort, a: &Issue, b: &Issue) -> Ordering {
         Column::Owner => text(a.owner.as_deref(), b.owner.as_deref()),
         Column::Reviewer => text(a.reviewer.as_deref(), b.reviewer.as_deref()),
         Column::QaOwner => text(a.qa_owner.as_deref(), b.qa_owner.as_deref()),
-        Column::Release => text(
-            a.release.as_ref().map(Version::as_str),
-            b.release.as_ref().map(Version::as_str),
-        ),
+        Column::Release => match (&a.release, &b.release) {
+            (Some(x), Some(y)) => order(version_order(x, y)),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        },
         Column::Updated => order(a.updated_at.cmp(&b.updated_at)),
     }
+}
+
+/// Two release versions in semver precedence: the dotted parts in turn,
+/// numbers as numbers (0.7.0 before 0.10.0) and below words, a shorter
+/// version before a longer one it begins (1.0 before 1.0.1); a pre-release
+/// (`1.0.0-rc.1`) before its release; build metadata (`+...`) ignored.
+fn version_order(a: &Version, b: &Version) -> Ordering {
+    fn split(version: &str) -> (&str, Option<&str>) {
+        let version = version.split_once('+').map_or(version, |(v, _)| v);
+        match version.split_once('-') {
+            Some((core, pre)) => (core, Some(pre)),
+            None => (version, None),
+        }
+    }
+    fn dotted(a: &str, b: &str) -> Ordering {
+        // A number by its length without leading zeros, then its digits:
+        // no overflow for any length.
+        let key = |part: &str| {
+            if !part.is_empty() && part.bytes().all(|c| c.is_ascii_digit()) {
+                let digits = part.trim_start_matches('0');
+                (false, digits.len(), digits.to_owned())
+            } else {
+                (true, 0, part.to_lowercase())
+            }
+        };
+        a.split('.').map(key).cmp(b.split('.').map(key))
+    }
+    let (a_core, a_pre) = split(a.as_str());
+    let (b_core, b_pre) = split(b.as_str());
+    dotted(a_core, b_core).then_with(|| match (a_pre, b_pre) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(x), Some(y)) => dotted(x, y),
+    })
 }
 
 #[cfg(test)]
