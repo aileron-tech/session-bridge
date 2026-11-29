@@ -5,6 +5,8 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ## Unreleased
 
+## 0.6.4 - 2026-11-29
+
 ### Fixes
 
 - Mentions reach sessions whose names contain spaces: `@My Session` in a
