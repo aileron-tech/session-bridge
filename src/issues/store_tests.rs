@@ -174,7 +174,8 @@ fn a_fault_before_commit_leaves_nothing() {
 }
 
 /* REQ-043: AC-9: while another connection holds the write lock for over
-5 seconds, a move is refused as locked and the issue is unchanged. */
+5 seconds, a move is refused as locked after 5 seconds by the clock (#87)
+and the issue is unchanged. */
 #[test]
 fn a_held_lock_refuses_the_change() {
     let dir = folder();
@@ -194,7 +195,13 @@ fn a_held_lock_refuses_the_change() {
     let refused = store
         .move_issue(1, note(st(IN_PROGRESS), "start"), by(dev()), 2, None)
         .unwrap_err();
-    assert!(started.elapsed() >= std::time::Duration::from_millis(project_store::BUSY_MS - 100));
+    let waited = started.elapsed();
+    assert!(waited >= std::time::Duration::from_millis(project_store::BUSY_MS - 100));
+    // By the clock, also where sleeps run long (#87).
+    assert!(
+        waited < std::time::Duration::from_millis(project_store::BUSY_MS + 1000),
+        "{waited:?}"
+    );
     assert_eq!(
         refused.to_string(),
         "issues.db is locked; nothing was changed"
