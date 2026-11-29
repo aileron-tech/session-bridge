@@ -202,6 +202,20 @@ function renderList() {
   renderNavFor("issues");
 }
 
+/** Focus after the issue panel closes on the List: the issue's row (and
+ * the table's one tab stop with it), or the search field when the row is
+ * gone (filtered out, on another page). */
+function focusListRow(number) {
+  const rows = [...$("issues-table").querySelectorAll("tbody tr")];
+  const row = rows.find((r) => r.dataset.key === String(number));
+  if (!row) {
+    $("issues-filters").querySelector('[data-qa="filter:q"] input')?.focus();
+    return;
+  }
+  for (const r of rows) r.tabIndex = r === row ? 0 : -1;
+  row.focus({ preventScroll: true });
+}
+
 /** The list's part of the address state (viewState in admin.js). */
 function listViewState(state) {
   // `state` (workflow state ids) is one key for the List and the Board
