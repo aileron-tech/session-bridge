@@ -93,6 +93,9 @@ User-facing changes to session-bridge. Newest first. Each version lists
 - A locked issues or requirements database is reported after 5 seconds on
   a slow or busy machine too, instead of after up to 10 seconds, when a
   call could already have given up waiting for its answer.
+- On the Requirements tab, the keyboard focus stays on its requirement when
+  the list refreshes (a new trace, a change made elsewhere) instead of
+  falling back to the page.
 
 ## 0.6.5 - 2026-11-29
 

@@ -3029,12 +3029,17 @@ function reqItem(row, children, orphan) {
 }
 function renderReqTree() {
   $("req-empty").hidden = reqRows.length > 0;
-  // A search lists matches in rank order; otherwise high level with its
-  // low-level children, and a low-level row whose parent is not shown on top.
-  if ($("req-query").value.trim()) {
-    $("req-tree").replaceChildren(...reqRows.map((row) => reqItem(row, [], false)));
-    return;
-  }
+  const tree = $("req-tree");
+  // A redraw (a poll, a new trace) keeps the focus on the same row or
+  // control, as Views.table does for the List (#24).
+  const had = tree.contains(document.activeElement) ? document.activeElement.dataset.qa : null;
+  tree.replaceChildren(...reqTreeItems());
+  if (had) tree.querySelector(`[data-qa="${CSS.escape(had)}"]`)?.focus({ preventScroll: true });
+}
+// A search lists matches in rank order; otherwise high level with its
+// low-level children, and a low-level row whose parent is not shown on top.
+function reqTreeItems() {
+  if ($("req-query").value.trim()) return reqRows.map((row) => reqItem(row, [], false));
   const shown = new Set(reqRows.map((r) => r.id));
   const children = new Map();
   const top = [];
@@ -3042,7 +3047,7 @@ function renderReqTree() {
     if (row.level === "low" && row.parent && shown.has(row.parent)) children.set(row.parent, [...(children.get(row.parent) ?? []), row]);
     else top.push(row);
   }
-  $("req-tree").replaceChildren(...top.map((row) => reqItem(row, children.get(row.id) ?? [], row.level === "low" && !row.derived)));
+  return top.map((row) => reqItem(row, children.get(row.id) ?? [], row.level === "low" && !row.derived));
 }
 
 function renderRequirementsNav() {

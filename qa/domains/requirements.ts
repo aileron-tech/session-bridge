@@ -330,6 +330,21 @@ export const requirements: Domain = {
         await ctx.page.click('[data-qa="issue-detail-close"]');
         await ctx.eventually("closed, on the board", async () => ((await shown()).issue === null && (await hash()) === board) || null);
       });
+      await ctx.step("a redraw of the tree keeps the focus on its row (#24)", async () => {
+        /* REQ-054: C-1 (#24): the same keyboard behaviour as the Issues List: a row's focus stays on it when a poll or a new trace redraws the tree. */
+        await ctx.page.click('.tabs__tab[data-tab="requirements"]');
+        await ctx.page.visible(row(other));
+        await ctx.page.evaluate((id: string) => {
+          const W = window as any;
+          W.__oldTree = document.querySelector("#req-tree")!.firstElementChild;
+          (document.querySelector(`#req-tree [data-qa="req:${id}"]`) as HTMLElement).focus();
+          W.refreshRequirements(true);
+          return true;
+        }, other);
+        await ctx.eventually("the tree redrawn", async () => (await ctx.page.evaluate(() => !(window as any).__oldTree.isConnected)) || null);
+        const kept = await ctx.page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset.qa ?? document.activeElement?.tagName);
+        ctx.expect(kept === `req:${other}`, `focus after a redraw of the tree: ${kept}`);
+      });
       await ctx.step("AC-7: following links changed no issue or requirement", async () => {
         ctx.expect((await histories()) === before, "a history changed");
       });
