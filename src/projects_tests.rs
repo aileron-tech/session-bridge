@@ -22,7 +22,11 @@ fn session(id: &str, name: &str, dir: &str, host: Option<&str>) -> Session {
     }
 }
 fn m<'a>(name: &'a str, role: Option<&'a str>) -> Member<'a> {
-    Member { name, role }
+    Member {
+        name,
+        role,
+        root: false,
+    }
 }
 
 /* REQ-030: The master is the user's live choice, else a session named or
@@ -44,6 +48,29 @@ fn chooses_the_master() {
     assert_eq!(master(&[], Some("x")), None);
 }
 
+/* REQ-030: #28 AC-4: the root holder comes right after the user's live
+choice, before a master or lead; a session merely named root is not
+preferred; two root holders give the first by name. */
+#[test]
+fn prefers_the_root_holder() {
+    let root = |name| Member {
+        name,
+        role: Some("root"),
+        root: true,
+    };
+    let team = [
+        m("bob", Some("Master")),
+        m("root", None),
+        root("zoe"),
+        root("kim"),
+    ];
+    assert_eq!(master(&team, None), Some(("kim".into(), false)));
+    assert_eq!(master(&team, Some("bob")), Some(("bob".into(), true)));
+    assert_eq!(master(&team, Some("gone")), Some(("kim".into(), false)));
+    let named_root = [m("root", None), m("amy-lead", None)];
+    assert_eq!(master(&named_root, None), Some(("amy-lead".into(), false)));
+}
+
 /* REQ-030: Projects are this laptop's directories with live sessions; the
 same folder name elsewhere is another project, and paired laptops' sessions
 are left out. */
@@ -62,6 +89,7 @@ fn groups_local_sessions_by_directory() {
         &BTreeSet::new(),
         &RoleBook::default(),
         &chosen,
+        &BTreeSet::new(),
     );
     assert_eq!(views.len(), 2);
     assert_eq!(views[0].dir, Path::new("/w/shop"));
@@ -76,8 +104,22 @@ fn groups_local_sessions_by_directory() {
         &BTreeSet::new(),
         &RoleBook::default(),
         &BTreeMap::new(),
+        &BTreeSet::new(),
     );
     assert_eq!(auto[0].master.as_deref(), Some("master"));
+    assert!(!auto[0].master_root);
+    // #28 AC-4, AC-6: the root holder (by session id) is the master, shown
+    // as the root session.
+    let rooted = projects(
+        &sessions,
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &RoleBook::default(),
+        &BTreeMap::new(),
+        &BTreeSet::from(["c:1".to_owned()]),
+    );
+    assert_eq!(rooted[0].master.as_deref(), Some("shop-qa-1"));
+    assert!(rooted[0].master_root);
 }
 
 /* REQ-038: The Projects tab keeps a project after its sessions end: a
@@ -94,6 +136,7 @@ fn keeps_remembered_projects_without_live_sessions() {
         &BTreeSet::new(),
         &RoleBook::default(),
         &chosen,
+        &BTreeSet::new(),
     );
     assert_eq!(views.len(), 2);
     assert_eq!(views[0].sessions, ["c:1"]);
@@ -130,6 +173,7 @@ fn orders_starred_then_live_then_by_name_and_folder() {
         &stars,
         &RoleBook::default(),
         &BTreeMap::new(),
+        &BTreeSet::new(),
     );
     let order: Vec<(&Path, bool)> = views.iter().map(|v| (v.dir.as_path(), v.starred)).collect();
     assert_eq!(

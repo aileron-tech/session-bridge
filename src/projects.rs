@@ -23,6 +23,10 @@ pub struct ProjectView {
     pub master: Option<String>,
     /// The user chose the master (else it follows the rule).
     pub master_chosen: bool,
+    /// The master holds root, so the page calls it "root session" rather
+    /// than "coordinator" (#28 R-5).
+    #[serde(default)]
+    pub master_root: bool,
     /// Session ids, by name.
     pub sessions: Vec<String>,
     /// The user starred the project's folder (REQ-040).
@@ -72,11 +76,14 @@ pub fn star(
 pub struct Member<'a> {
     pub name: &'a str,
     pub role: Option<&'a str>,
+    /// The session holds root (REQ-028: by its id or launch, not its name).
+    pub root: bool,
 }
 
 /// The master among `members`, and whether it is the user's choice: the
-/// chosen one when live, else `master`, `lead` (in a name or a role), else the
-/// first by name.
+/// chosen one when live, else the root holder, else `master`, `lead` (in a
+/// name or a role), else the first by name; several of a kind, the first by
+/// name (#28 R-4).
 pub fn master(members: &[Member], chosen: Option<&str>) -> Option<(String, bool)> {
     if let Some(chosen) = chosen
         && let Some(found) = members.iter().find(|m| m.name.eq_ignore_ascii_case(chosen))
@@ -90,23 +97,30 @@ pub fn master(members: &[Member], chosen: Option<&str>) -> Option<(String, bool)
             || m.role
                 .is_some_and(|r| r.to_ascii_lowercase().contains(word))
     };
-    ["master", "lead"]
+    sorted
         .iter()
-        .find_map(|word| sorted.iter().find(|m| holds(m, word)))
+        .find(|m| m.root)
+        .or_else(|| {
+            ["master", "lead"]
+                .iter()
+                .find_map(|word| sorted.iter().find(|m| holds(m, word)))
+        })
         .or_else(|| sorted.first())
         .map(|m| (m.name.to_owned(), false))
 }
 
 /// This laptop's projects (local, non-user sessions grouped by directory, and
 /// the `remembered` directories without live sessions), with masters from
-/// `chosen` (project name to session name): the `stars` first, then projects
-/// with live sessions, then by project name and folder (REQ-040).
+/// `chosen` (project name to session name) and the sessions that hold
+/// root (`roots`, by id): the `stars` first, then projects with live
+/// sessions, then by project name and folder (REQ-040).
 pub fn projects(
     sessions: &[Session],
     remembered: &BTreeSet<PathBuf>,
     stars: &BTreeSet<PathBuf>,
     book: &RoleBook,
     chosen: &BTreeMap<String, String>,
+    roots: &BTreeSet<String>,
 ) -> Vec<ProjectView> {
     let mut by_dir: BTreeMap<PathBuf, Vec<&Session>> = BTreeMap::new();
     for session in sessions
@@ -131,12 +145,16 @@ pub fn projects(
                 .map(|s| Member {
                     name: &s.name,
                     role: book.role_of(&s.name),
+                    root: roots.contains(&s.session_id),
                 })
                 .collect();
             let found = master(&named, chosen.get(&project).map(String::as_str));
             ProjectView {
                 project,
                 master_chosen: found.as_ref().is_some_and(|(_, c)| *c),
+                master_root: found
+                    .as_ref()
+                    .is_some_and(|(name, _)| named.iter().any(|m| m.root && m.name == name)),
                 master: found.map(|(name, _)| name),
                 sessions: members.iter().map(|s| s.session_id.clone()).collect(),
                 starred: stars.contains(&dir),

@@ -100,26 +100,37 @@ fn keeps_the_builtin_root_role() {
     assert_eq!(assigned.role_of("mono-root-1"), Some("root"));
 }
 
-/* REQ-026: The preset roles master, researcher and reviewer are offered once,
+/* REQ-026: The preset roles researcher and reviewer are offered once,
 before root, with the user's texts; a role the user already has under that name
-keeps its text, and a preset the user deleted is not offered again. */
+keeps its text, and a preset the user deleted is not offered again. #28 AC-1,
+AC-3: no master preset; root's built-in prompt carries the coordination. */
 #[test]
 fn offers_the_preset_roles_once() {
     let book = RoleBook::default().with_root().with_presets();
     let names: Vec<&str> = book.roles.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(names, ["master", "researcher", "reviewer", "root"]);
-    assert!(
-        book.role("master")
-            .unwrap()
-            .prompt
-            .starts_with("Multi-Agent Orchestrator")
-    );
-    assert!(
-        book.role("master")
-            .unwrap()
-            .prompt
-            .contains("Staying responsive\n\n- Run long work")
-    );
+    assert_eq!(names, ["researcher", "reviewer", "root"]);
+    let root = &book.role("root").unwrap().prompt;
+    assert!(root.starts_with(
+        "You coordinate this project's sessions. With the session-bridge tools spawn_session"
+    ));
+    assert!(root.contains("Multi-Agent Orchestrator"));
+    assert!(root.contains("Staying responsive\n\n- Run long work"));
+    assert!(root.contains("Report status and proposals to the user in the project's channel"));
+    // #28 R-3: the kickoff is root's too.
+    assert!(root.contains("On a kickoff, report the team's status and the queued work"));
+    // #28 R-3: root's team rules come with the role on every install.
+    for rule in [
+        "Every task has its own issue: name it in tasks, reports and commits (\"Issue: #N\"); no work without one.",
+        "One issue at a time per session, with the project's and the release's goal in mind.",
+        "A fresh session per issue and stage; close the session that finished its stage.",
+        "check CPU load, free memory and free disk, and start one at a time",
+        "put the least urgent issues back in the queue and close their sessions",
+        "One release at a time, and one build at a time on the machine.",
+    ] {
+        assert!(root.contains(rule), "{rule}");
+    }
+    assert!(root.is_ascii());
+    assert!(!root.contains("Codex App Server"));
     assert!(
         book.role("researcher")
             .unwrap()
@@ -153,13 +164,39 @@ fn offers_the_preset_roles_once() {
     assert_eq!(mine.role("master").unwrap().prompt, role("master").prompt);
     assert!(mine.role("researcher").is_some());
     for preset in [
-        crate::role_presets::MASTER_PROMPT,
+        crate::spawn::ROOT_PROMPT,
         crate::role_presets::RESEARCHER_PROMPT,
         crate::role_presets::REVIEWER_PROMPT,
     ] {
         assert!(preset.is_ascii());
         assert!(preset.len() <= 16_000);
     }
+}
+
+/* REQ-026: #28 AC-2: an upgrade keeps a master role offered before, with the
+user's text, its assignments and the presets record; deleting it does not
+bring it back; a book that never offered master does not get it. */
+#[test]
+fn keeps_an_offered_master_role_and_never_offers_it_again() {
+    let before: RoleBook = serde_json::from_str(
+        r#"{"roles": [{"name": "master", "prompt": "My own lead text."}],
+            "assignments": {"mono-lead-1": "master"},
+            "presets": ["master", "researcher", "reviewer"]}"#,
+    )
+    .unwrap();
+    let upgraded = before.clone().with_root().with_presets();
+    assert_eq!(upgraded.role("master").unwrap().prompt, "My own lead text.");
+    assert_eq!(upgraded.role_of("mono-lead-1"), Some("master"));
+    assert!(upgraded.presets.contains("master"));
+    let deleted = upgraded.delete("master").unwrap();
+    let reloaded: RoleBook =
+        serde_json::from_value(serde_json::to_value(&deleted).unwrap()).unwrap();
+    assert!(reloaded.with_root().with_presets().role("master").is_none());
+    let never: RoleBook =
+        serde_json::from_str(r#"{"roles": [], "presets": ["researcher"]}"#).unwrap();
+    let upgraded = never.with_root().with_presets();
+    assert!(upgraded.role("master").is_none());
+    assert!(!upgraded.presets.contains("master"));
 }
 
 /* REQ-026: A bridge upgraded from a version without the reviewer preset

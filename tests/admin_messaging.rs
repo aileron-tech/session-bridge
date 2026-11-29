@@ -888,6 +888,42 @@ async fn kickoffs_follow_the_snapshot_template() {
     a.stop().await;
 }
 
+/* REQ-024: #28 R-4a, AC-5: with no default recipient, a post without a
+mention is refused while no session holds root, and goes to the session the
+user gave root once one does; nobody else receives it. */
+#[tokio::test]
+async fn posts_without_a_mention_go_to_the_root_session() {
+    let (_sockets, dir) = private_dir();
+    let (first, second) = (inbox(&dir, "a.sock"), inbox(&dir, "b.sock"));
+    let mut a = Node::new("a", Some(&first.path));
+    let second_id = add_session(&a, "second", &format!("/work/{PROJECT}"), &second.path);
+    a.start().await;
+    let page = AdminPage::open(&a).await;
+    let post = json!({"method": "channel_send", "project": PROJECT, "message": "status please"});
+    let (status, reply) = page.call(post.clone()).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        reply["message"], "Mention @channel or a session (@name) to post in #mono",
+        "{reply}"
+    );
+    page.ok(json!({"method": "assign_role", "session_id": second_id, "role": "root"}))
+        .await;
+    // Assigning a role sends its instructions first (REQ-026).
+    let role = receive(&second).await.message.unwrap().content;
+    assert!(role.contains("Your role in this workspace: root"), "{role}");
+    let posted = page.ok(post).await;
+    assert_eq!(posted["receipts"].as_array().unwrap().len(), 1, "{posted}");
+    let content = receive(&second).await.message.unwrap().content;
+    assert!(content.contains("status please"), "{content}");
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), first.listener.accept())
+            .await
+            .is_err(),
+        "only the root session gets it"
+    );
+    a.stop().await;
+}
+
 /* REQ-031, REQ-026: A channel post from the Kickoff or Rebalance button
 carries the team table; assigning a session's role again sends its
 instructions again, as the user's message. */
@@ -1023,14 +1059,15 @@ async fn roles_reach_their_sessions() {
     let deleted = page
         .ok(json!({"method": "delete_role", "name": "qa"}))
         .await;
-    // The preset roles (REQ-026) and the built-in root role (REQ-028) remain.
+    // The preset roles (REQ-026) and the built-in root role (REQ-028) remain;
+    // no master preset (#28 R-1).
     let names: Vec<&str> = deleted["roles"]
         .as_array()
         .unwrap()
         .iter()
         .map(|r| r["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["master", "researcher", "reviewer", "root"]);
+    assert_eq!(names, ["researcher", "reviewer", "root"]);
     assert_eq!(deleted["assignments"], json!({}));
     let (_, gone) = page
         .call(json!({"method": "channel_send", "project": PROJECT, "message": "@qa hello"}))

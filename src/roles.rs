@@ -252,7 +252,7 @@ impl RoleBook {
         }
         self
     }
-    /// The book with the preset roles (master, researcher, reviewer) offered once:
+    /// The book with the preset roles (researcher, reviewer) offered once:
     /// each is added (before root) unless it was offered before or the user
     /// has a role of that name, whose text is then kept.
     pub fn with_presets(mut self) -> RoleBook {

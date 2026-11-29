@@ -22,8 +22,8 @@ agents. [Watch the issues, workflow, requirements and restart tour
 - **Mentions**: `@name`, `@role` or `@channel`, offered in groups (everyone,
   roles, sessions) under the composer; a channel can have a default recipient.
 - **Roles and presets**: named instructions you assign to sessions, shown as
-  badges; built-in presets master, researcher, reviewer and root.
-- **Projects tab**: each project's sessions, roles and master; start a Claude
+  badges; built-in presets researcher and reviewer, and the root role.
+- **Projects tab**: each project's sessions, roles and coordinator; start a Claude
   or Codex session with a role, close one, and star projects to keep them on
   top.
 - **Run tab**: how sessions you start run: the terminal app, approvals and
@@ -68,36 +68,38 @@ agents. [Watch the issues, workflow, requirements and restart tour
 | **Phone: iPhone install page** | **Phone app: a channel** |
 | <img src="docs/media/phone-install.png" alt="iPhone install page" width="300"> | <img src="docs/media/phone-app.png" alt="Phone app channel" width="300"> |
 
-## Typical flow: you talk to the master, the master runs the team
+## Typical flow: you talk to the root session, it runs the team
 
-You discuss the work with one session only: the project's **master**. The
-master breaks the work into tasks, gives each session its part, balances the
+You discuss the work with one session only: the project's **root session**.
+It breaks the work into tasks, gives each session its part, balances the
 load, reviews what comes back, and reports to you. The other sessions work
-on their assignments and talk to the master, not to you.
+on their assignments and talk to the root session, not to you.
 
-1. **Start the master.** On the Projects tab (or from a channel), start a
-   Claude or Codex session with the `master` role in your project. It becomes
-   the project's master, or choose one under **Master**.
+1. **Start the root session.** On the Projects tab (or from a channel), start
+   a Claude or Codex session with the `root` role in your project. It becomes
+   the project's coordinator, shown as **Root session**; you can choose
+   another one under **Coordinator**.
 2. **Start the team.** Start the sessions the work needs, each with a role:
    `developer`, `qa`, `architect`, `ui-ux`, `researcher`, `reviewer`. Each
    one gets its role's instructions as its first prompt and sends its
-   questions and decisions to the master, not to you.
-3. **Tell the master what you want.** Write to the master in its chat, or post
+   questions and decisions to the root session, not to you.
+3. **Tell the root session what you want.** Write to it in its chat, or post
    in the project's channel (a post without a mention goes to the channel's
-   default recipient, usually the master). That is the only conversation you
+   default recipient, or to the root session when you set none). That is the only conversation you
    need.
-4. **The master delegates.** It sends each session a task with the scope,
+4. **The root session delegates.** It sends each session a task with the scope,
    the files it owns and the acceptance criteria, using `send_message`. Owners
    are explicit, so two sessions do not edit the same file.
-5. **The team reports back.** Each session sends the master its result: the
-   changed files, the tests it ran and what is still open. A good working
-   rule (the master's role asks for it; the bridge does not enforce it): the
-   sessions do not commit; the master reviews, runs the checks, and commits.
-6. **The master balances.** **Kickoff** asks every session for its status;
-   **Rebalance** asks the master to redistribute the work using the team
+5. **The team reports back.** Each session sends the root session its result:
+   the changed files, the tests it ran and what is still open. A good working
+   rule (root's instructions ask for it; the bridge does not enforce it): the
+   sessions do not commit; the root session reviews, runs the checks, and
+   commits.
+6. **The root session balances.** **Kickoff** asks every session for its
+   status; **Rebalance** asks the root session to redistribute the work using the team
    table (role, state, usage and last message of each session). A schedule on
    the Cron tab can send either one on a timer.
-7. **You get the summary.** The master answers you with what is done and
+7. **You get the summary.** The root session answers you with what is done and
    verified, who works on what, and the decisions that need you. Anything that
    needs your permission (a release, an install, a push to a protected branch,
    a choice between designs) comes back to you as a question; a session never
@@ -107,7 +109,7 @@ on their assignments and talk to the master, not to you.
    Projects tab, ready for the next session.
 
 You can still read every conversation between agents on the Chats tab, and
-write to any session directly, but the master is the one place where you
+write to any session directly, but the root session is the one place where you
 decide and it keeps everyone in sync.
 
 ## Sessions and tools
@@ -302,14 +304,17 @@ approval). The session then shows a role badge, and `@reviewer` in a channel
 reaches every session with that role. A role can also be a channel's default
 recipient.
 
-Three roles come with the bridge: **master**, a multi-agent orchestrator
-that splits the work, keeps the team in sync, unblocks it and verifies the
-result (use it for the session that kicks off and coordinates the others);
+Two preset roles come with the bridge, next to the built-in **root** role
+(which starts and closes sessions and coordinates the project: it splits the
+work, keeps the team in sync, unblocks it and verifies the result):
 **researcher**, which finds the risks and blockers on the critical path and
 reports to the coordinator; and **reviewer**, which reviews each change
 before it is committed and sends ranked findings to the coordinator and the
 author without editing code. Edit or delete them like your own roles; a role
 of yours with the same name is kept, and a deleted one does not come back.
+Earlier versions also offered a `master` preset: a bridge that offered it
+keeps your `master` role, its file and its assignments as they are, as an
+ordinary role of yours, and offers it no more.
 
 Each role is a Markdown file in the bridge's roles folder,
 `~/.session-bridge/roles/<name>.md`; the file holds the
@@ -384,8 +389,9 @@ still no extra flags.
 The **New session** form also takes your own instructions for that session;
 they follow the role's instructions in its first prompt. A started session
 does not stop on interactive questions: it sends decisions with
-`send_message` to the project's master you chose on the Projects tab, or else
-to you in the project's channel.
+`send_message` to the project's coordinator you chose on the Projects tab
+(named "root session" in the prompt when it holds root), or else to you in
+the project's channel.
 
 A session's waiting list (**N waiting**) lets you remove a message that has
 not been read yet: from the bridge, or from a Codex session's own queue.
@@ -418,10 +424,11 @@ close them in their terminal (#82).
 
 The **Projects** tab shows this laptop's projects (directories with live
 sessions, and every existing, non-temporary directory the bridge knew a
-session in before, so a project stays after its sessions end) with their sessions, roles and master,
-and starts or closes sessions in a project. A project's master is the session you choose there,
-else the session named or holding the role `master`, else `lead`, else the
-first by name.
+session in before, so a project stays after its sessions end) with their sessions, roles and coordinator,
+and starts or closes sessions in a project. A project's coordinator is the session you choose there,
+else the live session that holds root (shown as **Root session**), else the
+session named or holding the role `master` (installs that still have that
+role), else `lead`, else the first by name.
 
 A session with messages waiting unread shows **N waiting**: messages the
 bridge has not handed over yet, and messages still in Codex's own queue
@@ -764,8 +771,9 @@ project, filters by peer and sorts by recent activity or name.
   text; only http, https and mailto links are clickable.
 - In a channel, `@channel` reaches every session of the project (on this
   laptop and paired laptops) and `@name` one session. Set a **default
-  recipient** in the channel header (your lead or "master" session): a post
-  without a mention goes to it; otherwise a post must mention someone.
+  recipient** in the channel header (your lead or root session): a post
+  without a mention goes to it; with none set it goes to the session that
+  holds root, and otherwise a post must mention someone.
   Answers to a post appear in the channel.
 - The sidebar groups each project's channel and sessions together, and
   conversations between agents by the agent that started them.

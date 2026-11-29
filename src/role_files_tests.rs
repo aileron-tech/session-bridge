@@ -70,17 +70,19 @@ fn migrates_roles_json_to_files() {
     assert_eq!(names(&again), ["master", "qa", "reviewer", "root"]);
 }
 
-/* REQ-037: A new bridge writes the preset roles and root as files, once. */
+/* REQ-037: A new bridge writes the preset roles and root as files, once;
+no master file (#28 R-1, AC-1). */
 #[test]
 fn starts_with_preset_and_root_files() {
     let (_base, folder) = folder();
     let mut book = RoleBook::default();
     let (_, _, changed) = load(&folder, &mut book).unwrap();
     assert!(changed);
-    assert_eq!(names(&book), ["master", "researcher", "reviewer", "root"]);
-    for name in ["master", "researcher", "reviewer", "root"] {
+    assert_eq!(names(&book), ["researcher", "reviewer", "root"]);
+    for name in ["researcher", "reviewer", "root"] {
         assert!(folder.exists(name), "{name}");
     }
+    assert!(!folder.exists("master"));
     assert_eq!(
         fs::read_to_string(folder.path("root")).unwrap(),
         crate::spawn::ROOT_PROMPT
@@ -183,7 +185,7 @@ fn polls_the_folder_for_changes() {
     let scan = poll(&folder, &book, &scan, &mut reads).unwrap().unwrap();
     assert_eq!(
         names(&book.blocking_lock()),
-        ["master", "qa", "researcher", "reviewer", "root"]
+        ["qa", "researcher", "reviewer", "root"]
     );
     assert_eq!(
         book.blocking_lock().role("qa").unwrap().prompt,

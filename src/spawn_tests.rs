@@ -691,6 +691,7 @@ fn writes_the_first_prompt() {
     let master = Decisions::Master {
         name: "lead".into(),
         session_id: "claude:1".into(),
+        root: false,
     };
     let prompt = first_prompt("Your role: qa.", Some("  Check the login flow.  "), &master);
     assert!(prompt.starts_with("Your role: qa."));
@@ -700,7 +701,16 @@ fn writes_the_first_prompt() {
         "Run long jobs (builds, test suites, watches, servers) in the background by default"
     ));
     assert!(prompt.contains(
-        "this project's master lead with session-bridge send_message(session_id=\"claude:1\")"
+        "this project's coordinator lead with session-bridge send_message(session_id=\"claude:1\")"
+    ));
+    // #28 AC-6: a chosen recipient that holds root is the root session.
+    let root = Decisions::Master {
+        name: "boss".into(),
+        session_id: "claude:3".into(),
+        root: true,
+    };
+    assert!(first_prompt("Your role: qa.", None, &root).contains(
+        "this project's root session boss with session-bridge send_message(session_id=\"claude:3\")"
     ));
     let user = Decisions::User {
         address: "user:2".into(),

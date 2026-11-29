@@ -171,10 +171,16 @@ impl Control {
             .await
             .get(&project)
             .and_then(|c| c.master_session.clone());
-        let decisions = match chosen.and_then(|id| sessions.iter().find(|s| s.session_id == id)) {
+        let found = chosen.and_then(|id| sessions.iter().find(|s| s.session_id == id));
+        let roots = match found {
+            Some(master) => self.root_holders(std::slice::from_ref(master)).await,
+            None => Default::default(),
+        };
+        let decisions = match found {
             Some(master) => spawn::Decisions::Master {
                 name: master.name.clone(),
                 session_id: master.session_id.clone(),
+                root: roots.contains(&master.session_id),
             },
             None => spawn::Decisions::User {
                 address: crate::discovery::Session::in_channel(&self.user, &project).session_id,
@@ -286,8 +292,9 @@ impl Control {
             .cloned()
             .collect();
         let stars = self.stars.lock().await.clone();
+        let roots = self.root_holders(&sessions).await;
         Ok(Reply::Projects {
-            projects: projects::projects(&sessions, &remembered, &stars, &book, &chosen),
+            projects: projects::projects(&sessions, &remembered, &stars, &book, &chosen, &roots),
         })
     }
 

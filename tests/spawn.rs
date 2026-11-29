@@ -742,9 +742,10 @@ async fn root_sessions_start_and_close_sessions() {
         prompt.contains("Instructions from the user for this session:\nCheck the login flow."),
         "{prompt}"
     );
-    // The master the user chose gets the decisions, by its session.
+    // The master the user chose gets the decisions, by its session; it holds
+    // no root, so the prompt calls it the coordinator (#28 AC-6).
     assert!(
-        prompt.contains("this project's master mono-reviewer-1"),
+        prompt.contains("this project's coordinator mono-reviewer-1"),
         "{prompt}"
     );
 

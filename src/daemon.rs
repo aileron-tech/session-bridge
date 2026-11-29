@@ -1055,6 +1055,18 @@ impl Control {
             defaults: book.defaults.clone(),
         }
     }
+    /// The local sessions among `sessions` that hold root (REQ-028: by
+    /// session id or launch, not by name), by id.
+    pub(super) async fn root_holders(&self, sessions: &[Session]) -> BTreeSet<String> {
+        let book = self.roles.lock().await;
+        let names = self.names.lock().unwrap_or_else(|e| e.into_inner());
+        sessions
+            .iter()
+            .filter(|s| s.host.is_none() && s.agent != Provider::User)
+            .filter(|s| crate::spawn::holds_root(&book, &names, &s.session_id, &s.name))
+            .map(|s| s.session_id.clone())
+            .collect()
+    }
     /// Channel members with their roles (REQ-026).
     async fn members(&self, sessions: &[Session]) -> Vec<Member> {
         let book = self.roles.lock().await;
@@ -1197,8 +1209,21 @@ impl Control {
             .await
             .get(project)
             .and_then(|c| c.default_recipient.clone());
+        // Without a default, a post without a mention goes to root (#28 R-4a).
+        let roots = self.root_holders(&sessions).await;
+        let mut holders: Vec<&Session> = sessions
+            .iter()
+            .filter(|s| roots.contains(&s.session_id))
+            .collect();
+        holders.sort_by(|a, b| a.name.cmp(&b.name));
+        let root = holders.first().map(|s| s.name.as_str());
         let reached = match target {
-            Target::Mentions => mentions::resolve(message, &members, project, default.as_deref())?,
+            Target::Mentions => mentions::resolve(
+                message,
+                &members,
+                project,
+                mentions::default_for(default.as_deref(), root),
+            )?,
             Target::Channel => mentions::resolve("@channel", &members, project, None)?,
             Target::Session(name) => {
                 mentions::resolve(&format!("@{name}"), &members, project, None)?

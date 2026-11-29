@@ -83,6 +83,14 @@ pub fn mentioned_in(text: &str, known: &[&str]) -> Vec<String> {
     out
 }
 
+/// The name a post without a mention goes to (REQ-024, #28 R-4a): the
+/// channel's default recipient when the user set one (a gone one is then
+/// refused, never replaced), else the session that holds root, else none
+/// (the post must mention someone). Never `master`, `lead` or the first name.
+pub fn default_for<'a>(chosen: Option<&'a str>, root: Option<&'a str>) -> Option<&'a str> {
+    chosen.or(root)
+}
+
 /// Session IDs the post reaches, in member order, without duplicates. A post
 /// without a mention goes to the channel's default recipient (REQ-024), if set.
 pub fn resolve(

@@ -40,6 +40,13 @@ User-facing changes to session-bridge. Newest first. Each version lists
   accept. The default workflow has no such rules; `show_issue` and the
   board list each move's rules. A workflow can also mark the state that
   releases put issues into; the default marks `released`.
+- The root role replaces the master preset: a new bridge no longer offers
+  `master` (an existing `master` role stays yours, unchanged), and the
+  built-in root instructions now carry the coordination text. A project's
+  coordinator is the session you choose, else the session that holds root,
+  shown as "root session" on the Projects tab and in started sessions'
+  first prompt. A channel post without a mention goes to the root session
+  when the channel has no default recipient.
 
 ## 0.6.5 - 2026-11-29
 

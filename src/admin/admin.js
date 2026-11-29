@@ -1304,7 +1304,7 @@ function renderDefault() {
   const select = $("default-select");
   if (select.dataset.key === key) return;
   select.dataset.key = key;
-  select.replaceChildren(new Option("None: mention someone", ""));
+  select.replaceChildren(new Option("Automatic: the root session, else mention someone", ""));
   for (const name of names) {
     const live = channelMembers(project).some((m) => m.name === name);
     select.append(new Option(live ? `@${name}` : `@${name} (not live)`, name));
@@ -1789,7 +1789,9 @@ function renderProjects() {
     // The star shows once the bridge reports it (ProjectView.starred).
     if ("starred" in project) head.append(starButton(project));
     head.append(element("h3", "project__title", projectLabel(project)), element("code", "project__dir", project.dir));
-    const masterBox = element("label", "project__master", "Master ");
+    // The default recipient: "Root session" when it holds root, else "Coordinator" (#28 R-5).
+    const masterWord = project.master_root ? "Root session" : "Coordinator";
+    const masterBox = element("label", "project__master", `${masterWord} `);
     const masterSelect = document.createElement("select");
     const members = project.sessions.map((id) => byId.get(id)).filter(Boolean);
     masterSelect.append(new Option(project.master && !project.master_chosen ? `Automatic: ${project.master}` : "Automatic", ""));
@@ -1801,7 +1803,7 @@ function renderProjects() {
     // Twin folders share the channel of their name, and so one master.
     const twins = projectViews.filter((p) => p.project === project.project && p.dir !== project.dir);
     if (twins.length) {
-      const shared = element("p", "project__shared", `Shared with ${twins.map(projectLabel).join(", ")}: one master per channel.`);
+      const shared = element("p", "project__shared", `Shared with ${twins.map(projectLabel).join(", ")}: one ${masterWord.toLowerCase()} per channel.`);
       shared.id = `project-shared-${projectViews.indexOf(project)}`;
       masterSelect.setAttribute("aria-describedby", shared.id);
       head.append(shared);
@@ -1819,7 +1821,7 @@ function renderProjects() {
       if (asking) name.append(asking);
       const role = roleBook.assignments[s.name];
       if (role) name.append(badge(role, "role"));
-      if (s.name === project.master) name.append(badge("master", "master"));
+      if (s.name === project.master) name.append(badge(masterWord.toLowerCase(), "master"));
       row.append(name, cell(s.agent), cell(s.status));
       const actions = document.createElement("td");
       const close = element("button", "button button--danger schedule__action", "Close");
@@ -1947,7 +1949,9 @@ async function setMaster(project, name) {
     projectViews = (await call({ method: "project_master", project, name })).projects;
     shownProjects = "";
     renderProjects();
-    $("projects-note").textContent = name ? `${name} is the master of #${project}.` : `#${project} chooses its master automatically.`;
+    // Named as the label beside it names it (#28 R-5).
+    const rooted = projectViews.find((p) => p.project === project && p.master === name)?.master_root;
+    $("projects-note").textContent = name ? `${name} is the ${rooted ? "root session" : "coordinator"} of #${project}.` : `#${project} chooses its coordinator automatically: the root session, else a master or lead, else the first by name.`;
     showError(null);
   } catch (error) {
     showError(error);

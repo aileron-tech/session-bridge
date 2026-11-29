@@ -41,7 +41,7 @@ export const projects: Domain = {
       await ctx.step("open the project", () => openProject(ctx, project));
       await ctx.step("choose the master", async () => {
         await ctx.page.select(`${card(project)} .project__master select`, dev);
-        await ctx.page.textContains("#projects-note", `${dev} is the master of #${project}`);
+        await ctx.page.textContains("#projects-note", `${dev} is the coordinator of #${project}`);
       });
       await ctx.step("the bridge has it as chosen", () =>
         ctx.eventually("master chosen", async () => {

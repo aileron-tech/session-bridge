@@ -87,6 +87,38 @@ fn uses_the_default_recipient() {
     );
 }
 
+/* REQ-024: #28 R-4a, AC-5: without a mention a post goes to the default
+recipient the user set (refused when it is gone, never replaced), else to
+the root holder, else it must mention someone; never master, lead or the
+first name. */
+#[test]
+fn a_post_without_a_mention_goes_to_root_when_no_default_is_set() {
+    assert_eq!(default_for(Some("lead"), Some("boss")), Some("lead"));
+    assert_eq!(default_for(None, Some("boss")), Some("boss"));
+    assert_eq!(default_for(None, None), None);
+    let to_root = default_for(None, Some("mono-opus-qa1"));
+    assert_eq!(
+        resolve("status please", &team(), "mono", to_root).unwrap(),
+        ["claude:2"]
+    );
+    assert_eq!(
+        resolve(
+            "status please",
+            &team(),
+            "mono",
+            default_for(Some("gone"), Some("mono-opus-qa1"))
+        ),
+        Err(MentionError::DefaultGone {
+            name: "gone".into(),
+            channel: "mono".into()
+        })
+    );
+    assert_eq!(
+        resolve("status please", &team(), "mono", default_for(None, None)),
+        Err(MentionError::NoMention("mono".into()))
+    );
+}
+
 /* REQ-026: @role reaches every session with that role; a session name wins
 over a role of the same name; a role can be the channel default. */
 #[test]
