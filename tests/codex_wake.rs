@@ -27,6 +27,39 @@ echo "Queued message q-$((n + 1)) for thread $3."
 "#;
 const CRONTAB: &str = "#!/bin/sh\nif [ \"$1\" = \"-l\" ]; then cat \"$CRONTAB_FILE\" 2>/dev/null; else cat > \"$CRONTAB_FILE\"; fi\n";
 
+/// Holds its first argument open until killed, from a process whose ps
+/// arguments name `codex-hold`, as a Codex process holds its rollout;
+/// touches its second argument once the file is held. Its `sleep` children
+/// do not inherit the file.
+const HOLD: &str = "#!/bin/sh\nexec 3<\"$1\"\n: > \"$2\"\nwhile :; do sleep 1 3<&-; done\n";
+
+/// A `codex-hold` process holding `file`, started from `dir`, once it holds
+/// it (at most 5 s).
+fn hold(dir: &Path, file: &Path) -> Child {
+    let script = dir.join("codex-hold");
+    if !script.exists() {
+        fs::write(&script, HOLD).unwrap();
+    }
+    let ready = dir.join(format!("held-{}", Uuid::new_v4()));
+    let holder = tokio::process::Command::new("/bin/sh")
+        .arg(&script)
+        .arg(file)
+        .arg(&ready)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    while !ready.exists() {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the codex-hold process did not hold {}",
+            file.display()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    holder
+}
+
 /// How a stand-in app server answers one request: its `result`, or an
 /// error message.
 type Handler = fn(&Value) -> Result<Value, &'static str>;
@@ -119,15 +152,7 @@ fn setup(inbox: Option<&Path>) -> Setup {
         format!("{}\n", json!({"type": "session_meta", "payload": {"id": thread, "cwd": "/work/mono", "source": "cli"}})),
     )
     .unwrap();
-    let holder = tokio::process::Command::new("/bin/sh")
-        .args([
-            "-c",
-            "exec 3<\"$0\"; sleep 300",
-            &rollout.display().to_string(),
-        ])
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
+    let holder = hold(&tools, &rollout);
     Setup {
         node,
         codex_home,
@@ -760,15 +785,7 @@ async fn the_sweep_shows_a_codex_thread_waiting_on_approval() {
         format!("{}\n", json!({"type": "session_meta", "payload": {"id": unloaded, "cwd": "/work/mono", "source": "cli"}})),
     )
     .unwrap();
-    let _second = tokio::process::Command::new("/bin/sh")
-        .args([
-            "-c",
-            "exec 3<\"$0\"; sleep 300",
-            &rollout.display().to_string(),
-        ])
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
+    let _second = hold(&s.node.home.path().join("tools"), &rollout);
     *LOADED.lock().unwrap() = s.thread.to_string();
     let mut requests = app_server(
         &s.codex_home
