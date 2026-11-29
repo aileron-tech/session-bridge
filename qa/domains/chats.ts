@@ -322,6 +322,35 @@ export const chats: Domain = {
       }
     },
 
+    /* REQ-020 (#75): a session whose name has spaces: its chip completes "@My Se" to the whole name, and the post reaches that session only. */
+    "mention.spaces": async (ctx) => {
+      const project = ctx.uid("mspace");
+      const first = ctx.uid("ms");
+      const [spaced, plain] = [`${first} Session`, ctx.uid("mo")];
+      await ctx.step("a session named with a space and another", async () => {
+        await ctx.bridge.addClaude(spaced, project);
+        await ctx.bridge.addClaude(plain, project);
+      });
+      await ctx.step("open the channel", () => openConversation(ctx, `#${project}`));
+      let inserted = "";
+      await ctx.step(`"@${first} Se" then the chip gives the whole name`, async () => {
+        await ctx.page.type("#composer-text", `hi @${first} Se`);
+        await ctx.page.click(`[data-qa="mention:session:${spaced}"]`);
+        inserted = await ctx.page.value("#composer-text");
+        ctx.expect(inserted === `hi @${spaced} `, `the chip gave "${inserted}"`);
+      });
+      const word = ctx.uid("sp");
+      await ctx.step("post the mention", async () => {
+        await send(ctx, `${inserted}please look ${word}`);
+        await ctx.page.textContains("#composer-hint", "Posted to 1 session");
+      });
+      await ctx.step("only the spaced session got it", async () => {
+        await ctx.bridge.waitReceived(spaced, word);
+        await Bun.sleep(1500);
+        ctx.expect(!ctx.bridge.received(plain).some((r) => (r.message ?? "").includes(word)), `${plain} received a post for @${spaced}`);
+      });
+    },
+
     /** Kickoff fills the composer and the post carries the team table. */
     kickoff: async (ctx) => {
       const project = ctx.uid("kick");

@@ -7,6 +7,12 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Fixes
 
+- Mentions reach sessions whose names contain spaces: `@My Session` in a
+  channel post (on the admin page or a phone) now reaches the session named
+  "My Session" instead of being read as `@My`. The longest matching name
+  wins, case does not matter, and an unknown name is refused as before.
+  Clicking a mention chip after typing the start of such a name, such as
+  `@My Se`, completes it.
 - A message to a Codex session now shows delivered once Codex takes it,
   also when it took it within seconds (before, most stayed `queued`).
 - Removing a waiting message from a Codex session no longer risks it

@@ -164,6 +164,63 @@ fn unknown_names_say_session_or_role_holder() {
     );
 }
 
+/* REQ-020: a session whose name has spaces is reached by "@" and its whole
+name, case-insensitively, the longest known name first; the name ends at
+the end of the text or before a character that cannot continue a name, and
+a trailing "." or "-" ends the sentence. */
+#[test]
+fn reaches_names_with_spaces() {
+    let team = vec![
+        member("claude:1", "My Session"),
+        member("claude:2", "My"),
+        with_role(member("codex:3", "lead"), "release manager"),
+    ];
+    let reach = |text: &str| resolve(text, &team, "mono", None);
+    assert_eq!(reach("@My Session please look").unwrap(), ["claude:1"]);
+    assert_eq!(reach("thanks @my session.").unwrap(), ["claude:1"]);
+    assert_eq!(
+        reach("@MY SESSION, and @my too").unwrap(),
+        ["claude:1", "claude:2"]
+    );
+    assert_eq!(reach("(@My Session)").unwrap(), ["claude:1"]);
+    assert_eq!(
+        reach("@My Sessions are many").unwrap(),
+        ["claude:2"],
+        "\"Sessions\" continues the name, so the shorter name is meant"
+    );
+    assert_eq!(
+        reach("@release manager: ship it").unwrap(),
+        ["codex:3"],
+        "a role with a space"
+    );
+    assert_eq!(
+        mentioned_in("@My Session-x and @My Session", &["My Session", "My"]),
+        ["My", "My Session"]
+    );
+}
+
+/* REQ-020: a name no live session or role holder has keeps the word rule and
+its error, even next to a name with spaces. */
+#[test]
+fn unknown_names_keep_the_word_rule() {
+    let team = vec![member("claude:1", "My Session")];
+    assert_eq!(
+        resolve("@Your Session hi", &team, "mono", None),
+        Err(MentionError::Unknown {
+            name: "Your".into(),
+            channel: "mono".into()
+        })
+    );
+    assert_eq!(
+        resolve("@My Sessionx hi", &team, "mono", None),
+        Err(MentionError::Unknown {
+            name: "My".into(),
+            channel: "mono".into()
+        })
+    );
+    assert_eq!(mentioned("@My Session"), ["My"]);
+}
+
 proptest! {
     /* REQ-020: Any text resolves to a subset of the channel's sessions, without duplicates, or to an error. */
     #[test]
@@ -180,6 +237,16 @@ proptest! {
             prop_assert_eq!(&unique, &ids);
             prop_assert!(ids.iter().all(|id| members.iter().any(|m| &m.session_id == id)));
         }
+    }
+
+    /* REQ-020: A member whose name has spaces is reached when named with @ in
+    otherwise plain text. */
+    #[test]
+    fn spaced_names_are_reached(first in "[a-z]{1,6}", second in "[a-z]{1,6}", filler in "[a-z ]{0,20}") {
+        let name = format!("{first} {second}");
+        let team = vec![member("claude:1", &name), member("claude:2", "other")];
+        let text = format!("{filler} @{name} {filler}");
+        prop_assert_eq!(resolve(&text, &team, "mono", None).unwrap(), vec!["claude:1".to_owned()]);
     }
 
     /* REQ-020: Every member named with @ in otherwise plain text is reached. */
