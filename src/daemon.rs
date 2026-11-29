@@ -2009,6 +2009,13 @@ impl Bridge {
             }
             *launches = next;
         }
+        // A Codex client of the app server is known by its own pid (#82).
+        for session in live.iter_mut() {
+            session.client_pid = crate::spawn::launch::live_client(
+                launches.sessions.get(&session.session_id),
+                discovery::is_alive,
+            );
+        }
         Ok(())
     }
     fn project_scope(
@@ -2272,6 +2279,7 @@ impl Bridge {
                 working_on: None,
                 no_issue: false,
                 pid: 0,
+                client_pid: None,
                 socket: None,
             },
         );

@@ -27,6 +27,15 @@ pub struct LaunchRecord {
     pub prompt: String,
     /// When the session was last seen (Unix seconds).
     pub last_seen: u64,
+    /// The pid of the session's own terminal client, for a Codex session
+    /// on the user's app server (#82); set only on unix, where the launch
+    /// process execs the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_pid: Option<u32>,
+    /// When the bridge closed the session (Unix seconds), for a session
+    /// whose thread its app server keeps loaded after the close (#82).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_at: Option<u64>,
 }
 
 /// `launches.json`: launch records by session id.
@@ -68,12 +77,42 @@ impl Launches {
     }
 }
 
+/// The record after a restart's new client claimed its launch as `pid`
+/// (#82): a record that names a client takes the new one, and is no longer
+/// closed; a record without one (a session that is not a Codex client of
+/// the app server) never gains one here. A restart keeps the old client pid
+/// in the record until this claim (restart.rs copies the record), so it
+/// still says the session is a client; [`live_client`] hides it once that
+/// process ended. `None` when nothing changes.
+pub fn reclaimed(record: &LaunchRecord, pid: u32) -> Option<LaunchRecord> {
+    let next = LaunchRecord {
+        client_pid: Some(pid),
+        closed_at: None,
+        ..record.clone()
+    };
+    (record.client_pid.is_some() && next != *record).then_some(next)
+}
+/// A live session's own client pid (#82): its record's, while that process
+/// is alive.
+pub fn live_client(record: Option<&LaunchRecord>, alive: impl Fn(u32) -> bool) -> Option<u32> {
+    record?.client_pid.filter(|pid| alive(*pid))
+}
+
 /// Which conversation a launch continues.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "agent", rename_all = "snake_case")]
 pub enum Resume {
     Claude { session: Uuid, name: String },
     Codex { thread: Uuid },
+}
+impl Resume {
+    /// The session id the continued conversation keeps.
+    pub fn session_id(&self) -> String {
+        match self {
+            Self::Claude { session, .. } => format!("claude:{session}"),
+            Self::Codex { thread } => format!("codex:{thread}"),
+        }
+    }
 }
 
 /// A launch that continues a conversation (REQ-049): which one, and the
