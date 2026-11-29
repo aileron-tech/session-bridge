@@ -5,6 +5,8 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ## Unreleased
 
+## 0.6.5 - 2026-11-29
+
 ### Fixes
 
 - Sessions started while the laptop is busy are listed and reachable
