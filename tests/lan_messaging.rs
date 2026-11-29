@@ -158,6 +158,34 @@ async fn sessions_message_across_paired_bridges() {
     p.b.stop().await;
 }
 
+/* REQ-020: A-1 M-4, M-7: in this laptop's channel, a message to a session
+on the paired laptop shows that session as a party that has not ended, and
+the line links to the pair's chat. */
+#[tokio::test]
+async fn a_paired_laptops_session_is_not_shown_ended() {
+    let mut p = paired(0).await;
+    let (sessions, _) = p.a.sessions().await;
+    assert!(sessions.iter().any(|s| s.session_id == p.b.session));
+    send(&p.a, &p.b.session, "Across the laptops").await;
+    receive(&p.b_inbox).await;
+    let page = AdminPage::open(&p.a).await;
+    let reply = page
+        .ok(serde_json::json!({"method": "channel_page", "project": PROJECT}))
+        .await;
+    let line = reply["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["text"] == "Across the laptops")
+        .unwrap_or_else(|| panic!("no line: {reply}"))
+        .clone();
+    assert!(line["recipients"][0].get("ended").is_none(), "{line}");
+    assert!(line["sender"].get("ended").is_none(), "{line}");
+    assert!(line["pair"].is_object(), "{line}");
+    p.a.stop().await;
+    p.b.stop().await;
+}
+
 /* REQ-017: A message to a laptop that is away stays pending and is delivered
 once that bridge returns; the receiving bridge never delivers it twice. */
 #[tokio::test]

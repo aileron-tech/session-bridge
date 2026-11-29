@@ -163,9 +163,13 @@ impl Bridge {
             ended: self.ended(id),
         }
     }
-    /// A session that is no longer live; the user and channels never end.
+    /// A session that is no longer live. The user and channels never end;
+    /// nor is a paired laptop's session called ended: its laptop reports
+    /// its sessions only when listed, so this bridge cannot tell (M-4, M-7).
     fn ended(&self, id: &SessionId) -> bool {
-        id.provider != Provider::User && !self.live.iter().any(|s| s.session_id == id.to_string())
+        let key = id.to_string();
+        let remote = self.known.get(&key).is_some_and(|s| s.host.is_some());
+        id.provider != Provider::User && !remote && !self.live.iter().any(|s| s.session_id == key)
     }
 
     fn page_line(&self, group: &[(Uuid, Placement)], app_server: bool) -> Option<ChannelLine> {
