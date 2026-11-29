@@ -659,6 +659,8 @@ mod tests {
             host: None,
             waiting_for: None,
             restart: None,
+            working_on: None,
+            no_issue: false,
             pid: 1,
             socket: None,
         };
