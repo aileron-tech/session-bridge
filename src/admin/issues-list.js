@@ -196,7 +196,8 @@ function renderList() {
       writeView("issues");
       refreshList();
     },
-    onOpen: (row) => Views.go({ ...viewState("issues"), sel: `#${row.number}` }, { push: true }),
+    // As a card opens (openHere): Close then steps back to the List's entry.
+    onOpen: (row) => openHere({ ...viewState("issues"), sel: `#${row.number}` }),
   });
   renderNavFor("issues");
 }
