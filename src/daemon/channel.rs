@@ -104,7 +104,7 @@ impl Bridge {
         !self.project_sessions(project).is_empty()
             || !self
                 .channel_index
-                .sources(project, &[], Kind::Posts)
+                .sources(project, &[], false, Kind::Posts)
                 .is_empty()
     }
 
@@ -126,7 +126,9 @@ impl Bridge {
         } else {
             filter.to_vec()
         };
-        let sources = self.channel_index.sources(project, &sessions, kind);
+        let sources = self
+            .channel_index
+            .sources(project, &sessions, !filter.is_empty(), kind);
         let candidates = channel::newest_first(&sources, before).filter_map(|key| {
             let m = self.messages.get(&key.2)?;
             let placed = self.placement(m, project)?;
@@ -293,7 +295,7 @@ impl Bridge {
             None => None,
         };
         let own = self.project_of(&session);
-        let sources = self.channel_index.session_source(session_id);
+        let sources = self.channel_index.session_source(session_id, kind);
         let candidates = channel::newest_first(&sources, before).filter_map(|key| {
             let m = self.messages.get(&key.2)?;
             let recorded = m.project.as_deref().map(channel_name);
