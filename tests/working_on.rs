@@ -236,17 +236,19 @@ async fn sessions_show_their_issue_and_hold_one_at_a_time() {
         .message
         .unwrap()
         .content;
+    // {session} is shown without the project prefix (REQ-031 A-1 R-3).
     for name in [DEV, REVIEWER] {
         let on = &session(&node, name).await["working_on"];
+        let shown = name.strip_prefix("shop-").unwrap();
         let row = format!(
-            "| {name} | #{} {} |",
+            "| {shown} | #{} {} |",
             on["number"],
             on["title"].as_str().unwrap()
         );
         assert!(kickoff.contains(&row), "{row} in {kickoff}");
     }
     assert!(
-        kickoff.contains("| shop-developer-1 | #1 Login page |"),
+        kickoff.contains("| developer-1 | #1 Login page |"),
         "{kickoff}"
     );
 
