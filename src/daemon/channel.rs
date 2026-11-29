@@ -357,6 +357,7 @@ impl Bridge {
             .iter()
             .filter_map(|(id, _)| self.messages.get(id))
             .collect();
+        let kept = copies.iter().copied().find(|m| !removed(m));
         let sender = self.tool_party(&first.sender);
         let recipients: Vec<ToolRecipient> = copies
             .iter()
@@ -387,10 +388,8 @@ impl Bridge {
             project: placed.project.clone(),
             other_project: placed.other.clone(),
             created_at: first.created_at,
-            text: match copies.iter().find(|m| !removed(m)) {
-                Some(kept) => channel::clean_text(&kept.delivered_text()),
-                None => String::new(),
-            },
+            text: kept.map_or_else(String::new, |m| channel::clean_text(&m.delivered_text())),
+            removed: kept.is_none(),
             addressed_to_you: to_caller,
             history_note,
         })
