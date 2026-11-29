@@ -1,7 +1,7 @@
 //! What issue calls answer (REQ-043): the shapes the MCP tools and the
 //! admin page's Issues tab read. Pure.
 use super::{Issue, StateId};
-use crate::workflow::Workflow;
+use crate::workflow::{AssignRule, Workflow};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -36,6 +36,9 @@ pub struct MoveView {
     /// What the move needs besides its note: `result PASS`, `evidence`,
     /// `not owner`, `roles: reviewer`, ...
     pub guard: Vec<String>,
+    /// Who the target state needs assigned (REQ-048 A-1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<AssignRule>,
 }
 fn moves(workflow: &Workflow, issue: &Issue) -> Vec<MoveView> {
     workflow
@@ -47,6 +50,7 @@ fn moves(workflow: &Workflow, issue: &Issue) -> Vec<MoveView> {
                 .state(to)
                 .map_or_else(|| to.to_string(), |s| s.label.clone()),
             guard: guard.items(),
+            rules: workflow.rules(to).to_vec(),
         })
         .collect()
 }
@@ -60,6 +64,12 @@ pub struct StateView {
     pub open: bool,
     #[serde(rename = "final")]
     pub is_final: bool,
+    /// Who an issue here must be assigned to (REQ-048 A-1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<AssignRule>,
+    /// The state releases put issues into (REQ-052).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub release: bool,
 }
 impl StateView {
     /// The workflow's states in board order.
@@ -73,6 +83,8 @@ impl StateView {
                 start: s.start,
                 open: s.open,
                 is_final: workflow.is_final(&s.id),
+                rules: s.rules.clone(),
+                release: s.release,
             })
             .collect()
     }
@@ -203,4 +215,26 @@ pub struct Board {
     pub cards: Vec<Card>,
     /// The workflow's states in lane order (REQ-048).
     pub states: Vec<StateView>,
+    /// The live sessions the assignment rules see, each with its acting
+    /// role (REQ-048 A-1); empty on a read-only board.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roster: Vec<RosterEntry>,
+}
+
+/// A live session of the project as the assignment rules see it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RosterEntry {
+    pub name: String,
+    pub role: Option<String>,
+}
+impl RosterEntry {
+    pub fn all(roster: &super::Roster) -> Vec<RosterEntry> {
+        roster
+            .entries()
+            .map(|(name, role)| RosterEntry {
+                name: name.to_owned(),
+                role: role.map(str::to_owned),
+            })
+            .collect()
+    }
 }

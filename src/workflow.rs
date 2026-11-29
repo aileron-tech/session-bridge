@@ -120,6 +120,16 @@ pub struct AssignRule {
     #[serde(default)]
     pub roles: Vec<String>,
 }
+impl AssignRule {
+    /// The rule as the board and `show_issue` name it: `qa_owner: qa`.
+    pub fn item(&self) -> String {
+        if self.roles.is_empty() {
+            format!("{}: any session", self.field.as_str())
+        } else {
+            format!("{}: {}", self.field.as_str(), self.roles.join(", "))
+        }
+    }
+}
 
 /// Where a transition starts: one state, or every open state but its
 /// target (`*open`).
@@ -241,6 +251,14 @@ impl Workflow {
     pub fn is_open(&self, id: &StateId) -> bool {
         self.state(id).is_some_and(|s| s.open)
     }
+    /// The state marked `release` (REQ-052), if any.
+    pub fn release_state(&self) -> Option<&StateId> {
+        self.states.iter().find(|s| s.release).map(|s| &s.id)
+    }
+    /// The assignment rules of `id` (REQ-048 A-1); none for an unknown id.
+    pub fn rules(&self, id: &StateId) -> &[AssignRule] {
+        self.state(id).map_or(&[], |s| s.rules.as_slice())
+    }
     /// Whether `transition` leads out of `from`. `*open` covers every open
     /// state but its own target.
     fn leaves(&self, transition: &Transition, from: &StateId) -> bool {
@@ -289,7 +307,8 @@ pub fn default_workflow() -> Workflow {
         start,
         open,
         rules: Vec::new(),
-        release: false,
+        // D-14: the default marks `released` as the release state.
+        release: text == RELEASED,
     };
     let from = |text: &str| Source::State(id(text));
     let move_to = |from: Source, to: &str, guard: Guard| Transition {
@@ -371,6 +390,9 @@ pub struct Problem {
     pub state: Option<StateId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition: Option<usize>,
+    /// The assignment rule of `state` it concerns, by its index (A-1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<usize>,
 }
 impl Problem {
     fn general(text: impl Into<String>) -> Self {
@@ -378,6 +400,7 @@ impl Problem {
             text: text.into(),
             state: None,
             transition: None,
+            rule: None,
         }
     }
     fn at_state(id: &StateId, text: impl Into<String>) -> Self {
@@ -385,6 +408,13 @@ impl Problem {
             text: format!("State {id}: {}", text.into()),
             state: Some(id.clone()),
             transition: None,
+            rule: None,
+        }
+    }
+    fn at_rule(id: &StateId, rule: usize, text: impl Into<String>) -> Self {
+        Problem {
+            rule: Some(rule),
+            ..Problem::at_state(id, text)
         }
     }
     fn at_transition(index: usize, t: &Transition, text: impl Into<String>) -> Self {
@@ -397,6 +427,7 @@ impl Problem {
             ),
             state: None,
             transition: Some(index),
+            rule: None,
         }
     }
 }
@@ -420,7 +451,7 @@ impl Checked {
     }
 }
 
-/// Checks V-1..V-6 (REQ-048) and reports every problem at once, warnings
+/// Checks V-1..V-7 (REQ-048, A-1) and reports every problem at once, warnings
 /// beside errors. Reachability (V-2..V-4) is computed over the transitions
 /// whose endpoints are sound, from every start state, so a structural error
 /// hides no other. `known_role` says whether a role name exists. Pure.
@@ -446,6 +477,19 @@ pub fn validate(workflow: &Workflow, known_role: &dyn Fn(&str) -> bool) -> Check
         }
         if workflow.states[..i].iter().any(|s| s.id == state.id) {
             errors.push(Problem::at_state(&state.id, "id is used twice"));
+        }
+        check_rules(state, known_role, &mut errors, &mut warnings);
+        if state.release && workflow.states[..i].iter().any(|s| s.release) {
+            errors.push(Problem::at_state(
+                &state.id,
+                "only one state can be the release state",
+            ));
+        }
+        if state.release && state.start {
+            errors.push(Problem::at_state(
+                &state.id,
+                "the start state cannot be the release state",
+            ));
         }
     }
     let known = |id: &StateId| workflow.state(id).is_some();
@@ -552,6 +596,50 @@ pub fn validate(workflow: &Workflow, known_role: &dyn Fn(&str) -> bool) -> Check
         }
     }
     Checked { errors, warnings }
+}
+
+/// V-7 (REQ-048 A-1): each field ruled once, no rules on the start state
+/// (issues are created there without a move), role names as V-5 and V-6.
+fn check_rules(
+    state: &StateDef,
+    known_role: &dyn Fn(&str) -> bool,
+    errors: &mut Vec<Problem>,
+    warnings: &mut Vec<Problem>,
+) {
+    if state.start && !state.rules.is_empty() {
+        errors.push(Problem::at_state(
+            &state.id,
+            "the start state cannot carry assignment rules",
+        ));
+    }
+    for (i, rule) in state.rules.iter().enumerate() {
+        let field = rule.field.as_str();
+        if state.rules[..i].iter().any(|r| r.field == rule.field) {
+            errors.push(Problem::at_rule(
+                &state.id,
+                i,
+                format!("the rule for {field} is listed twice"),
+            ));
+        }
+        for role in &rule.roles {
+            let n = role.chars().count();
+            if role.trim().is_empty() || n > ROLE_MAX || !is_plain_line(role) {
+                errors.push(Problem::at_rule(
+                    &state.id,
+                    i,
+                    format!(
+                        "the rule for {field}: a role name is 1 to {ROLE_MAX} characters, no control characters"
+                    ),
+                ));
+            } else if !known_role(role) {
+                warnings.push(Problem::at_rule(
+                    &state.id,
+                    i,
+                    format!("the rule for {field}: no role {role} exists"),
+                ));
+            }
+        }
+    }
 }
 
 /// The states reachable from `seeds` along the moves, or (`backward`) the
@@ -665,6 +753,9 @@ pub fn plan_change(
     }
 }
 
+#[cfg(test)]
+#[path = "workflow_rules_tests.rs"]
+mod rules_tests;
 #[cfg(test)]
 #[path = "workflow_tests.rs"]
 mod tests;
