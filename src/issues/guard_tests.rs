@@ -13,6 +13,8 @@ fn one_step(guard: Guard) -> Workflow {
         label: id.into(),
         start,
         open: start,
+        rules: Vec::new(),
+        release: false,
     };
     Workflow {
         states: vec![state("a", true), state("b", false)],

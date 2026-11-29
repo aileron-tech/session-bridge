@@ -85,6 +85,40 @@ pub struct StateDef {
     pub start: bool,
     /// Open issues are listed by default and keep blocker marks.
     pub open: bool,
+    /// Who an issue in this state must be assigned to (REQ-048 A-1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<AssignRule>,
+    /// The state releases put issues into (REQ-052): at most one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub release: bool,
+}
+
+/// An issue field that names a session (REQ-048 A-1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssigneeField {
+    Owner,
+    Reviewer,
+    QaOwner,
+}
+impl AssigneeField {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AssigneeField::Owner => "owner",
+            AssigneeField::Reviewer => "reviewer",
+            AssigneeField::QaOwner => "qa_owner",
+        }
+    }
+}
+
+/// An assignment rule of a state: `field` names a live session of the
+/// project acting in one of `roles` (any session when empty).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssignRule {
+    pub field: AssigneeField,
+    #[serde(default)]
+    pub roles: Vec<String>,
 }
 
 /// Where a transition starts: one state, or every open state but its
@@ -254,6 +288,8 @@ pub fn default_workflow() -> Workflow {
         label: label.to_owned(),
         start,
         open,
+        rules: Vec::new(),
+        release: false,
     };
     let from = |text: &str| Source::State(id(text));
     let move_to = |from: Source, to: &str, guard: Guard| Transition {
