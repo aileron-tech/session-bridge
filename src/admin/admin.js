@@ -4167,13 +4167,18 @@ function offerStateText(offer) {
 // dismissed hint stays hidden in this browser until a new one starts at that
 // address (another `since`); without storage, for this page load only.
 const TRUST_DISMISSED_KEY = "session-bridge:trust-dismissed";
-const dismissedTrust = new Set((() => {
+// The stored list of dismissed hints; any other stored value (a number, an
+// object, broken JSON, entries that are not text) counts as none, so the page
+// always loads.
+function readDismissedTrust() {
   try {
-    return JSON.parse(localStorage.getItem(TRUST_DISMISSED_KEY) ?? "[]");
+    const stored = JSON.parse(localStorage.getItem(TRUST_DISMISSED_KEY) ?? "[]");
+    return Array.isArray(stored) ? stored.filter((key) => typeof key === "string") : [];
   } catch {
     return []; // storage blocked or unreadable: nothing was dismissed
   }
-})());
+}
+const dismissedTrust = new Set(readDismissedTrust());
 function trustKey(hint) {
   return `${hint.address}@${hint.since}`;
 }
