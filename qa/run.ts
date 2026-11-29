@@ -68,7 +68,7 @@ async function main() {
     await page.waitFor(() => document.readyState === "complete", { message: "the first page load", timeout: 20_000 });
     for (const test of tests) {
       const ctx = new Ctx(page, bridge, (n) => report.shot(`${test.name}-${n}`), keepShots, browser);
-      const started = Date.now();
+      const started = performance.now();
       let error: string | undefined;
       let skipped = false;
       let fatal = false;
@@ -81,7 +81,7 @@ async function main() {
         error = e instanceof Error ? e.message : String(e);
       }
       if (fatal) {
-        report.add({ name: test.name, status: "fail", ms: Date.now() - started, steps: ctx.steps, error: `STOPPED: ${error}`, consoleErrors: [] });
+        report.add({ name: test.name, status: "fail", ms: performance.now() - started, steps: ctx.steps, error: `STOPPED: ${error}`, consoleErrors: [] });
         await ctx.cleanup().catch(() => {});
         break;
       }
@@ -94,7 +94,7 @@ async function main() {
       report.add({
         name: test.name,
         status: skipped ? "skip" : error ? "fail" : "pass",
-        ms: Date.now() - started,
+        ms: performance.now() - started,
         steps: ctx.steps,
         error,
         consoleErrors,

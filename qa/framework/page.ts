@@ -80,7 +80,7 @@ export abstract class Page {
 
   /** Polls until `fn(...args)` is truthy in the page; returns that value. */
   async waitFor<T = any>(fn: Predicate, opts: { timeout?: number; message?: string; args?: any[] } = {}): Promise<T> {
-    const deadline = Date.now() + (opts.timeout ?? 10_000);
+    const deadline = performance.now() + (opts.timeout ?? 10_000);
     let last: unknown;
     for (;;) {
       try {
@@ -90,7 +90,7 @@ export abstract class Page {
       } catch (e) {
         last = e;
       }
-      if (Date.now() > deadline) {
+      if (performance.now() > deadline) {
         throw new QaError(`timed out waiting for ${opts.message ?? String(fn)} (last: ${last instanceof Error ? last.message : JSON.stringify(last)})`);
       }
       await Bun.sleep(150);

@@ -92,7 +92,7 @@ export class Ctx {
 
   /** Polls the bridge until `fn` returns a truthy value. */
   async eventually<T>(message: string, fn: () => Promise<T | undefined | null | false>, timeoutMs = 15_000): Promise<T> {
-    const deadline = Date.now() + timeoutMs;
+    const deadline = performance.now() + timeoutMs;
     let last: unknown;
     for (;;) {
       try {
@@ -102,7 +102,7 @@ export class Ctx {
       } catch (e) {
         last = e;
       }
-      if (Date.now() > deadline) throw new QaError(`timed out: ${message} (last: ${last instanceof Error ? last.message : JSON.stringify(last)})`);
+      if (performance.now() > deadline) throw new QaError(`timed out: ${message} (last: ${last instanceof Error ? last.message : JSON.stringify(last)})`);
       await Bun.sleep(250);
     }
   }

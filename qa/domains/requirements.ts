@@ -216,10 +216,10 @@ export const requirements: Domain = {
       });
       await ctx.step("AC-24: an agent's change shows while the tab is open", async () => {
         await ctx.page.click('[data-qa="nav:requirements:all"]');
-        const t0 = Date.now();
+        const t0 = performance.now();
         await p.create("Added by an agent");
         await ctx.page.visible(row("REQ-003"), 6000);
-        ctx.expect(Date.now() - t0 < 6000, `${Date.now() - t0} ms`);
+        ctx.expect(performance.now() - t0 < 6000, `${performance.now() - t0} ms`);
       });
       await ctx.step("a project whose folder is gone is read-only", async () => {
         await rename(p.folder, `${p.folder}-moved`);

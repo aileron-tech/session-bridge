@@ -52,10 +52,10 @@ export class PhoneClient {
    * address: a 429 is waited out (its Retry-After), for up to 90 s.
    */
   async post(path: string, body: Json = {}, auth = false): Promise<Reply> {
-    const deadline = Date.now() + 90_000;
+    const deadline = performance.now() + 90_000;
     for (;;) {
       const reply = await this.once(path, body, auth);
-      if (reply.status !== 429 || Date.now() > deadline) return reply;
+      if (reply.status !== 429 || performance.now() > deadline) return reply;
       await Bun.sleep(Number(reply.retryAfter ?? 2) * 1000 + 200);
     }
   }

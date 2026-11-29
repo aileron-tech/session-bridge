@@ -92,7 +92,7 @@ export class Bridge {
       stdout: Bun.file(join(this.dir, "daemon.out")),
       stderr: Bun.file(join(this.dir, "daemon.err")),
     });
-    const deadline = Date.now() + 20_000;
+    const deadline = performance.now() + 20_000;
     for (;;) {
       try {
         const reply = await this.rpc({ method: "health" }, 2_000);
@@ -100,7 +100,7 @@ export class Bridge {
       } catch {
         // Not listening yet.
       }
-      if (this.daemon.exitCode !== null || Date.now() > deadline) {
+      if (this.daemon.exitCode !== null || performance.now() > deadline) {
         throw new Error(`Test bridge did not start: ${this.log().slice(-800)}`);
       }
       await Bun.sleep(150);
@@ -202,11 +202,11 @@ export class Bridge {
   }
 
   async waitSession(name: string, timeoutMs = 20_000): Promise<Json> {
-    const deadline = Date.now() + timeoutMs;
+    const deadline = performance.now() + timeoutMs;
     for (;;) {
       const found = (await this.sessions()).find((s) => s.name === name);
       if (found) return found;
-      if (Date.now() > deadline) throw new Error(`Session ${name} not listed in ${timeoutMs / 1000} s`);
+      if (performance.now() > deadline) throw new Error(`Session ${name} not listed in ${timeoutMs / 1000} s`);
       await Bun.sleep(300);
     }
   }
@@ -236,9 +236,9 @@ export class Bridge {
   }
 
   async waitGone(name: string, timeoutMs = 20_000) {
-    const deadline = Date.now() + timeoutMs;
+    const deadline = performance.now() + timeoutMs;
     while ((await this.sessions()).some((s) => s.name === name)) {
-      if (Date.now() > deadline) throw new Error(`Session ${name} still listed after ${timeoutMs / 1000} s`);
+      if (performance.now() > deadline) throw new Error(`Session ${name} still listed after ${timeoutMs / 1000} s`);
       await Bun.sleep(300);
     }
   }
@@ -251,11 +251,11 @@ export class Bridge {
   }
 
   async waitReceived(file: string, contains: string, timeoutMs = 20_000): Promise<Json> {
-    const deadline = Date.now() + timeoutMs;
+    const deadline = performance.now() + timeoutMs;
     for (;;) {
       const hit = this.received(file).find((r) => (r.message ?? r.first_prompt ?? "").includes(contains));
       if (hit) return hit;
-      if (Date.now() > deadline) throw new Error(`${file} did not receive "${contains}" in ${timeoutMs / 1000} s`);
+      if (performance.now() > deadline) throw new Error(`${file} did not receive "${contains}" in ${timeoutMs / 1000} s`);
       await Bun.sleep(250);
     }
   }
@@ -276,8 +276,8 @@ export class Bridge {
     try {
       if (this.daemon && this.daemon.exitCode === null) {
         await this.rpc({ method: "shutdown" }, 5_000).catch(() => {});
-        const deadline = Date.now() + 5_000;
-        while (this.daemon.exitCode === null && Date.now() < deadline) await Bun.sleep(100);
+        const deadline = performance.now() + 5_000;
+        while (this.daemon.exitCode === null && performance.now() < deadline) await Bun.sleep(100);
         if (this.daemon.exitCode === null) this.daemon.kill(9);
       }
     } finally {

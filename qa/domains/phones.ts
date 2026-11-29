@@ -186,7 +186,7 @@ export const phones: Domain = {
           await app.type("#pair-name", "QA app");
           // Like a user: when the bridge's sign-in limit answers "wait N s",
           // wait and press Pair again (a refused request does not use the code).
-          const deadline = Date.now() + 90_000;
+          const deadline = performance.now() + 90_000;
           for (;;) {
             // An earlier answer must not be read as this one's.
             await app.evaluate(() => {
@@ -203,7 +203,7 @@ export const phones: Domain = {
               { message: "the confirm screen or a wait", timeout: 15_000 },
             );
             if (outcome === "confirm") break;
-            ctx.expect(Date.now() < deadline, "the bridge kept refusing the app's pairing");
+            ctx.expect(performance.now() < deadline, "the bridge kept refusing the app's pairing");
             await Bun.sleep(Number(outcome) * 1000 + 300);
           }
           ctx.expect((await app.text("#confirm-cert")).trim() === phones.fingerprint_short, "the app shows another root fingerprint");

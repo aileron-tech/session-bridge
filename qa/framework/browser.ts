@@ -76,8 +76,8 @@ class ArcPage extends Page {
   protected async navigate(url: string) {
     await jxa(`function run(argv) { ${TAB} tab.url = argv[2]; }`, this.windowId, this.tabId, url);
     // Wait for the new document to start loading before polling its state.
-    const deadline = Date.now() + 10_000;
-    while (Date.now() < deadline) {
+    const deadline = performance.now() + 10_000;
+    while (performance.now() < deadline) {
       const loading = await jxa(`function run(argv) { ${TAB} return String(tab.loading()); }`, this.windowId, this.tabId).catch(() => "true");
       if (loading === "false") break;
       await Bun.sleep(150);
@@ -219,9 +219,9 @@ class CdpBrowser implements Browser {
       { stdout: "ignore", stderr: "ignore" },
     );
     const portFile = join(profile, "DevToolsActivePort");
-    const deadline = Date.now() + 20_000;
+    const deadline = performance.now() + 20_000;
     while (!existsSync(portFile) || readFileSync(portFile, "utf8").split("\n").length < 2) {
-      if (Date.now() > deadline) {
+      if (performance.now() > deadline) {
         child.kill();
         rmSync(profile, { recursive: true, force: true });
         throw new Error("Chrome did not open its debugging port in 20 s");
