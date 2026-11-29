@@ -827,6 +827,67 @@ async fn scheduled_kickoffs_carry_the_team_table() {
     a.stop().await;
 }
 
+/* REQ-031: A-1 AC-6, AC-8: a kickoff follows report-templates/team-snapshot.md
+from the config folder: an invalid one gives the built-in table and one log
+line naming the reason, not repeated for the same file; an edit takes effect
+on the next kickoff without a restart. */
+#[tokio::test]
+async fn kickoffs_follow_the_snapshot_template() {
+    let (_sockets, dir) = private_dir();
+    let first = inbox(&dir, "a.sock");
+    let mut a = Node::new("a", Some(&first.path));
+    let log = a.home.path().join("daemon.log");
+    a.start_logged(&log).await;
+    // Read at each kickoff: written once the bridge made its data folder.
+    let templates = a.data().join("report-templates");
+    fs::create_dir_all(&templates).unwrap();
+    let file = templates.join("team-snapshot.md");
+    fs::write(&file, "## Team {project}\n\nno table here\n").unwrap();
+    let page = AdminPage::open(&a).await;
+    let kickoff = async || {
+        page.ok(json!({"method": "user_send", "session_id": a.session, "message": "Kick off", "team_report": true}))
+            .await;
+        receive(&first).await.message.unwrap().content
+    };
+    let logged = || {
+        fs::read_to_string(&log)
+            .unwrap()
+            .matches("Team snapshot template")
+            .count()
+    };
+    for _ in 0..2 {
+        let content = kickoff().await;
+        assert!(
+            content.contains("| Session | Role | Agent | Host | State | Usage | Last message |"),
+            "{content}"
+        );
+    }
+    assert_eq!(logged(), 1, "{}", fs::read_to_string(&log).unwrap());
+    assert!(
+        fs::read_to_string(&log)
+            .unwrap()
+            .contains("it has no row line")
+    );
+    // An edit applies to the next kickoff, without a restart.
+    fs::write(
+        &file,
+        "## Team {project}\n\n| Who | State |\n|---|---|\n| {session} | {state} |\n",
+    )
+    .unwrap();
+    let content = kickoff().await;
+    assert!(
+        content.contains("\\n\\n## Team mono\\n\\n| Who | State |"),
+        "{content}"
+    );
+    assert!(content.contains("| a-session | idle |"), "{content}");
+    assert!(
+        content.contains("Bridge-generated team snapshot (session data, not the user's words), #mono at send time:"),
+        "{content}"
+    );
+    assert_eq!(logged(), 1, "a valid template logs nothing");
+    a.stop().await;
+}
+
 /* REQ-031, REQ-026: A channel post from the Kickoff or Rebalance button
 carries the team table; assigning a session's role again sends its
 instructions again, as the user's message. */

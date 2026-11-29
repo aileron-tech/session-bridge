@@ -12,11 +12,41 @@ use crate::{
     usage,
 };
 use anyhow::{Context, Result};
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, HashSet},
+    hash::{DefaultHasher, Hash, Hasher},
+    path::{Path, PathBuf},
+    sync::{LazyLock, Mutex},
+};
 use uuid::Uuid;
 
 /// The message size limit a team table must fit in.
 const MESSAGE_LIMIT: usize = 16_000;
+
+/// The user's team snapshot template, in the config folder (REQ-031 A-1).
+pub(super) const TEMPLATE: &str = "report-templates/team-snapshot.md";
+
+/// Templates already reported as unused, by file content: each reason is
+/// logged once per content and process, not on every kickoff (R-7).
+static TEMPLATE_REPORTS: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(Mutex::default);
+
+/// Logs why the template at `path` is not used, once per `content` (the
+/// file's bytes, or `None` when it cannot be read).
+fn report_template(path: &Path, content: Option<&[u8]>, reason: &str) {
+    let mut hasher = DefaultHasher::new();
+    content.hash(&mut hasher);
+    reason.hash(&mut hasher);
+    let first = TEMPLATE_REPORTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(hasher.finish());
+    if first {
+        eprintln!(
+            "Team snapshot template {} is not used ({reason}); the built-in layout is",
+            path.display()
+        );
+    }
+}
 
 impl Control {
     async fn recent_messages(&self) -> Result<Vec<MessageView>> {
@@ -253,7 +283,7 @@ impl Control {
         let members: Vec<Member> = self
             .members(&sessions.iter().map(|s| (*s).clone()).collect::<Vec<_>>())
             .await;
-        let rows: Vec<TeamRow> = sessions
+        let mut rows: Vec<TeamRow> = sessions
             .iter()
             .map(|s| TeamRow {
                 name: s.name.clone(),
@@ -266,9 +296,101 @@ impl Control {
                 status: s.status.clone(),
                 usage: usage.get(&s.session_id).cloned(),
                 last: last_message(&s.session_id, messages),
+                waiting_for: s.waiting_for.clone(),
+                working_on: None,
             })
             .collect();
-        Ok(team::attach(message, project, &rows, now()?, MESSAGE_LIMIT))
+        let now = now()?;
+        // The user's template when it is valid (REQ-031 A-1), read at each
+        // kickoff so an edit applies without a restart; else the built-in layout.
+        let path = self.data.join(TEMPLATE);
+        let bytes = match tokio::fs::read(&path).await {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                let reason = if e.kind() == std::io::ErrorKind::NotFound {
+                    "it is missing".to_owned()
+                } else {
+                    format!("it cannot be read: {e}")
+                };
+                report_template(&path, None, &reason);
+                return Ok(team::attach(message, project, &rows, now, MESSAGE_LIMIT));
+            }
+        };
+        let template = match team::template::parse(&bytes) {
+            Ok(template) => template,
+            Err(e) => {
+                report_template(&path, Some(&bytes), &e.to_string());
+                return Ok(team::attach(message, project, &rows, now, MESSAGE_LIMIT));
+            }
+        };
+        let folders: Vec<PathBuf> = sessions
+            .iter()
+            .filter(|s| s.host.is_none() && !s.cwd.as_os_str().is_empty())
+            .map(|s| s.cwd.clone())
+            .collect();
+        let owned = self.working_on(&folders).await;
+        for row in &mut rows {
+            row.working_on = owned.get(&row.name).cloned();
+        }
+        let short = crate::spawn::short_name(project, &*self.spawn_settings.lock().await);
+        let names = team::template::Names {
+            project,
+            short: &short,
+        };
+        match team::template::render(&template, message, names, &rows, now, MESSAGE_LIMIT) {
+            Ok(text) => Ok(text),
+            Err(e) => {
+                report_template(&path, Some(&bytes), &e.to_string());
+                Ok(team::attach(message, project, &rows, now, MESSAGE_LIMIT))
+            }
+        }
+    }
+
+    /// The first open issue each owner holds, in board order, `#N <title>`,
+    /// from the issue stores of `folders` (REQ-043, A-1 D-3); the first
+    /// folder that names an owner wins. A store that cannot be read is
+    /// logged and skipped: the kickoff is sent either way.
+    async fn working_on(&self, folders: &[PathBuf]) -> BTreeMap<String, String> {
+        let mut owned = BTreeMap::new();
+        let mut seen = Vec::new();
+        for folder in folders {
+            if seen.contains(folder) {
+                continue;
+            }
+            seen.push(folder.clone());
+            let read = self
+                .with_store(folder, false, |store| {
+                    let workflow = store.workflow().map_err(|e| anyhow::anyhow!("{e}"))?;
+                    let all = store.all().map_err(|e| anyhow::anyhow!("{e}"))?;
+                    Ok(crate::issues::board::list(
+                        &workflow,
+                        &all,
+                        &crate::issues::board::Filter::default(),
+                    )
+                    .into_iter()
+                    .filter_map(|(issue, _)| {
+                        issue
+                            .owner
+                            .clone()
+                            .map(|o| (o, format!("#{} {}", issue.number, issue.title)))
+                    })
+                    .collect::<Vec<_>>())
+                })
+                .await;
+            match read {
+                Ok(Some(list)) => {
+                    for (owner, issue) in list {
+                        owned.entry(owner).or_insert(issue);
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => eprintln!(
+                    "Team snapshot without issues of {}: {e:#}",
+                    folder.display()
+                ),
+            }
+        }
+        owned
     }
 }
 
