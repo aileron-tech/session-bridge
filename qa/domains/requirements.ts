@@ -168,6 +168,142 @@ export const requirements: Domain = {
       });
     },
 
+    /* REQ-054: AC-1, AC-4..AC-7: both details share the panel's structure; an issue number on Requirements opens the issue's detail on Issues and a requirement id there opens its detail; Back restores the earlier view and its filters; a filtered-out item opens without changing the filters, an unknown one says not found; following links changes no history. */
+    crosslinks: async (ctx) => {
+      const p = await ctx.step("a project with a requirements keeper", () => project(ctx));
+      const [high, other] = await ctx.step("two high-level requirements", async () => [
+        await p.create("Sessions message each other"),
+        await p.create("Logs rotate daily", { status: "approved" }),
+      ]);
+      const issue = await ctx.step("an issue linked to the first", async () => {
+        const n = await p.issue("Messaging");
+        await p.update(high, { add_issues: [n] });
+        return n;
+      });
+      const histories = async () => JSON.stringify([
+        (await ctx.pageOk({ method: "requirement", project: p.folder, id: high })).requirement.history,
+        (await ctx.pageOk({ method: "requirement", project: p.folder, id: other })).requirement.history,
+        (await ctx.pageOk({ method: "issue", project: p.folder, number: issue })).issue.history,
+      ]);
+      const before = await histories();
+      const hash = () => ctx.page.evaluate(() => location.hash);
+      const shown = () => ctx.page.evaluate(() => ({
+        issues: !document.getElementById("tab-issues")!.hidden,
+        requirements: !document.getElementById("tab-requirements")!.hidden,
+        issue: (document.getElementById("issue-detail") as HTMLElement).hidden ? null : document.getElementById("issue-detail-title")?.textContent ?? null,
+        req: document.getElementById("req-detail")!.hidden || document.getElementById("req-detail")!.classList.contains("pane--off") ? null : document.getElementById("req-detail-title")?.textContent ?? null,
+        level: (document.getElementById("req-level") as HTMLSelectElement).value,
+        status: (document.getElementById("req-status") as HTMLSelectElement).value,
+      }));
+      await ctx.step("open the tab on that project", () => openTab(ctx, p.folder));
+      await ctx.step("AC-6: an unknown requirement first in a fresh page, then a real one opens", async () => {
+        await ctx.page.evaluate((f: string) => { const W = window as any; W.Views.go({ ...W.Views.emptyState("requirements"), project: f, sel: "REQ-999" }, { push: true }); return true; }, p.folder);
+        await ctx.eventually("REQ-999 not found", async () => ((await ctx.page.text('[data-qa="req-detail"]')).includes("REQ-999 not found")) || null);
+        await ctx.page.click('[data-qa="nav:requirements:all"]');
+        await ctx.page.click(row(high));
+        await ctx.eventually("the real one", async () => ((await shown()).req?.startsWith(high) && (await ctx.page.text("#req-detail-text")) === "Sessions message each other") || null);
+      });
+      const start = await ctx.step("a filter and a selection: both in the address", async () => {
+        await ctx.page.select("#req-level", "high");
+        await showsIds(ctx, [high, other], "high only");
+        await openDetail(ctx, high);
+        const h = await hash();
+        ctx.expect(h.startsWith("#requirements?project=") && h.includes("level=high") && h.endsWith(`sel=${high}`), h);
+        return h;
+      });
+      // A panel's structure: its parts in order (repeated sections once) and its header's parts.
+      const structure = (selector: string) => ctx.page.evaluate((s: string) => {
+        const panel = document.querySelector(s)!;
+        const parts = [...panel.children].map((c) => c.className).filter((c, i, all) => c !== all[i - 1]);
+        const head = [...panel.querySelector(".view-detail__head")!.children].map((c) => c.className);
+        return JSON.stringify({ role: panel.getAttribute("role"), parts, head });
+      }, selector);
+      const reqShape = await structure('[data-qa="req-detail"]');
+      await ctx.step("AC-5: the requirement lists its issue with its state", async () => {
+        const issues = await ctx.page.evaluate(() => [...document.querySelectorAll("#req-detail-issues li")].map((li) => li.textContent));
+        ctx.expect(issues[0] === `#${issue} Messaging (defined)`, JSON.stringify(issues));
+      });
+      await ctx.step("AC-4: the issue number opens Issues with the card's detail", async () => {
+        await ctx.page.click(`[data-qa="req-issue:${issue}"]`);
+        await ctx.eventually("the issue's detail", async () => ((await shown()).issue === "Messaging") || null);
+        const s = await shown();
+        ctx.expect(s.issues && !s.requirements, JSON.stringify(s));
+        ctx.expect((await hash()).endsWith(`sel=%23${issue}`), await hash());
+        ctx.expect(await ctx.page.isVisible('[data-qa="issue-detail"] .view-detail__back'), "the panel offers Back after a cross-link (X-2)");
+      });
+      await ctx.step("AC-1: the issue's and the requirement's details have one structure", async () => {
+        const issueShape = (await structure('[data-qa="issue-detail"]')).replace(',"button button--quiet view-detail__back"', "");
+        ctx.expect(issueShape === reqShape, `${issueShape} != ${reqShape}`);
+      });
+      await ctx.step("AC-5: the issue lists its requirement; its id opens that requirement", async () => {
+        await ctx.page.click(`[data-qa="issue-detail"] [data-qa="issue-req:${high}"]`);
+        await ctx.eventually("the requirement's detail", async () => ((await shown()).req?.startsWith(high)) || null);
+        ctx.expect((await shown()).level === "high", "the Requirements filter is kept");
+      });
+      await ctx.step("AC-4: Back returns to the issue, Back again to the first view with its filter and selection", async () => {
+        await ctx.page.evaluate(() => { history.back(); return true; });
+        await ctx.eventually("back on the issue", async () => ((await shown()).issue === "Messaging") || null);
+        await ctx.page.click('[data-qa="issue-detail"] .view-detail__back');
+        await ctx.eventually("back on Requirements", async () => {
+          const s = await shown();
+          return (s.requirements && s.req?.startsWith(high) && s.level === "high") || null;
+        });
+        ctx.expect((await hash()) === start, `${await hash()} != ${start}`);
+      });
+      await ctx.step("a reload opens the same view", async () => {
+        const url = await ctx.page.evaluate(() => { const u = new URL(location.href); u.searchParams.set("qa", `r${Date.now()}`); return u.toString(); });
+        await ctx.page.goto(url);
+        await ctx.eventually("the same view after a reload", async () => {
+          const s = await shown();
+          return (s.requirements && s.req?.startsWith(high) && s.level === "high") || null;
+        });
+      });
+      await ctx.step("AC-6: a filtered-out requirement opens without changing the filters", async () => {
+        await ctx.page.click('[data-qa="nav:requirements:all"]');
+        await ctx.page.select("#req-status", "deprecated");
+        await ctx.page.visible('[data-qa="req-empty"]');
+        await ctx.page.click('.tabs__tab[data-tab="issues"]');
+        await ctx.page.click(`#issue-open-${issue}`);
+        await ctx.eventually("the issue's detail", async () => ((await shown()).issue === "Messaging") || null);
+        await ctx.page.click(`[data-qa="issue-detail"] [data-qa="issue-req:${high}"]`);
+        await ctx.eventually("the hidden requirement's detail", async () => ((await shown()).req?.startsWith(high)) || null);
+        const s = await shown();
+        ctx.expect(s.status === "deprecated" && s.level === "high", `filters changed: ${JSON.stringify(s)}`);
+      });
+      await ctx.step("AC-6: an unknown requirement and an unknown issue say not found", async () => {
+        await ctx.page.evaluate((f: string) => { const W = window as any; W.Views.go({ ...W.Views.emptyState("requirements"), project: f, sel: "REQ-999" }, { push: true }); return true; }, p.folder);
+        await ctx.eventually("REQ-999 not found", async () => ((await ctx.page.text('[data-qa="req-detail"]')).includes("REQ-999 not found")) || null);
+        await ctx.page.evaluate((f: string) => { const W = window as any; W.Views.go({ ...W.Views.emptyState("issues"), project: f, sel: "#9999" }, { push: true }); return true; }, p.folder);
+        await ctx.eventually("#9999 not found", async () => ((await ctx.page.text('[data-qa="issue-detail"]')).includes("Issue #9999 not found")) || null);
+      });
+      await ctx.step("Back that closes a panel moves focus to its card, not to a hidden node", async () => {
+        await ctx.page.click('[data-qa="issue-detail-close"]');
+        await ctx.page.click(`#issue-open-${issue}`);
+        await ctx.eventually("the issue's detail", async () => ((await shown()).issue === "Messaging") || null);
+        await ctx.page.evaluate(() => { (document.querySelector('[data-qa="issue-detail-close"]') as HTMLElement).focus(); history.back(); return true; });
+        await ctx.eventually("closed, focus on the card", async () =>
+          (await ctx.page.evaluate((n: number) => document.getElementById("issue-detail")!.hidden && document.activeElement?.id === `issue-open-${n}`, issue)) || null);
+      });
+      await ctx.step("Close after opening a row steps back: no second entry of the same view", async () => {
+        await ctx.page.click('.tabs__tab[data-tab="requirements"]');
+        await ctx.page.click('[data-qa="nav:requirements:all"]');
+        await ctx.page.select("#req-status", "");
+        await ctx.page.select("#req-level", "");
+        await ctx.page.visible(row(other));
+        const before = await hash();
+        const length = await ctx.page.evaluate(() => history.length);
+        await ctx.page.click(row(other));
+        await ctx.eventually("the row's detail", async () => ((await shown()).req?.startsWith(other)) || null);
+        await ctx.page.click('[data-qa="req-detail-close"]');
+        await ctx.eventually("back on the list's own entry", async () => ((await hash()) === before) || null);
+        const after = await ctx.page.evaluate(() => history.length);
+        ctx.expect(after === length + 1, `the opened entry stays forward, no duplicate: ${length} -> ${after}`);
+      });
+      await ctx.step("AC-7: following links changed no issue or requirement", async () => {
+        ctx.expect((await histories()) === before, "a history changed");
+      });
+    },
+
     /** AC-23, AC-24: the user creates (a refused check names the field),
      * edits, meets a change made meanwhile (409, the form kept), saves after
      * review; an agent's change appears while the tab is open; a project
@@ -211,7 +347,8 @@ export const requirements: Domain = {
         await ctx.page.click('[data-qa="req-save"]');
         await ctx.eventually("saved after review", async () =>
           ((await ctx.page.text("#req-detail-text")) === "Phones pair by a QR code with a one-time code") || null);
-        const title = await ctx.page.text("#req-detail-title");
+        // The status badge sits in the shared panel's header, beside the title (REQ-054 C-5).
+        const title = await ctx.page.text('[data-qa="req-detail"] .view-detail__head');
         ctx.expect(title.includes("approved"), `no lost update: ${title}`);
       });
       await ctx.step("AC-24: an agent's change shows while the tab is open", async () => {
