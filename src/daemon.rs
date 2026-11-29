@@ -252,6 +252,11 @@ impl Control {
                 message: "Only the admin page reads, checks and saves a workflow".into(),
             };
         }
+        if matches!(request, Request::UserSetProjectGoal { .. }) {
+            return Reply::Error {
+                message: "Only the user sets a project goal, on the admin page".into(),
+            };
+        }
         if matches!(
             request,
             Request::UserSend { .. }
@@ -837,7 +842,8 @@ impl Control {
             | Request::UserCreateRelease { .. }
             | Request::Workflow { .. }
             | Request::WorkflowCheck { .. }
-            | Request::UserSaveWorkflow { .. }) => self.issue_call(request).await?,
+            | Request::UserSaveWorkflow { .. }
+            | Request::UserSetProjectGoal { .. }) => self.issue_call(request).await?,
             request @ (Request::CreateRequirement { .. }
             | Request::UpdateRequirement { .. }
             | Request::ListRequirements { .. }
@@ -905,6 +911,7 @@ impl Control {
                 .collect();
             self.events.send(Event::RemoteSeen(fresh.clone())).await?;
             sessions.extend(fresh);
+            self.mark_working(&mut sessions).await;
             Reply::Sessions {
                 sessions,
                 recent_messages,
@@ -1763,12 +1770,14 @@ fn codex_outcome_applies(current: Option<&str>, about: Option<&str>, edited: boo
 }
 /// The launch records' file in the data folder (REQ-049).
 const LAUNCHES: &str = "launches.json";
-/// A session as `sessions.json` remembers it: without what it waits for,
-/// which holds only while it is live (REQ-042).
+/// A session as `sessions.json` remembers it: without what it waits for
+/// or works on, which hold only while it is live (REQ-042, REQ-043 A-2).
 fn remembered(session: &Session) -> Session {
     Session {
         waiting_for: None,
         restart: None,
+        working_on: None,
+        no_issue: false,
         ..session.clone()
     }
 }
@@ -2156,6 +2165,8 @@ impl Bridge {
                 host: Some(from.label.to_string()),
                 waiting_for: None,
                 restart: None,
+                working_on: None,
+                no_issue: false,
                 pid: 0,
                 socket: None,
             },
@@ -2406,6 +2417,7 @@ impl Bridge {
             | Request::Workflow { .. }
             | Request::WorkflowCheck { .. }
             | Request::UserSaveWorkflow { .. }
+            | Request::UserSetProjectGoal { .. }
             | Request::CreateRequirement { .. }
             | Request::UpdateRequirement { .. }
             | Request::ListRequirements { .. }

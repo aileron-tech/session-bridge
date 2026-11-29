@@ -91,6 +91,17 @@ pub struct StateDef {
     /// The state releases put issues into (REQ-052): at most one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub release: bool,
+    /// Whether an issue here counts toward its session's work in progress
+    /// (REQ-043 A-2 D-B7); `false` marks a wait state. Only open, non-start
+    /// states ever count.
+    #[serde(default = "counts_wip", skip_serializing_if = "is_counted")]
+    pub wip: bool,
+}
+fn counts_wip() -> bool {
+    true
+}
+fn is_counted(wip: &bool) -> bool {
+    *wip
 }
 
 /// An issue field that names a session (REQ-048 A-1).
@@ -309,6 +320,7 @@ pub fn default_workflow() -> Workflow {
         rules: Vec::new(),
         // D-14: the default marks `released` as the release state.
         release: text == RELEASED,
+        wip: true,
     };
     let from = |text: &str| Source::State(id(text));
     let move_to = |from: Source, to: &str, guard: Guard| Transition {

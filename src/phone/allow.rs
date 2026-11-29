@@ -79,6 +79,7 @@ pub fn phone_allowed(request: &Request) -> bool {
         | Request::Workflow { .. }
         | Request::WorkflowCheck { .. }
         | Request::UserSaveWorkflow { .. }
+        | Request::UserSetProjectGoal { .. }
         // Requirements are not on the phone (REQ-044).
         | Request::CreateRequirement { .. }
         | Request::UpdateRequirement { .. }
@@ -143,6 +144,9 @@ pub fn phone_reply(reply: crate::protocol::Reply) -> crate::protocol::Reply {
                 .into_iter()
                 .map(|session| crate::discovery::Session {
                     cwd: std::path::PathBuf::new(),
+                    // Issues are not on the phone (REQ-043 AC-26).
+                    working_on: None,
+                    no_issue: false,
                     ..session
                 })
                 .collect(),

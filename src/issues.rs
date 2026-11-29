@@ -6,6 +6,7 @@ pub mod fields;
 pub mod release;
 pub mod store;
 pub mod view;
+pub mod working;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -129,6 +130,11 @@ impl Roster {
             },
         }
     }
+    /// The role a live session acts in; `None` when it acts in none or is
+    /// not live.
+    pub fn role(&self, name: &str) -> Option<&str> {
+        self.0.get(name).and_then(|r| r.as_deref())
+    }
     /// Each session with its acting role, by name.
     pub fn entries(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
         self.0
@@ -217,6 +223,16 @@ pub enum IssueError {
     /// A release rule refused it (REQ-052); the text says which and why.
     #[error("{0}")]
     Release(String),
+    /// A change would give `session` a second active issue (REQ-043 A-2
+    /// W-8); it already holds `number` actively.
+    #[error(
+        "WIP 1: {session} already works on #{number} {title}; unassign it there or move #{number} back to a queue state first"
+    )]
+    Wip {
+        session: String,
+        number: u32,
+        title: String,
+    },
     #[error("Issue #{0} not found")]
     NotFound(u32),
     #[error("Issue #{0} cannot wait for itself")]
