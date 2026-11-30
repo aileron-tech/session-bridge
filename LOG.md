@@ -289,3 +289,23 @@ Final terminal checks: affected issues 124/124, requirements 26/26, issue servic
 The final issue run follows the mechanical match-guard lint correction. Service
 and requirement runs preceded that equivalent syntax-only correction. No CI,
 independent-review or release acceptance is inferred from these local results.
+
+## Issue #128 / Release #120: retain direct second-Start WIP regression
+
+Reviewer11 identified that the assigned-start correction had replaced the direct
+second-Start assertion with earlier assignment/create refusal. Added a separate
+regression without changing those checks or production code. Two assignments
+start in an explicit non-WIP queue; supported per-issue configuration adoption
+lets the first start before the second adopts the WIP snapshot. The second Start
+must then refuse with the existing holding error, leaving its issue, playbook,
+outbox and the first running attempt unchanged. Coordinator and custom non-WIP
+cases still succeed. No raw database fixture mutation is used.
+
+The first command compiled but its unqualified --exact filter ran zero tests;
+this is not a PASS claim. Corrected selection executed the test and passed all
+three scenarios. The affected delivery-store suite and final Clippy outcomes are
+retained in start-wip/additive-* logs. Wingbox impact preceded this test edit;
+the graph was stale, so exact source and historical26b diff were inspected.
+Final outcomes: focused test 1/1, affected delivery-store suite 13/13, formatter,
+diff check and workspace all-target Clippy passed. Independent acceptance and
+current CI remain separate from this test-only correction.

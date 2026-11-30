@@ -890,3 +890,110 @@ fn defined_clarify_assignment_enforces_wip_before_second_start() {
         delivery::Execution::Running { .. }
     ));
 }
+
+/* REQ-060: separately adopted pinned snapshots can retain existing assignments;
+Start still refuses a second running attempt atomically, preserving exemptions. */
+#[test]
+fn mixed_pinned_clarify_starts_preserve_atomic_wip_defense() {
+    for (role, wip, refused) in [
+        ("clarify", true, true),
+        ("project-manager", true, false),
+        ("clarify", false, false),
+    ] {
+        let dir = folder();
+        let mut store = IssueStore::open(dir.path()).unwrap();
+        let first = configured(&mut store);
+        let actor_id = first.assigned.clone().unwrap();
+        let second = store
+            .create_in(
+                NewIssue {
+                    title: "Previously queued clarification".into(),
+                    criteria: vec!["Clarify".into()],
+                    assigned: Some(actor_id.clone()),
+                    release: first.release.clone(),
+                    ..NewIssue::default()
+                },
+                Who::User,
+                3,
+                &Roster::new([(actor_id, Some(role.into()))]),
+            )
+            .unwrap();
+        let mut workflow = store.playbook(first.number).unwrap().configuration;
+        let phase = workflow
+            .states
+            .iter_mut()
+            .find(|state| state.id == first.state)
+            .unwrap();
+        phase.wip = wip;
+        phase.rules = vec![crate::workflow::AssignRule {
+            field: crate::workflow::AssigneeField::Assigned,
+            roles: vec![role.into()],
+        }];
+        workflow.delivery[0].roles = vec![role.into()];
+        store
+            .save_workflow(1, workflow, &BTreeMap::new(), 4, &|_| true)
+            .unwrap();
+        let adopt = |store: &mut IssueStore, issue: &Issue| {
+            let version = store.playbook(issue.number).unwrap().version;
+            store
+                .update_playbook(
+                    issue.number,
+                    &Operation {
+                        expected_version: version,
+                        action: Action::Adopt {
+                            configuration_version: 2,
+                        },
+                    },
+                    &sender(issue),
+                    "Adopt pinned work policy",
+                    5,
+                )
+                .unwrap();
+        };
+        adopt(&mut store, &first);
+        bind_source(&mut store, &first);
+        let (start, actor) = claim(&store, &first, role);
+        store
+            .update_playbook(first.number, &start, &actor, "Start first", 11)
+            .unwrap();
+        // The second issue was still pinned to the original non-WIP queue when
+        // the first started. Adoption preserves the existing assignment.
+        adopt(&mut store, &second);
+        bind_source(&mut store, &second);
+        let before_issue = store.get(second.number).unwrap();
+        let before_book = store.playbook(second.number).unwrap();
+        let before_handoffs = store.handoffs(second.number).unwrap();
+        let first_book = store.playbook(first.number).unwrap();
+        assert!(matches!(
+            first_book.steps[0].execution,
+            delivery::Execution::Running { .. }
+        ));
+        let (start, actor) = claim(&store, &second, role);
+        let result = store.update_playbook(
+            second.number,
+            &start,
+            &actor,
+            "Second simultaneous start",
+            12,
+        );
+        if refused {
+            let error = result.unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("already holds issue #{}", first.number)),
+                "{error}"
+            );
+            assert_eq!(store.get(second.number).unwrap(), before_issue);
+            assert_eq!(store.playbook(second.number).unwrap(), before_book);
+            assert_eq!(store.handoffs(second.number).unwrap(), before_handoffs);
+        } else {
+            result.unwrap();
+            assert!(matches!(
+                store.playbook(second.number).unwrap().steps[0].execution,
+                delivery::Execution::Running { .. }
+            ));
+        }
+        assert_eq!(store.playbook(first.number).unwrap(), first_book);
+    }
+}
