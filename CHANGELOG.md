@@ -13,6 +13,7 @@ User-facing changes to session-bridge. Newest first. Each version lists
   Unresolved historical names remain readable and unassigned during upgrades.
   Assigned clarification work counts toward the active work limit, including
   when an issue is created; explicit non-WIP queues remain exempt.
+  Admin and phone sends retain client replay IDs alongside strict issue inputs.
 
 - Configure project delivery workflows with editable SVG blocks and persisted
   issue playbooks. Independent checks keep moving after a failure; handoffs go

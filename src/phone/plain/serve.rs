@@ -713,7 +713,7 @@ async fn answer(
             crate::phone::allow::phone_info(device.send_as_user),
         );
     }
-    let request: Request = match serde_json::from_value(value.clone()) {
+    let request: Request = match crate::phone::replay::decode_request(&value) {
         Ok(request) => request,
         Err(e) => return error(StatusCode::BAD_REQUEST, &e.to_string()),
     };

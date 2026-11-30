@@ -1229,3 +1229,32 @@ async fn roles_follow_their_files() {
     );
     a.stop().await;
 }
+
+/* REQ-060: strict assignment decoding preserves REQ-036 HTTP replay metadata;
+a repeated send delivers once and a changed body cannot reuse its client_id. */
+#[tokio::test]
+async fn strict_requests_preserve_admin_send_replay() {
+    let (_sockets, dir) = private_dir();
+    let target = inbox(&dir, "replay.sock");
+    let mut node = Node::new("replay", Some(&target.path));
+    node.start().await;
+    let page = AdminPage::open(&node).await;
+    let request = json!({"method":"user_send","session_id":node.session,
+        "message":"One delivery","client_id":Uuid::new_v4().to_string()});
+    let first = page.ok(request.clone()).await;
+    let _frame = receive(&target).await;
+    let second = page.ok(request.clone()).await;
+    assert_eq!(first, second);
+    let mut changed = request.clone();
+    changed["message"] = json!("Different body");
+    assert_eq!(page.call(changed).await.0, 409);
+    let mut forged = request;
+    forged["attached"] = json!([]);
+    assert_eq!(page.call(forged).await.0, 400);
+    assert!(
+        timeout(Duration::from_millis(150), target.listener.accept())
+            .await
+            .is_err()
+    );
+    node.stop().await;
+}

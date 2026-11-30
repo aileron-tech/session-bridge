@@ -393,7 +393,7 @@ async fn call(State(page): State<Page>, headers: HeaderMap, body: Bytes) -> Resp
         Ok(value) => value,
         Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     };
-    let request: Request = match serde_json::from_value(value.clone()) {
+    let request: Request = match crate::phone::replay::decode_request(&value) {
         Ok(request) => request,
         Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     };

@@ -233,3 +233,23 @@ Formatting, locked all-target workspace Clippy -D warnings and diff checks passe
 Evidence: .wingbox/128-verification/assigned-start/. The uncommitted clean-home
 workflow test remains unrun pending #130 and was explicitly excluded. Revision-
 scoped provenance and independent whole-candidate acceptance remain open.
+
+## Issue #128 / Release #120: preserve HTTP replay envelopes
+
+Strict command decoding also rejected the supported client_id send metadata
+before the HTTP replay owner could read it. A real private-home admin request
+against the frozen 55bb618+role candidate returned HTTP 400 unknown client_id;
+replay-metadata/before.log retains that failure. The shared replay owner now
+separates only user_send/channel_send client_id from the command clone. Admin,
+TLS phone and encrypted plain-phone handlers retain the unchanged original body
+for replay identity/digest. Other unknown command fields still refuse, including
+legacy assignment keys and internal attachment paths. No public field, request
+variant or replay persistence contract changes.
+
+Verification: actual admin replay regression passed (same receipt, one native
+message, changed body 409, internal paths 400); 77 phone unit tests, 11 admin
+unit tests and all 14 admin messaging service tests passed. Format passed.
+Workspace all-target Clippy result is recorded in the immutable handoff manifest.
+Phone-browser/TLS end-to-end replay was not exercised by the admin test. Wingbox
+queries were stale and exact source confirmed the three entrypoint calls;
+coverage.md records dependents and limitations. Authorship P1 remains separate.

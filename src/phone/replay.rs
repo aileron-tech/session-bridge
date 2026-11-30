@@ -78,6 +78,22 @@ impl Replays {
     }
 }
 
+/// Decode the command separately from HTTP send replay metadata. The caller
+/// retains the original body for replay identity and content checks.
+pub fn decode_request(
+    body: &serde_json::Value,
+) -> Result<crate::protocol::Request, serde_json::Error> {
+    let mut command = body.clone();
+    if matches!(
+        body.get("method").and_then(|value| value.as_str()),
+        Some("user_send" | "channel_send")
+    ) && let Some(object) = command.as_object_mut()
+    {
+        object.remove("client_id");
+    }
+    serde_json::from_value(command)
+}
+
 /// The `client_id` of a request body, when it carries one.
 pub fn client_id(body: &serde_json::Value) -> Option<Uuid> {
     body.get("client_id")
