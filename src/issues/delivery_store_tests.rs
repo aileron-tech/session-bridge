@@ -745,3 +745,121 @@ fn assignment_change_refuses_running_attempt_without_mutation() {
     assert_eq!(store.playbook(issue.number).unwrap(), before);
     assert_eq!(store.get(issue.number).unwrap(), previous);
 }
+
+/* REQ-060: queued start-stage assignments do not permit two running attempts
+for the same nonexempt actor in the active release. */
+#[test]
+fn defined_clarify_starts_enforce_running_attempt_wip_atomically() {
+    let dir = folder();
+    let mut store = IssueStore::open(dir.path()).unwrap();
+    let first = configured(&mut store);
+    let mut workflow = store.playbook(first.number).unwrap().configuration;
+    workflow
+        .states
+        .iter_mut()
+        .find(|state| state.id == first.state)
+        .unwrap()
+        .rules = vec![crate::workflow::AssignRule {
+        field: crate::workflow::AssigneeField::Assigned,
+        roles: vec!["clarify".into()],
+    }];
+    workflow.delivery[0].roles = vec!["clarify".into()];
+    store
+        .save_workflow(1, workflow, &BTreeMap::new(), 3, &|_| true)
+        .unwrap();
+    store
+        .update_playbook(
+            first.number,
+            &Operation {
+                expected_version: 0,
+                action: Action::Adopt {
+                    configuration_version: 2,
+                },
+            },
+            &sender(&first),
+            "Adopt clarify phase",
+            4,
+        )
+        .unwrap();
+    let second = store
+        .create_in(
+            NewIssue {
+                title: "Second queued clarification".into(),
+                criteria: vec!["Clarify".into()],
+                assigned: first.assigned.clone(),
+                release: first.release.clone(),
+                ..NewIssue::default()
+            },
+            Who::User,
+            5,
+            &Roster::new([(first.assigned.clone().unwrap(), Some("clarify".into()))]),
+        )
+        .unwrap();
+    bind_source(&mut store, &first);
+    bind_source(&mut store, &second);
+    let (start, actor) = claim(&store, &first, "clarify");
+    store
+        .update_playbook(
+            first.number,
+            &start,
+            &actor,
+            "Start first clarification",
+            11,
+        )
+        .unwrap();
+    let before = store.playbook(second.number).unwrap();
+    let before_issue = store.get(second.number).unwrap();
+    let before_handoffs = store.handoffs(second.number).unwrap();
+    let (start, actor) = claim(&store, &second, "clarify");
+    let error = store
+        .update_playbook(
+            second.number,
+            &start,
+            &actor,
+            "Concurrent clarification",
+            12,
+        )
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains(&format!("already holds issue #{}", first.number)),
+        "{error}"
+    );
+    assert_eq!(store.playbook(second.number).unwrap(), before);
+    assert_eq!(store.get(second.number).unwrap(), before_issue);
+    assert_eq!(store.handoffs(second.number).unwrap(), before_handoffs);
+    let first_book = store.playbook(first.number).unwrap();
+    let delivery::Execution::Running {
+        attempt_version, ..
+    } = first_book.steps[0].execution
+    else {
+        panic!("first attempt must remain running");
+    };
+    store
+        .update_playbook(
+            first.number,
+            &Operation {
+                expected_version: first_book.version,
+                action: Action::Complete {
+                    step: "inspect".into(),
+                    attempt_version,
+                    source_revision: "checked-source".into(),
+                    result: delivery::Outcome::Pass,
+                    evidence: "Clarification complete".into(),
+                },
+            },
+            &actor,
+            "Finish first clarification",
+            13,
+        )
+        .unwrap();
+    let (start, actor) = claim(&store, &second, "clarify");
+    store
+        .update_playbook(second.number, &start, &actor, "Start after completion", 14)
+        .unwrap();
+    assert!(matches!(
+        store.playbook(second.number).unwrap().steps[0].execution,
+        delivery::Execution::Running { .. }
+    ));
+}

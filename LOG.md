@@ -187,3 +187,23 @@ reopen/readback and exact-identity conflict rollback. Formatting, locked all-tar
 workspace Clippy -D warnings and diff checks passed. Current revision-scoped
 independence and clean-home default-role service acceptance are separate open
 items; these results do not establish them.
+
+
+## Issue #128 / Release #120: count running start-phase attempts toward WIP
+
+A real-store regression demonstrated two simultaneous Running clarify attempts for
+one nonexempt actor on defined issues in the active release. Start-stage queued
+assignments were excluded from active_holder, and Start did not inspect running
+attempts. The Start transaction now also checks other issues' running attempts in
+pinned open WIP phases, retaining release filtering and role/phase exemptions.
+Queued assignments remain allowed; completion frees the attempt for another issue.
+
+The initial fixture roster error is preserved separately from the actual runtime
+RED (second Start incorrectly returned Ok). The corrected regression asserts
+second-Start refusal, unchanged issue/playbook/handoff rows, and successful Start
+after the first attempt completes. Delivery-store tests passed 12/12, WIP unit
+tests 18/18 and store WIP 7/7; real-service assignment flow passed 1/1. Formatting,
+locked all-target workspace Clippy -D warnings and diff checks passed. Evidence
+and pre-edit impact summary: .wingbox/128-verification/start-wip/.
+This does not resolve the separate revision-scoped provenance or clean-home role
+provisioning acceptance items. The prepared clean-home service test is not included.

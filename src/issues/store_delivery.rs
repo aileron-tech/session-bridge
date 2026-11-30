@@ -287,7 +287,19 @@ impl IssueStore {
                             continue;
                         }
                         let workflow = Self::workflow_for(&tx, &other)?;
-                        if working::active_holder(&workflow, &other) == Some(name.as_str()) {
+                        let running = if workflow
+                            .state(&other.state)
+                            .is_some_and(|state| state.open && state.wip)
+                        {
+                            Self::read_playbook(&tx, other.number)?.steps.iter().any(|step| {
+                                matches!(&step.execution, delivery::Execution::Running { actor, .. } if actor == name)
+                            })
+                        } else {
+                            false
+                        };
+                        if working::active_holder(&workflow, &other) == Some(name.as_str())
+                            || running
+                        {
                             return Err(delivery_error(format!(
                                 "{name} already holds issue #{}",
                                 other.number
