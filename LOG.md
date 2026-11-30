@@ -42,3 +42,19 @@ in .wingbox/ci-macos-b36929a.log. No unrelated source changed.
 
 All-target locked Clippy with warnings denied passed after the state-filter fix.
 The rebuilt UI CI job on b36929a completed SUCCESS, confirming the history fix.
+
+### Ended-sender handoff - Issue: #119; Release: #121
+
+Review found the durable dispatcher incorrectly required its original sender to
+remain live. Resolve that sender from the bridge's existing private sessions.json
+registry while preserving local parent identity and exact project checks. The target
+must still be live, assigned to the same pinned generation, and permitted by the
+existing role/independence checks; normal Send validation remains authoritative.
+
+Added a deterministic service regression: persist the intent while stopped, end the
+sender, restart with the target live, require one receipt with original sender and
+exact target, then restart again and require the same message ID. Old source timed
+out as expected (.wingbox/119-sender-before-corrected.log). Corrected fixture omission
+and private socket-directory setup separately; no production permission relaxation.
+Full workflow suite passed 5/5 (.wingbox/119-sender-final.log), including the new case.
+All-target locked Clippy with warnings denied passed after this correction.

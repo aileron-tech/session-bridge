@@ -37,11 +37,15 @@ impl Control {
 
     async fn deliver_handoff(&self, folder: &Path, handoff: Handoff) -> Result<()> {
         let live = self.live.borrow().clone();
-        let sender = live.iter().find(|s| s.session_id == handoff.sender);
         let target = live.iter().find(|s| s.session_id == handoff.target);
-        // An absent session may return; leave definitely-unsent work pending.
-        let (Some(sender), Some(target)) = (sender, target) else {
+        // Only the destination must be live; the committed sender may have exited.
+        let Some(target) = target else {
             return Ok(());
+        };
+        let known: std::collections::BTreeMap<String, crate::discovery::Session> =
+            crate::store::read_json(&self.data.join("sessions.json"))?;
+        let Some(sender) = known.get(&handoff.sender) else {
+            anyhow::bail!("Pipeline sender {} is not registered", handoff.sender);
         };
         if sender.host.is_some()
             || target.host.is_some()
