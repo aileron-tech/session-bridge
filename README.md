@@ -569,8 +569,14 @@ The assignment upgrade creates a private, uniquely named
 atomic migration. It keeps old identities and immutable history as provenance.
 An ambiguous old display name stays unassigned until the project manager selects
 a live identity. Historical developer provenance remains separate: an unresolved
-old author name cannot prove review independence, and assigning a new developer
-does not erase that restriction. To roll back, stop the bridge, retain the upgraded database for
+current author name cannot prove review independence, and assignment alone does
+not establish authorship. New authenticated developer completion records a scoped
+attempt; review and QA retain that proof, while a new developer attempt or source
+revision requires new proof. Earlier unrelated attempts remain in the audit and
+do not permanently exclude their authors. Completed legacy verdicts stay intact.
+Schema 7 stores this internal append-only evidence separately from assignment
+history and creates the same recovery copy before upgrading existing databases.
+No public input can set authorship. To roll back, stop the bridge, retain the upgraded database for
 inspection, restore the logged recovery copy as `issues.db` in the same private
 project directory, and run the matching pre-upgrade binary. Do not restore a copy
 while a daemon has the database open. The recovery copy represents the moment

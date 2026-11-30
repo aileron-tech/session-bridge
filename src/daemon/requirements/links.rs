@@ -125,6 +125,7 @@ mod tests {
             state: crate::workflow::StateId::parse("defined").unwrap(),
             assigned: None,
             assignment_history: Vec::new(),
+            authorship: Vec::new(),
             owner: None,
             reviewer: None,
             qa_owner: None,

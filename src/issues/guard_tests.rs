@@ -196,23 +196,40 @@ fn roles_and_not_owner_guards() {
         roles: vec!["reviewer".into(), "qa".into()],
         ..Guard::default()
     });
-    let mut open = issue(Some("dev"), &[]);
+    let mut open = issue(Some("codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"), &[]);
     open.record_assignment(
-        &Roster::new([("dev".into(), Some("developer".into()))]),
+        &Roster::new([(
+            "codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into(),
+            Some("developer".into()),
+        )]),
         Who::User,
         1,
     );
-    open.assigned = Some("rev".into());
+    open.record_author("codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", None);
+    open.assigned = Some("claude:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into());
     let change = to_b(None, "", "");
     assert_eq!(
-        refusal(&roles, &open, &session("dev", &["developer"]), &change),
+        refusal(
+            &roles,
+            &open,
+            &session("codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", &["developer"]),
+            &change
+        ),
         "Move a -> b needs role: one of reviewer, qa"
     );
     assert_eq!(
-        refusal(&roles, &open, &session("dev", &[]), &change),
+        refusal(
+            &roles,
+            &open,
+            &session("codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", &[]),
+            &change
+        ),
         "Move a -> b needs role: one of reviewer, qa"
     );
-    for mover in [session("rev", &["qa"]), Mover::User] {
+    for mover in [
+        session("claude:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", &["qa"]),
+        Mover::User,
+    ] {
         assert_eq!(check_move(&roles, &open, &mover, &change), Ok(()));
     }
     let not_owner = one_step(Guard {
@@ -220,10 +237,18 @@ fn roles_and_not_owner_guards() {
         ..Guard::default()
     });
     assert_eq!(
-        refusal(&not_owner, &open, &session("dev", &[]), &change),
+        refusal(
+            &not_owner,
+            &open,
+            &session("codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", &[]),
+            &change
+        ),
         "Move a -> b: reviewer must not be the owner"
     );
-    for mover in [session("rev", &[]), Mover::User] {
+    for mover in [
+        session("claude:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", &[]),
+        Mover::User,
+    ] {
         assert_eq!(check_move(&not_owner, &open, &mover, &change), Ok(()));
     }
     // The user holds no role, whatever is passed.
@@ -238,12 +263,16 @@ fn reassignment_preserves_developer_independence_and_role_checks() {
         roles: vec!["reviewer".into()],
         ..Guard::default()
     });
-    let mut original = issue(Some("dev"), &[]);
+    let mut original = issue(Some("codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"), &[]);
     original.record_assignment(
-        &Roster::new([("dev".into(), Some("developer".into()))]),
+        &Roster::new([(
+            "codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into(),
+            Some("developer".into()),
+        )]),
         Who::User,
         1,
     );
+    original.record_author("codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", None);
     let history = original.assignment_history.clone();
     let context = Context {
         exists: &|_| false,
@@ -252,7 +281,7 @@ fn reassignment_preserves_developer_independence_and_role_checks() {
     let assigned = fields::edit(
         &original,
         fields::Edit {
-            assigned: Some(Some("rev".into())),
+            assigned: Some(Some("claude:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into())),
             ..fields::Edit::default()
         },
         Who::User,
@@ -261,13 +290,16 @@ fn reassignment_preserves_developer_independence_and_role_checks() {
     )
     .unwrap();
     assert_eq!(assigned.assignment_history, history);
-    assert_eq!(assigned.assigned.as_deref(), Some("rev"));
+    assert_eq!(
+        assigned.assigned.as_deref(),
+        Some("claude:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+    );
     let change = to_b(None, "", "");
     assert!(
         check_move(
             &workflow,
             &assigned,
-            &session("dev", &["reviewer"]),
+            &session("codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", &["reviewer"]),
             &change
         )
         .is_err()
@@ -276,7 +308,10 @@ fn reassignment_preserves_developer_independence_and_role_checks() {
         refusal(
             &workflow,
             &assigned,
-            &session("rev", &["developer"]),
+            &session(
+                "claude:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                &["developer"]
+            ),
             &change
         ),
         "Move a -> b needs role: one of reviewer"
@@ -285,7 +320,7 @@ fn reassignment_preserves_developer_independence_and_role_checks() {
         check_move(
             &workflow,
             &assigned,
-            &session("rev", &["reviewer"]),
+            &session("claude:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", &["reviewer"]),
             &change
         ),
         Ok(())

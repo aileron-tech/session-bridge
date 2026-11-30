@@ -141,7 +141,8 @@ fn names_the_missing_item_of_each_exit_check() {
     assert!(
         refused(&ownerless, dev(), go(st(IN_PROGRESS), None, "", "")).ends_with("needs assigned")
     );
-    let review = issue_in(st(REVIEW));
+    let mut review = issue_in(st(REVIEW));
+    review.record_author("codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", None);
     assert!(refused(&review, reviewer(), go(st(QA), None, "x", "")).ends_with("needs result PASS"));
     assert!(
         refused(
@@ -160,8 +161,12 @@ fn names_the_missing_item_of_each_exit_check() {
         .ends_with("needs evidence")
     );
     assert!(
-        refused(&review, dev(), go(st(QA), Some(Verdict::Pass), "x", ""))
-            .ends_with("reviewer must not be the owner")
+        refused(
+            &review,
+            Who::Session("codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into()),
+            go(st(QA), Some(Verdict::Pass), "x", "")
+        )
+        .ends_with("reviewer must not be the owner")
     );
     // The user is never the owner.
     assert!(

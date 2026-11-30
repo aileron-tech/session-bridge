@@ -129,13 +129,15 @@ async fn setup() -> Setup {
 }
 
 /// Whether `id` is listed as a live session on this laptop.
-/* REQ-060: generic issue fixtures use an explicit ruleless project workflow,
-a PM for assignment and a real planning release. */
+/* REQ-060: generic issue fixtures retain declared developer phases for
+authorship, with other phases ruleless, a PM and a real planning release. */
 async fn prepare_assignments(s: &Setup, make_release: bool) {
     let page = AdminPage::open(&s.node).await;
     let mut workflow = session_bridge::workflow::default_workflow();
     for state in &mut workflow.states {
-        state.rules.clear();
+        if !matches!(state.id.as_str(), "in-progress" | "fix") {
+            state.rules.clear();
+        }
     }
     page.ok(
         json!({"method":"user_save_workflow","project":s.folder,"version":0,"workflow":workflow}),

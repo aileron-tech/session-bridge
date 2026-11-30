@@ -305,6 +305,7 @@ impl IssueStore {
                     SCHEMA_V4,
                     delivery_store::SCHEMA_V5,
                     assignment_store::SCHEMA_V6,
+                    assignment_store::SCHEMA_V7,
                 ],
                 |db, from| assignment_store::backup(db, from, dir),
                 assignment_store::migrate,
@@ -325,7 +326,7 @@ impl IssueStore {
         let row = db
             .query_row(
                 "SELECT number, title, criteria, state, owner, reviewer, qa_owner, next_step, blocker, \
-                 waits_for, priority, created_at, updated_at, kind, version, release, assigned, assignment_history FROM issues \
+                 waits_for, priority, created_at, updated_at, kind, version, release, assigned, assignment_history, authorship FROM issues \
                  WHERE number = ?1",
                 [number],
                 |r| {
@@ -358,6 +359,7 @@ impl IssueStore {
                         release: version(15)?,
                         assigned: r.get(16)?,
                         assignment_history: serde_json::from_str(&r.get::<_, String>(17)?).map_err(|_| bad_row("assignment history"))?,
+                        authorship: serde_json::from_str(&r.get::<_, String>(18)?).map_err(|_| bad_row("authorship"))?,
                     })
                 },
             )
@@ -418,11 +420,16 @@ impl IssueStore {
         if before.is_some_and(|old| !next.assignment_history.starts_with(&old.assignment_history)) {
             return Err(bad_row("assignment history is append-only"));
         }
+        if before.is_some_and(|old| !next.authorship.starts_with(&old.authorship)) {
+            return Err(bad_row("authorship is append-only"));
+        }
+        let authorship =
+            serde_json::to_string(&next.authorship).map_err(|_| bad_row("authorship"))?;
         let assignment_history = serde_json::to_string(&next.assignment_history)
             .map_err(|_| bad_row("assignment history"))?;
         db.execute(
-            "UPDATE issues SET assigned=?2, assignment_history=?3 WHERE number=?1",
-            params![next.number, next.assigned, assignment_history],
+            "UPDATE issues SET assigned=?2, assignment_history=?3, authorship=?4 WHERE number=?1",
+            params![next.number, next.assigned, assignment_history, authorship],
         )?;
         Ok(())
     }
@@ -719,8 +726,29 @@ impl IssueStore {
             )
             .map_err(|e| Refusal::Delivery(e.to_string()))?;
             Self::write_playbook(&tx, number, &adopted, Some(&playbook))?;
-            if let Some(to) = plan.target(&before.state) {
-                let next_issue = super::move_by_workflow(&before, to.clone(), at);
+            let mut next_issue = if let Some(to) = plan.target(&before.state) {
+                super::move_by_workflow(&before, to.clone(), at)
+            } else {
+                before.clone()
+            };
+            if !before.authorship.is_empty() && next.is_open(&next_issue.state) {
+                if next_issue.history.len() == before.history.len() {
+                    next_issue.history.push(Change {
+                        at,
+                        who: Who::User,
+                        kind: ChangeKind::Edit,
+                        from: None,
+                        to: None,
+                        result: None,
+                        note: "Workflow changed; current authorship needs new evidence".into(),
+                        evidence: String::new(),
+                        commit: String::new(),
+                    });
+                    next_issue.updated_at = at;
+                }
+                next_issue.invalidate_authorship();
+            }
+            if next_issue.history.len() > before.history.len() {
                 Self::write(&tx, &next_issue, Some(&before)).map_err(sql)?;
             }
         }
@@ -1251,11 +1279,22 @@ impl IssueStore {
         let barrier = Barrier::of(&workflow, before, &Self::of_kind(db, Kind::Release)?);
         release::check_barrier(&barrier, before, &change)?;
         let reopened = release::reopened(&barrier, before, &change);
-        let next = if assign.is_empty() {
+        let mut next = if assign.is_empty() {
             super::apply_move_in(&workflow, before, mover, change, at, &moving)?
         } else {
             super::assign_and_move(&workflow, before, assign, change, at, &moving)?
         };
+        if next.authorship.len() > before.authorship.len()
+            && let Some(event) = next.authorship.last_mut()
+            && matches!(event.evidence, super::authorship::Evidence::Known { .. })
+            && let Some(revision) = &playbook.source_revision
+        {
+            event.source = Some(super::authorship::Source {
+                configuration_version: playbook.configuration_version,
+                revision: revision.clone(),
+                attempt_version: None,
+            });
+        }
         // Clearing an incompatible successor is phase completion, not a new assignment.
         if next.assigned.is_some() || !assign.is_empty() || before.state == next.state {
             assignment_store::check_assignment(&next, Some(before), mover)?;

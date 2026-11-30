@@ -7,6 +7,10 @@ ALTER TABLE issues ADD COLUMN assigned TEXT;
 ALTER TABLE issues ADD COLUMN assignment_history TEXT NOT NULL DEFAULT '[]';
 "#;
 
+pub(super) const SCHEMA_V7: &str = r#"
+ALTER TABLE issues ADD COLUMN authorship TEXT NOT NULL DEFAULT '[]';
+"#;
+
 fn error(reason: impl std::fmt::Display) -> StoreError {
     StoreError::Unreadable {
         file: FILE.into(),
@@ -183,7 +187,7 @@ pub(super) fn check_assignment(
 
 /// A consistent old-schema recovery copy, created before the upgrade transaction.
 pub(super) fn backup(db: &Connection, from: i64, dir: &Path) -> Result<(), StoreError> {
-    if from == 0 || from >= 6 {
+    if from == 0 || from >= 7 {
         return Ok(());
     }
     let path = dir.join(format!(

@@ -358,3 +358,129 @@ fn release_priority_and_freeze_refuse_duplicate_future_work_atomically() {
         Version::parse("1.0").unwrap()
     );
 }
+
+/* REQ-060: authenticated phase completion and its author proof commit together,
+survive restart, and become unknown after a new source binding. */
+#[test]
+fn current_author_proof_is_atomic_and_survives_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = IssueStore::open(dir.path()).unwrap();
+    let developer = "codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let reviewer = "claude:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let roster = Roster::new([
+        (developer.into(), Some("developer".into())),
+        (reviewer.into(), Some("reviewer".into())),
+    ]);
+    let release = Version::parse("1.0.0").unwrap();
+    store
+        .create_in(
+            NewIssue {
+                title: "Release".into(),
+                kind: Kind::Release,
+                version: Some(release.clone()),
+                ..Default::default()
+            },
+            Who::User,
+            1,
+            &roster,
+        )
+        .unwrap();
+    let issue = store
+        .create_in(
+            NewIssue {
+                title: "Authorship".into(),
+                criteria: vec!["Verified".into()],
+                release: Some(release),
+                ..Default::default()
+            },
+            Who::User,
+            2,
+            &roster,
+        )
+        .unwrap();
+    let change = |state: &str| Move {
+        to: StateId::parse(state).unwrap(),
+        note: "Phase evidence".into(),
+        result: Some(crate::workflow::Verdict::Pass),
+        evidence: "Verified current work".into(),
+        commit: "abcdef1".into(),
+    };
+    let working = store
+        .user_move_in(
+            issue.number,
+            change("in-progress"),
+            3,
+            issue.version(),
+            &fields::Assignees {
+                assigned: Some(Some(developer.into())),
+            },
+            &roster,
+        )
+        .unwrap();
+    assert!(!working.independent_reviewer(reviewer));
+    store.fail_before_commit = true;
+    assert!(
+        store
+            .move_issue_in(
+                issue.number,
+                change("review"),
+                Mover::new(Who::Session(developer.into()), vec!["developer".into()]),
+                4,
+                Some(working.version()),
+                &roster
+            )
+            .is_err()
+    );
+    assert_eq!(store.get(issue.number).unwrap(), working);
+    store.fail_before_commit = false;
+    let reviewed = store
+        .move_issue_in(
+            issue.number,
+            change("review"),
+            Mover::new(Who::Session(developer.into()), vec!["developer".into()]),
+            4,
+            Some(working.version()),
+            &roster,
+        )
+        .unwrap();
+    assert!(reviewed.independent_reviewer(reviewer));
+    assert!(!reviewed.independent_reviewer(developer));
+    drop(store);
+    let mut store = IssueStore::open(dir.path()).unwrap();
+    assert_eq!(
+        store.get(issue.number).unwrap().authorship,
+        reviewed.authorship
+    );
+    let before = store.playbook(issue.number).unwrap();
+    let context = crate::delivery::Context {
+        actor: crate::delivery::Actor::Admin,
+        state: reviewed.state.clone(),
+        owner_session: None,
+        assignees: BTreeMap::new(),
+        can_work: true,
+    };
+    let changed = store
+        .update_playbook(
+            issue.number,
+            &crate::delivery::Operation {
+                expected_version: before.version,
+                action: crate::delivery::Action::SetRevision {
+                    revision: "new-source".into(),
+                },
+            },
+            &context,
+            "Bind new source",
+            5,
+        )
+        .unwrap();
+    assert!(changed.authorship.starts_with(&reviewed.authorship));
+    assert!(!changed.independent_reviewer(reviewer));
+    drop(store);
+    assert!(
+        !IssueStore::open(dir.path())
+            .unwrap()
+            .get(issue.number)
+            .unwrap()
+            .independent_reviewer(reviewer)
+    );
+}

@@ -1,6 +1,7 @@
 //! Issues along the SDLC (REQ-043): their fields, history and moves, each
 //! move checked against the project's workflow (REQ-048). Pure: no I/O; the
 //! store (`issues::store`) applies a checked change in one transaction.
+pub mod authorship;
 pub mod board;
 pub mod fields;
 pub mod release;
@@ -81,6 +82,8 @@ pub struct Issue {
     pub assigned: Option<String>,
     #[serde(default)]
     pub assignment_history: Vec<StageAssignment>,
+    #[serde(default, skip_serializing)]
+    pub authorship: Vec<authorship::Event>,
     /// Frozen pre-migration provenance, never current assignment inputs.
     #[serde(default, skip_serializing)]
     pub owner: Option<String>,
@@ -126,33 +129,6 @@ impl Issue {
                 who,
                 at,
             });
-        }
-    }
-    /// Review independence uses immutable developer provenance, never current assignment.
-    pub fn independent_reviewer(&self, session: &str) -> bool {
-        let developers: Vec<_> = self
-            .assignment_history
-            .iter()
-            .filter(|entry| entry.role.as_deref() == Some("developer"))
-            .map(|entry| entry.session.as_str())
-            .collect();
-        if developers.contains(&session) {
-            return false;
-        }
-        match self.owner.as_deref() {
-            None => true,
-            Some(owner) => {
-                let Ok(owner) = crate::domain::SessionId::parse(owner) else {
-                    return false;
-                };
-                if !matches!(
-                    owner.provider,
-                    crate::domain::Provider::Codex | crate::domain::Provider::Claude
-                ) {
-                    return false;
-                }
-                crate::domain::SessionId::parse(session).is_ok_and(|reviewer| reviewer != owner)
-            }
         }
     }
     /// The session an assignee field names.
@@ -267,6 +243,10 @@ pub enum IssueError {
     },
     #[error("Move {from} -> {to}: reviewer must not be the owner")]
     OwnReview { from: StateId, to: StateId },
+    #[error(
+        "Current developer authorship is unresolved at issue history position {history_position}; assignment or a display-name match is not proof"
+    )]
+    UnknownAuthor { history_position: usize },
     #[error("Move {from} -> {to} needs role: one of {roles}")]
     Role {
         from: StateId,
@@ -463,6 +443,11 @@ fn check_guard(
         && let Mover::Session { name, .. } = mover
         && !issue.independent_reviewer(name)
     {
+        if !issue.has_current_author() {
+            return Err(IssueError::UnknownAuthor {
+                history_position: issue.authorship_position(),
+            });
+        }
         return Err(IssueError::OwnReview {
             from: from.clone(),
             to: to.clone(),
@@ -513,6 +498,7 @@ pub fn apply_move_in(
 ) -> Result<Issue, IssueError> {
     check_move_in(workflow, issue, mover, &change, context)?;
     let mut next = issue.clone();
+    next.record_phase_author(workflow, mover, &change.to);
     next.record_assignment(context.roster, mover.who(), at);
     next.assigned = assignment_after_move(workflow, issue, mover, &change.to, context)?;
     next.history.push(Change {

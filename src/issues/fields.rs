@@ -253,6 +253,7 @@ pub fn create(
         state: start.clone(),
         assigned: new.assigned,
         assignment_history: Vec::new(),
+        authorship: Vec::new(),
         owner: None,
         reviewer: None,
         qa_owner: None,

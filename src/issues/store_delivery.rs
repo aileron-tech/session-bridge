@@ -270,9 +270,10 @@ impl IssueStore {
                         .find(|s| &s.id == step)
                         .ok_or_else(|| delivery_error("Unknown step"))?;
                     if definition.independent_of_owner && !issue.independent_reviewer(name) {
-                        return Err(delivery_error(
-                            "Reviewer independence requires verified prior developer provenance",
-                        ));
+                        return Err(delivery_error(format!(
+                            "Reviewer independence requires verified current developer authorship at history position {}",
+                            issue.authorship_position(),
+                        )));
                     }
                     if issue.assignee(definition.assignee) != Some(name.as_str()) {
                         return Err(delivery_error(
@@ -361,6 +362,50 @@ impl IssueStore {
             evidence: String::new(),
             commit: String::new(),
         });
+        match &operation.action {
+            delivery::Action::SetRevision { .. } | delivery::Action::Adopt { .. } => {
+                updated.invalidate_authorship()
+            }
+            delivery::Action::Retry { step, .. }
+                if before.configuration.delivery.iter().any(|definition| {
+                    &definition.id == step
+                        && crate::issues::authorship::developer_phase(
+                            &before.configuration,
+                            &definition.state,
+                        )
+                }) =>
+            {
+                updated.invalidate_authorship();
+            }
+            delivery::Action::Complete {
+                step,
+                attempt_version,
+                source_revision,
+                result: delivery::Outcome::Pass,
+                ..
+            } if before.configuration.delivery.iter().any(|definition| {
+                &definition.id == step
+                    && crate::issues::authorship::developer_phase(
+                        &before.configuration,
+                        &definition.state,
+                    )
+            }) =>
+            {
+                if let Actor::Session { id, roles, .. } = &context.actor
+                    && roles.iter().any(|role| role == "developer")
+                {
+                    updated.record_author(
+                        id,
+                        Some(crate::issues::authorship::Source {
+                            configuration_version: before.configuration_version,
+                            revision: source_revision.clone(),
+                            attempt_version: Some(*attempt_version),
+                        }),
+                    );
+                }
+            }
+            _ => {}
+        }
         Self::write(&tx, &updated, Some(&issue)).map_err(sql)?;
         Self::queue_ready(&tx, number, &next, context)?;
         #[cfg(test)]

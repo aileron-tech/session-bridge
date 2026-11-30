@@ -280,8 +280,8 @@ fn migrates_a_v1_database_unchanged() {
     let mut store = IssueStore::open(dir.path()).unwrap();
     assert_eq!(
         user_version(&store.db),
-        6,
-        "workflow, releases, goal, delivery and assignment state"
+        7,
+        "workflow, releases, goal, delivery, assignment and authorship state"
     );
     assert_eq!(dump(&store.db), before);
     let found: Vec<u32> = store
@@ -341,7 +341,7 @@ fn migrates_a_v1_database_unchanged() {
     );
     drop(store);
     let again = IssueStore::open(dir.path()).unwrap();
-    assert_eq!(user_version(&again.db), 6);
+    assert_eq!(user_version(&again.db), 7);
     assert_eq!(again.get(4).unwrap().history.len(), 2);
 }
 

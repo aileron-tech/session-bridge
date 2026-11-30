@@ -253,3 +253,39 @@ Workspace all-target Clippy result is recorded in the immutable handoff manifest
 Phone-browser/TLS end-to-end replay was not exercised by the admin test. Wingbox
 queries were stale and exact source confirmed the three entrypoint calls;
 coverage.md records dependents and limitations. Authorship P1 remains separate.
+
+## Issue #128 / Release #120: scope independent review to current authorship
+
+Replaced the all-time assignment/legacy-owner veto with internal append-only
+current-attempt evidence. Authenticated developer completion records exact native
+identity; review and QA preserve the attempt, while a new developer attempt,
+revision or adopted configuration invalidates current proof without deleting
+history. Unknown legacy authorship remains readable and only refuses a new
+independence-dependent action. Assignment alone is not authorship. Ordinary move,
+playbook Start and dispatch share the predicate. Schema 7 uses the existing
+transaction/migration owner and pre-upgrade recovery copy; no public setter or
+invented source revision was added.
+
+Fail-first phase tests exposed both missing positive proof and permanent legacy
+veto. The initial wider run exposed obsolete fixtures; their correction supplies
+scoped developer proof while retaining self-review, role, result and evidence
+assertions. Service fixtures retain declared developer phases instead of erasing
+all phase roles before testing review. Original failures are retained under
+.wingbox/128-verification/authorship. A separate attempt-ID regression prevents
+mixing issue-history positions with evidence-log IDs.
+
+Verification: 123 affected issue tests passed; the final phase run passed 8,
+including one additional regression (124 distinct issue tests covered overall).
+Actual issue and workflow service suites passed 7 each. The independent clean-home
+role-component test was excluded and is not proof for this revision. Final
+requirements, formatter and Clippy outcomes are recorded in the handoff manifest.
+The 26 requirement tests passed. Initial Clippy refused three collapsible
+match/if forms; match guards preserve the same predicates without lint ignores.
+Wingbox was stale; exact source confirmed the shared predicate callers. The
+coverage report records the pre-edit analysis misses and post-edit query limits.
+
+Final terminal checks: affected issues 124/124, requirements 26/26, issue service
+7/7 and workflow service 7/7; formatter and workspace all-target Clippy exit 0.
+The final issue run follows the mechanical match-guard lint correction. Service
+and requirement runs preceded that equivalent syntax-only correction. No CI,
+independent-review or release acceptance is inferred from these local results.

@@ -17,6 +17,7 @@ fn issue(number: u32, state: &str) -> Issue {
         state: st(state),
         assigned: None,
         assignment_history: Vec::new(),
+        authorship: Vec::new(),
         owner: None,
         reviewer: None,
         qa_owner: None,
