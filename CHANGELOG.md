@@ -17,6 +17,11 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Fixes
 
+- A Codex session the bridge starts on your Codex app server is listed under
+  the name the start returned and acts in its role, root included, from its
+  first request. Two starts in one folder get their own names and roles. If
+  the app server cannot create the session's conversation, the start fails
+  with the reason in its window.
 - Starting a session on macOS no longer brings Terminal or iTerm2 to the
   front: the new window or tab opens while you keep working where you were,
   and in iTerm2 the tab you were looking at stays selected. One exception:
