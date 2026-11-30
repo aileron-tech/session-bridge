@@ -211,6 +211,10 @@ pub enum RestartRefusal {
     SharedProcess(String),
     #[error("{0} runs in the shared Codex app server; restart it in its terminal")]
     AppServer(String),
+    /// A Codex session of the app server whose recorded client is not its
+    /// own any more (#82).
+    #[error("{0} has no Codex client of its own any more; restart it in its terminal")]
+    NoClient(String),
     #[error("{name} is on {host}; restart it there")]
     Paired { name: String, host: String },
     #[error("{0} is not live on this laptop")]
@@ -239,6 +243,18 @@ pub fn listed_restart(
         return Err(RestartRefusal::SharedProcess(name.to_owned()));
     }
     Ok(())
+}
+
+/// The process a listed session is back under after a restart (#82, B-4):
+/// a session whose record names a client is back only under a live client
+/// of its own (`client_pid`), never the app server's pid, which differs from
+/// every ended client; any other session under its own process. Pure.
+pub fn back_pid(record: Option<&LaunchRecord>, pid: u32, client_pid: Option<u32>) -> Option<u32> {
+    if record.is_some_and(|r| r.client_pid.is_some()) {
+        client_pid
+    } else {
+        Some(pid)
+    }
 }
 
 /// The listed restart view of a session that holds root (REQ-057, N-4):

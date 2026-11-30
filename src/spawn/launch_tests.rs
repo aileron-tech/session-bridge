@@ -247,6 +247,40 @@ fn knows_a_sessions_own_codex_client() {
     assert!(!is(String::new()));
 }
 
+/* REQ-049: #82 S6 (B-4): after a restart a session whose record names a
+client is back only under a live client of its own, never under the app
+server's pid; any other session under its own process. */
+#[test]
+fn a_client_session_is_back_only_under_a_client() {
+    let record = |client: Option<u32>| LaunchRecord {
+        agent: Agent::Codex,
+        role: "qa".into(),
+        model: None,
+        effort: None,
+        by_user: true,
+        flags: String::new(),
+        cwd: "/w/mono".into(),
+        name: "mono-qa-1".into(),
+        prompt: "go".into(),
+        last_seen: 5,
+        client_pid: client,
+        closed_at: None,
+    };
+    let client = record(Some(71));
+    assert_eq!(back_pid(Some(&client), 700, Some(72)), Some(72));
+    assert_eq!(
+        back_pid(Some(&client), 700, None),
+        None,
+        "never the app server"
+    );
+    assert_eq!(back_pid(Some(&record(None)), 700, None), Some(700));
+    assert_eq!(back_pid(None, 700, None), Some(700));
+    assert_eq!(
+        RestartRefusal::NoClient("mono-qa-1".into()).to_string(),
+        "mono-qa-1 has no Codex client of its own any more; restart it in its terminal"
+    );
+}
+
 /* REQ-049: P-1: the no-launch-record reason says exactly why. */
 #[test]
 fn says_why_a_session_cannot_restart() {

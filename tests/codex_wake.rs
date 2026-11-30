@@ -1886,3 +1886,153 @@ async fn close_ends_only_a_sessions_own_codex_client() {
     }
     node.stop().await;
 }
+
+/// Stand-in terminal: <title> <command...>, run in the background; a
+/// *-hold-* session is only recorded, so its launch never claims.
+const TERMINAL: &str = "#!/bin/sh\ntitle=$1; shift\ncase \"$title\" in *-hold-*) printf '%s\\n' \"$@\" >\"$SB_TEST_LOGS/held\"; exit 0;; esac\n\"$@\" >\"$SB_TEST_LOGS/$title.log\" 2>&1 </dev/null &\n";
+/// Stand-in Codex for a restart's new client: answers `codex queue`, and
+/// otherwise stays alive under its arguments (`resume ... <thread>`).
+const RESUMING: &str = "#!/bin/sh\nif [ \"$1\" = queue ]; then echo \"Queued message q-1 for thread $3.\"; exit 0; fi\nwhile :; do sleep 1; done\n";
+
+/* REQ-049: #82 S6 (B-4): the user restarts a Codex session of the app
+server: the preview names its own client's pid, the restart ends that
+client (not the app server), and the session is back once a new client
+resumed the same thread and claimed it. A restart whose new client never
+claims ends as "did not come back": the app server's pid never counts as
+back. */
+#[tokio::test]
+async fn restart_ends_a_codex_client_and_waits_for_the_new_one() {
+    let mut node = Node::new("rt", None);
+    let codex_home = node.home.path().join(".codex");
+    let tools = node.home.path().join("tools");
+    let logs = node.home.path().join("logs");
+    for dir in [codex_home.join("sessions"), tools.clone(), logs.clone()] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let script = |name: &str, text: &str| {
+        let path = tools.join(name);
+        fs::write(&path, text).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path.display().to_string()
+    };
+    node.env.extend([
+        ("SESSION_BRIDGE_CODEX_BIN".into(), script("codex", RESUMING)),
+        (
+            "SESSION_BRIDGE_TERMINAL".into(),
+            script("terminal", TERMINAL),
+        ),
+        ("SB_TEST_LOGS".into(), logs.display().to_string()),
+        ("SESSION_BRIDGE_TEST_RESTART_WINDOW_SECS".into(), "8".into()),
+    ]);
+    let _requests = app_server(
+        &session_bridge::codex_wake::control_socket(&codex_home),
+        agreeing,
+    );
+    let (back, mut back_server) = app_server_thread(&tools, &codex_home);
+    let (lost, mut lost_server) = app_server_thread(&tools, &codex_home);
+    let back_client = client_of(&tools, &back);
+    let lost_client = client_of(&tools, &lost);
+    let (old, lost_pid) = (back_client.id().unwrap(), lost_client.id().unwrap());
+    // Reaped as soon as they end, as a terminal's shell reaps its job: a
+    // zombie would still answer the restart's exit check.
+    let reaped = |mut client: Child| tokio::spawn(async move { client.wait().await });
+    let (back_exit, lost_exit) = (reaped(back_client), reaped(lost_client));
+    let (back_id, lost_id) = (format!("codex:{back}"), format!("codex:{lost}"));
+    fs::create_dir_all(node.data()).unwrap();
+    fs::set_permissions(node.data(), fs::Permissions::from_mode(0o700)).unwrap();
+    let records = node.data().join("launches.json");
+    // A restart opens its terminal in the record's directory.
+    let work = node.home.path().join("work").join("mono");
+    fs::create_dir_all(&work).unwrap();
+    let in_work = |mut record: Value| {
+        record["cwd"] = json!(work);
+        record
+    };
+    fs::write(
+        &records,
+        json!({"sessions": {
+            back_id.clone(): in_work(client_record("mono-qa-1", old)),
+            lost_id.clone(): in_work(client_record("mono-hold-1", lost_pid)),
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        node.data().join("names.json"),
+        json!({"sessions": {back_id.clone(): "mono-qa-1", lost_id.clone(): "mono-hold-1"}})
+            .to_string(),
+    )
+    .unwrap();
+    node.start().await;
+    let page = AdminPage::open(&node).await;
+    for role in ["qa", "hold"] {
+        page.ok(json!({"method": "save_role", "name": role, "prompt": "Test it."}))
+            .await;
+    }
+    wait_for_session(&page, &back_id).await;
+    wait_for_session(&page, &lost_id).await;
+    let preview_pid = async |id: &str| -> u32 {
+        page.ok(json!({"method": "restart_preview", "session_id": id}))
+            .await["pid"]
+            .as_u64()
+            .unwrap_or(0) as u32
+    };
+    let running = |c: &mut Child| c.try_wait().unwrap().is_none();
+    let recorded = || -> Option<u32> {
+        let launches: Value = serde_json::from_slice(&fs::read(&records).ok()?).ok()?;
+        launches["sessions"][&back_id]["client_pid"]
+            .as_u64()
+            .map(|p| p as u32)
+    };
+
+    assert_eq!(preview_pid(&back_id).await, old, "the client's pid");
+    page.ok(json!({"method": "user_restart", "session_id": back_id, "pid": old, "role": "qa"}))
+        .await;
+    common::eventually("the old client ended", async || {
+        back_exit.is_finished().then_some(())
+    })
+    .await;
+    let new = common::eventually("the new client claimed", async || {
+        recorded().filter(|p| *p != old)
+    })
+    .await;
+    common::eventually("back under the new client", async || {
+        let listed = page
+            .ok(json!({"method": "list", "sender": null, "project": null}))
+            .await;
+        let row = listed["sessions"]
+            .as_array()?
+            .iter()
+            .find(|s| s["session_id"] == back_id.as_str())?
+            .clone();
+        (row["status"] != "restarting" && preview_pid(&back_id).await == new).then_some(())
+    })
+    .await;
+    let resumed = fs::read_to_string(logs.join("mono-qa-1.log")).unwrap_or_default();
+    assert!(!resumed.contains("rror"), "{resumed}");
+    assert!(session_bridge::discovery::is_alive(new));
+
+    assert_eq!(preview_pid(&lost_id).await, lost_pid);
+    page.ok(
+        json!({"method": "user_restart", "session_id": lost_id, "pid": lost_pid, "role": "hold"}),
+    )
+    .await;
+    common::eventually("did not come back", async || {
+        let listed = page
+            .ok(json!({"method": "list", "sender": null, "project": null}))
+            .await;
+        listed["sessions"]
+            .as_array()?
+            .iter()
+            .any(|s| s["session_id"] == lost_id.as_str() && s["status"] == "did not come back")
+            .then_some(())
+    })
+    .await;
+    assert!(lost_exit.is_finished(), "its old client was ended");
+    for (who, server) in [("back", &mut back_server), ("lost", &mut lost_server)] {
+        assert!(running(server), "the app server of {who} keeps running");
+    }
+    // SAFETY: ends the new client the stand-in terminal started.
+    unsafe { libc::kill(new as i32, libc::SIGTERM) };
+    node.stop().await;
+}
