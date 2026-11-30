@@ -366,17 +366,8 @@ impl IssueStore {
             delivery::Action::SetRevision { .. } | delivery::Action::Adopt { .. } => {
                 updated.invalidate_authorship()
             }
-            delivery::Action::Retry { step, .. }
-                if before.configuration.delivery.iter().any(|definition| {
-                    &definition.id == step
-                        && crate::issues::authorship::developer_phase(
-                            &before.configuration,
-                            &definition.state,
-                        )
-                }) =>
-            {
-                updated.invalidate_authorship();
-            }
+            // Retry resets only a failed/blocked step, never a Passed step.
+            // Its other current contributors must remain excluded from review.
             delivery::Action::Complete {
                 step,
                 attempt_version,

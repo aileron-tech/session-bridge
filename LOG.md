@@ -309,3 +309,47 @@ the graph was stale, so exact source and historical26b diff were inspected.
 Final outcomes: focused test 1/1, affected delivery-store suite 13/13, formatter,
 diff check and workspace all-target Clippy passed. Independent acceptance and
 current CI remain separate from this test-only correction.
+
+## Issue #128 / Release #120: exercise QA in the clean-home component test
+
+Reviewer11 found that fixture761a assigned QA without sending a QA action.
+The superseding fixturea369 performs actual QA NOT_PASS to fix, checks the exact
+actor/result/state history, then repeats developer/reviewer handoffs before PM
+publication. A wrong-role QA move during clarification must refuse and leave
+the entire issue unchanged. Production roles and privacy checks are unchanged.
+
+Exact private55bb+role0e731 combined source passed the expanded service test1/1,
+formatter and focused workflow Clippy. Immutable full/incremental patches and
+qa-manifest.json live in .wingbox/128-verification/clean-home-combined; prior761a
+snapshot/results remain. This is component evidence, not current PR48 or release
+acceptance. Fixture remains separate until the role component is integrated.
+
+## Issue #128 / Release #120: verify ChannelSend HTTP replay
+
+Root accepted narrow supported client_id separation in the existing replay
+owner while strict Request decoding remains. Added real private-admin ChannelSend
+coverage alongside UserSend: HTTP success, identical response on replay, changed
+body 409, forged internal attached field 400, and exactly one native notice.
+Both focused service tests passed; formatting/diff checks passed. Production
+source did not change. Final focused Clippy status is in the channel handoff
+manifest; competing #132/integration builds are coordinated by actual terminals.
+
+## Issue #128 / Release #120: preserve passed contributors across partial retry
+
+Reviewer1 found that Retry invalidated all issue authorship while the delivery
+reducer resets only its failed or blocked target. A real-store two-developer
+regression failed before the fix: after A passed and B failed, retrying B erased
+A's retained contribution. Removed that whole-issue invalidation; successful
+Complete still adds contributors and SetRevision/Adopt still require new proof.
+
+The regression now checks both authors remain excluded after B passes and after
+restart, and Adopt preserves audit while requiring fresh proof. A separate pure
+phase test proves an administrator's developer-phase exit does not infer the
+assignee's authorship. The affected issues suite passed 127 tests. Original RED
+and final logs are preserved under .wingbox/128-verification/authorship.
+Wingbox impact preceded edits; its graph was stale and authorship absent, so
+exact source was used. Post-edit diff_functions/usages was also stale/no-match;
+real-store assertions establish update_playbook reach, not a graph coverage claim.
+Final formatter, diff check and workspace all-target Clippy passed (46.92s).
+ChannelSend service regression also passed 2/2 with UserSend; no independent
+review or final CI acceptance is inferred.

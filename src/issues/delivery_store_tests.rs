@@ -997,3 +997,190 @@ fn mixed_pinned_clarify_starts_preserve_atomic_wip_defense() {
         assert_eq!(store.playbook(first.number).unwrap(), first_book);
     }
 }
+
+/* REQ-060: retrying a failed developer step preserves another contributor's
+still-passed work, including its exclusion from independent review after restart. */
+#[test]
+fn retry_keeps_authors_of_other_passed_developer_steps() {
+    let dir = folder();
+    let mut store = IssueStore::open(dir.path()).unwrap();
+    let first = configured(&mut store);
+    let first_actor = first.assigned.clone().unwrap();
+    let second_actor = "claude:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let reviewer = "codex:cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    let mut workflow = store.playbook(first.number).unwrap().configuration;
+    workflow
+        .states
+        .iter_mut()
+        .find(|state| state.id == first.state)
+        .unwrap()
+        .rules = vec![crate::workflow::AssignRule {
+        field: crate::workflow::AssigneeField::Assigned,
+        roles: vec!["developer".into()],
+    }];
+    workflow.delivery[0].roles = vec!["developer".into()];
+    let mut another = workflow.delivery[0].clone();
+    another.id = "another".into();
+    workflow.delivery.push(another);
+    store
+        .save_workflow(1, workflow, &BTreeMap::new(), 3, &|_| true)
+        .unwrap();
+    store
+        .update_playbook(
+            first.number,
+            &Operation {
+                expected_version: 0,
+                action: Action::Adopt {
+                    configuration_version: 2,
+                },
+            },
+            &sender(&first),
+            "Adopt two developer steps",
+            4,
+        )
+        .unwrap();
+    bind_source(&mut store, &first);
+    let execute = |store: &mut IssueStore, issue: &Issue, step: &str, outcome| {
+        let (mut start, mut actor) = claim(store, issue, "developer");
+        actor.assignees.insert(
+            crate::workflow::AssigneeField::Assigned,
+            issue.assigned.clone().unwrap(),
+        );
+        if let Action::Start { step: target, .. } = &mut start.action {
+            *target = step.into();
+        }
+        store
+            .update_playbook(
+                issue.number,
+                &start,
+                &actor,
+                "Start developer contribution",
+                11,
+            )
+            .unwrap();
+        let book = store.playbook(issue.number).unwrap();
+        let execution = &book.steps.iter().find(|s| s.id == step).unwrap().execution;
+        let delivery::Execution::Running {
+            attempt_version, ..
+        } = execution
+        else {
+            panic!("expected running attempt");
+        };
+        store
+            .update_playbook(
+                issue.number,
+                &Operation {
+                    expected_version: book.version,
+                    action: Action::Complete {
+                        step: step.into(),
+                        attempt_version: *attempt_version,
+                        source_revision: "checked-source".into(),
+                        result: outcome,
+                        evidence: "Actual contributor evidence".into(),
+                    },
+                },
+                &actor,
+                "Complete developer contribution",
+                12,
+            )
+            .unwrap();
+        actor
+    };
+    execute(&mut store, &first, "inspect", delivery::Outcome::Pass);
+    let second = store
+        .edit_in(
+            first.number,
+            fields::Edit {
+                assigned: Some(Some(second_actor.into())),
+                note: "Assign independent remaining work".into(),
+                ..fields::Edit::default()
+            },
+            Who::User,
+            13,
+            &Roster::new([(second_actor.into(), Some("developer".into()))]),
+        )
+        .unwrap();
+    let actor = execute(&mut store, &second, "another", delivery::Outcome::NotPass);
+    let before = store.get(first.number).unwrap();
+    let book = store.playbook(first.number).unwrap();
+    let retained = book
+        .steps
+        .iter()
+        .find(|s| s.id == "inspect")
+        .unwrap()
+        .clone();
+    assert!(matches!(
+        retained.execution,
+        delivery::Execution::Passed { .. }
+    ));
+    assert!(before.independent_reviewer(reviewer));
+    store
+        .update_playbook(
+            first.number,
+            &Operation {
+                expected_version: book.version,
+                action: Action::Retry {
+                    step: "another".into(),
+                    reason: "Retry only failed work".into(),
+                },
+            },
+            &actor,
+            "Retry failed step",
+            14,
+        )
+        .unwrap();
+    let retried = store.get(first.number).unwrap();
+    assert_eq!(
+        retried.authorship, before.authorship,
+        "retry cannot erase a retained passed contributor"
+    );
+    assert_eq!(
+        store
+            .playbook(first.number)
+            .unwrap()
+            .steps
+            .iter()
+            .find(|s| s.id == "inspect")
+            .unwrap(),
+        &retained
+    );
+    execute(&mut store, &retried, "another", delivery::Outcome::Pass);
+    let complete = store.get(first.number).unwrap();
+    assert!(!complete.independent_reviewer(&first_actor));
+    assert!(!complete.independent_reviewer(second_actor));
+    assert!(complete.independent_reviewer(reviewer));
+    drop(store);
+    let restored = IssueStore::open(dir.path())
+        .unwrap()
+        .get(first.number)
+        .unwrap();
+    assert_eq!(restored.authorship, complete.authorship);
+    assert!(!restored.independent_reviewer(&first_actor));
+    assert!(!restored.independent_reviewer(second_actor));
+    let mut store = IssueStore::open(dir.path()).unwrap();
+    let mut configuration = store.playbook(first.number).unwrap().configuration;
+    configuration.delivery[0].label = "Updated inspection".into();
+    store
+        .save_workflow(2, configuration, &BTreeMap::new(), 20, &|_| true)
+        .unwrap();
+    let book = store.playbook(first.number).unwrap();
+    let adopted = store
+        .update_playbook(
+            first.number,
+            &Operation {
+                expected_version: book.version,
+                action: Action::Adopt {
+                    configuration_version: 3,
+                },
+            },
+            &sender(&restored),
+            "Adopt changed source configuration",
+            21,
+        )
+        .unwrap();
+    assert!(adopted.authorship.starts_with(&restored.authorship));
+    assert!(
+        !adopted.independent_reviewer(reviewer),
+        "adoption requires new current author proof"
+    );
+}

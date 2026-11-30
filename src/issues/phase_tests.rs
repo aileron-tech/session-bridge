@@ -298,3 +298,30 @@ fn authorship_attempt_ids_do_not_collide_with_history_positions() {
         issue.authorship.last().unwrap().attempt
     );
 }
+
+/* REQ-060: an administrator completing a developer phase is not evidence that
+its assignee performed the work; history stays readable without author proof. */
+#[test]
+fn admin_phase_completion_does_not_infer_developer_authorship() {
+    let developer = "codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let reviewer = "claude:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let issue = fixture("in-progress", developer);
+    let roster = Roster::new([(developer.into(), Some("developer".into()))]);
+    let next = apply_move_in(
+        &default_workflow(),
+        &issue,
+        &Mover::User,
+        change("review"),
+        2,
+        &MoveContext { roster: &roster },
+    )
+    .unwrap();
+    assert_eq!(next.state.as_str(), "review");
+    assert!(next.history.starts_with(&issue.history));
+    assert!(!next.independent_reviewer(reviewer));
+    assert!(!next.independent_reviewer(developer));
+    assert!(matches!(
+        next.authorship.last().unwrap().evidence,
+        authorship::Evidence::Unknown
+    ));
+}
