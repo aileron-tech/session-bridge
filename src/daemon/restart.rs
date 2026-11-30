@@ -111,7 +111,7 @@ impl Control {
         let Some(record) = record else {
             return Ok(Err(RestartRefusal::NoRecord));
         };
-        if !(proof.pid() > 1 && sessions.iter().filter(|s| s.pid == proof.pid()).count() == 1) {
+        if spawn::stop::is_shared(&proof, &sessions) {
             return Ok(Err(RestartRefusal::SharedProcess(target.name.clone())));
         }
         // A process that has just ended (discovery has not caught up yet,
@@ -119,7 +119,15 @@ impl Control {
         let Ok(line) = process::command_line(proof.pid()).await else {
             return Ok(Err(RestartRefusal::NotLive(target.name.clone())));
         };
-        if line.contains("app-server") {
+        if proof.is_client() {
+            // A Codex client of the app server is restarted by ending its own
+            // client (#82), only the resume of this thread; the new client
+            // resumes the same thread, so its turn is not stopped.
+            let thread = crate::domain::SessionId::parse(&target.session_id)?.id;
+            if !spawn::launch::is_client_of(&line, &self.codex, &thread) {
+                return Ok(Err(RestartRefusal::NoClient(target.name.clone())));
+            }
+        } else if line.contains("app-server") {
             return Ok(Err(RestartRefusal::AppServer(target.name.clone())));
         }
         Ok(Ok((target, record, proof)))

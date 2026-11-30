@@ -1395,6 +1395,89 @@ async fn the_user_restarts_a_started_session() {
     node.stop().await;
 }
 
+/* REQ-049: L-1 (#82): a launch record's client pid survives a bridge
+restart (read from launches.json), and a restart's new client takes it over
+at its claim; the record is written with the new pid. */
+#[tokio::test]
+async fn a_restart_claim_takes_over_the_client_pid() {
+    let mut node = Node::new("rc", None);
+    let home = node.home.path().to_path_buf();
+    let (tools, logs, work) = (
+        home.join("tools"),
+        home.join("logs"),
+        home.join("work").join("mono"),
+    );
+    for dir in [&tools, &logs, &work, &home.join(".codex/sessions")] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    node.env.extend([
+        (
+            "SESSION_BRIDGE_TERMINAL".into(),
+            script(&tools.join("terminal"), TERMINAL),
+        ),
+        (
+            "SESSION_BRIDGE_CODEX_BIN".into(),
+            script(&tools.join("codex"), CODEX),
+        ),
+        ("SB_TEST_LOGS".into(), logs.display().to_string()),
+    ]);
+    let _cleanup = Cleanup(tools.clone());
+    node.start().await;
+    let page = AdminPage::open(&node).await;
+    page.ok(serde_json::json!({"method": "save_role", "name": "qa", "prompt": "Test it."}))
+        .await;
+    page.ok(
+        serde_json::json!({"method": "spawn", "project": work, "agent": "codex", "role": "qa"}),
+    )
+    .await;
+    let codex = live(&node, "mono-qa-1").await;
+    let records = node.data().join("launches.json");
+    let client = |launches: &serde_json::Value| {
+        launches["sessions"][&codex.session_id]["client_pid"].as_u64()
+    };
+    let read =
+        || -> serde_json::Value { serde_json::from_slice(&fs::read(&records).unwrap()).unwrap() };
+    eventually("the launch record", async || {
+        read()["sessions"].get(&codex.session_id).map(|_| ())
+    })
+    .await;
+    let pid_of = async |page: &AdminPage| -> u32 {
+        page.ok(serde_json::json!({"method": "restart_preview", "session_id": codex.session_id}))
+            .await["pid"]
+            .as_u64()
+            .unwrap_or(0) as u32
+    };
+    let old = pid_of(&page).await;
+    assert_ne!(old, 0);
+    assert_eq!(client(&read()), None, "a plain start names no client");
+
+    // The record names a client of the session, as a start on the app
+    // server will (S3a), whose process has ended: a live one would make the
+    // session a client, which restarts only from S6 on. The bridge reads it
+    // from launches.json after a restart.
+    let mut ended = std::process::Command::new("true").spawn().unwrap();
+    let ended_pid = ended.id();
+    ended.wait().unwrap();
+    node.stop().await;
+    let mut launches = read();
+    launches["sessions"][&codex.session_id]["client_pid"] = ended_pid.into();
+    fs::write(&records, launches.to_string()).unwrap();
+    node.start().await;
+    let page = AdminPage::open(&node).await;
+    live(&node, "mono-qa-1").await;
+    page.ok(serde_json::json!({"method": "user_restart", "session_id": codex.session_id, "pid": old, "role": "qa"})).await;
+    let new = eventually("the new client claimed", async || {
+        let now = client(&read())? as u32;
+        (now != ended_pid).then_some(now)
+    })
+    .await;
+    // The record now names a live client, so from S5 on the session is
+    // that client's and its restart waits for S6; the new client runs.
+    assert!(discovery::is_alive(new), "the new client runs");
+    live(&node, "mono-qa-1").await;
+    node.stop().await;
+}
+
 /* REQ-049: AC-7, M-1, M-2: while a restarted session is away its messages
 wait as "<name> is restarting" and the listing shows it restarting; once
 it is back they are no longer held for the restart; a restart that does

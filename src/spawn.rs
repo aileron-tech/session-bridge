@@ -840,6 +840,12 @@ fn extra_flags(agent: Agent, line: &str, choice: &RunChoice) -> Result<Vec<Strin
     Ok(extra)
 }
 
+/// Whether a Codex start runs on the user's app server (`--remote`): the
+/// one decision [`run_args`] and the claim share (REQ-041, #82 B-2).
+pub fn runs_remote(settings: &SpawnSettings, by_user: bool, app_server: bool) -> bool {
+    app_server && (!by_user || settings.codex.remote)
+}
+
 /// The arguments before a session's own (name and first prompt): the flags
 /// that keep it connected to the bridge and away from interactive questions
 /// (always), then the chosen model and effort (always, REQ-045), then, for a
@@ -874,7 +880,7 @@ pub fn run_args(
             // On the user's Codex app server, where the bridge can queue to,
             // wake and steer the session; plain codex when there is none or
             // the user turned it off for sessions they start (REQ-041).
-            if app_server && (!by_user || settings.codex.remote) {
+            if runs_remote(settings, by_user, app_server) {
                 args.extend(words(&["--remote", "unix://"]));
             }
             args.extend(choice_flags(choice));
@@ -1100,6 +1106,11 @@ pub struct SessionNames {
     /// Launch records of sessions just bound, for `launches.json` (REQ-049).
     #[serde(skip)]
     pub bound_records: Vec<(String, launch::LaunchRecord)>,
+    /// Names claimed for a Codex thread the bridge creates (#82 B-1): taken
+    /// from the claim until the session is listed under the name, or until
+    /// [`BIND_WINDOW_SECS`] pass. Name to claim time (Unix seconds).
+    #[serde(skip)]
+    pub claimed: BTreeMap<String, u64>,
 }
 
 /// A launched process waiting to be seen as its session.
@@ -1112,6 +1123,17 @@ pub struct Launched {
     pub record: Option<Box<launch::LaunchRecord>>,
 }
 
+/// Why a claim that reserved a name for a Codex thread failed (#82).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimFailure {
+    /// The app server made no usable thread.
+    NoThread,
+    /// The app server made and named the thread; the bridge could not
+    /// record it. The thread stays, unbound (OQ-3), and is listed under
+    /// its Codex name, the start's.
+    ThreadMade,
+}
+
 /// How long a session under a launched process (not the process itself) may
 /// take to appear and still take its name; after that, a session started
 /// under it (for example from the agent's own shell) does not inherit it.
@@ -1120,7 +1142,22 @@ impl SessionNames {
     /// The names of launched processes not yet seen as their session: taken
     /// for a new start as much as a listed session's (REQ-028).
     pub fn unbound(&self) -> impl Iterator<Item = &str> {
-        self.pids.values().map(|l| l.name.as_str())
+        self.pids
+            .values()
+            .map(|l| l.name.as_str())
+            .chain(self.claimed.keys().map(String::as_str))
+    }
+    /// Ends the reservation of `name` after its claim failed: at once when
+    /// no thread was made; when one was, only once that thread is listed
+    /// under the name or the bind window ends ([`Self::apply`]), so no
+    /// start in between takes the name twice (#82 OQ-3).
+    pub fn claim_failed(&mut self, name: &str, failure: ClaimFailure) {
+        match failure {
+            ClaimFailure::NoThread => {
+                self.claimed.remove(name);
+            }
+            ClaimFailure::ThreadMade => {}
+        }
     }
     /// Names `sessions` (parents only), binding launched processes: a
     /// session whose own process is the launched one (the launch execs the
@@ -1161,6 +1198,12 @@ impl SessionNames {
                 session.name.clone_from(name);
             }
         }
+        // A name claimed for a Codex thread is the listing's once its
+        // session is listed under it; unlisted, it ends with the window.
+        let listed: Vec<&str> = sessions.iter().map(|s| s.name.as_str()).collect();
+        self.claimed.retain(|name, at| {
+            !listed.contains(&name.as_str()) && now.saturating_sub(*at) < BIND_WINDOW_SECS
+        });
         bound
     }
 }
