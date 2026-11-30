@@ -138,6 +138,9 @@ pub enum RestartRefusal {
     Stale(String),
     #[error("{0} did not exit within 10 s; nothing else was changed")]
     DidNotExit(String),
+    /// REQ-057: the same text as a refused close.
+    #[error(transparent)]
+    HoldsRoot(#[from] super::stop::HoldsRoot),
 }
 
 /// Whether a listed local session can be restarted, from what a listing
@@ -155,6 +158,16 @@ pub fn listed_restart(
         return Err(RestartRefusal::SharedProcess(name.to_owned()));
     }
     Ok(())
+}
+
+/// The listed restart view of a session that holds root (REQ-057, N-4):
+/// marked, refused with the one text, never offered. Pure.
+pub fn root_view(name: &str) -> crate::discovery::RestartView {
+    crate::discovery::RestartView {
+        ok: None,
+        refused: Some(RestartRefusal::from(super::stop::HoldsRoot(name.to_owned())).to_string()),
+        holds_root: Some(true),
+    }
 }
 
 /// How long a restarting session is away, not ended (M-1): the claim window.

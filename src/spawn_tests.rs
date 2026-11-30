@@ -53,16 +53,32 @@ fn names_sessions_by_project_role_and_count() {
     }
 }
 
-/* REQ-028: The user starts and closes any session; a root session starts
-non-root sessions in its own project, below the limit, and closes non-root
-sessions there; other sessions do neither. */
+/// A session's process that holds no root, as the close check gets it.
+fn not_root(pid: u32) -> Result<stop::Stoppable, stop::HoldsRoot> {
+    let book = crate::roles::RoleBook::default().with_root();
+    stop::stoppable(
+        &book,
+        &SessionNames::default(),
+        &session("claude:x", pid, "session"),
+    )
+}
+
+/* REQ-028: The user starts any session and closes any session that holds no
+root; a root session starts non-root sessions in its own project, below the
+limit, and closes non-root sessions there; other sessions do neither.
+REQ-057 supersedes "the user closes a root session". */
 #[test]
 fn only_root_sessions_manage_sessions_and_never_root() {
     assert_eq!(may_spawn(Caller::User, "mono", "root", 50), Ok(()));
-    assert_eq!(may_close(Caller::User, "mono", Some("root")), Ok(()));
+    assert_eq!(
+        may_close(Caller::User, "mono", not_root(41)),
+        not_root(41).map_err(SpawnError::from)
+    );
     assert_eq!(may_spawn(ROOT_IN_MONO, "mono", "reviewer", 2), Ok(()));
-    assert_eq!(may_close(ROOT_IN_MONO, "mono", Some("reviewer")), Ok(()));
-    assert_eq!(may_close(ROOT_IN_MONO, "mono", None), Ok(()));
+    assert_eq!(
+        may_close(ROOT_IN_MONO, "mono", not_root(41)).map(|s| s.pid()),
+        Ok(41)
+    );
     assert_eq!(
         may_spawn(ROOT_IN_MONO, "mono", "ROOT", 2),
         Err(SpawnError::RootRole)
@@ -82,11 +98,7 @@ fn only_root_sessions_manage_sessions_and_never_root() {
         Err(SpawnError::TooMany("mono".into(), 16))
     );
     assert_eq!(
-        may_close(ROOT_IN_MONO, "mono", Some("root")),
-        Err(SpawnError::CloseRoot)
-    );
-    assert_eq!(
-        may_close(ROOT_IN_MONO, "other", None),
+        may_close(ROOT_IN_MONO, "other", not_root(41)),
         Err(SpawnError::OtherProject)
     );
     for role in [None, Some("reviewer")] {
@@ -98,7 +110,10 @@ fn only_root_sessions_manage_sessions_and_never_root() {
             may_spawn(caller, "mono", "reviewer", 0),
             Err(SpawnError::NotRoot)
         );
-        assert_eq!(may_close(caller, "mono", None), Err(SpawnError::NotRoot));
+        assert_eq!(
+            may_close(caller, "mono", not_root(41)),
+            Err(SpawnError::NotRoot)
+        );
     }
 }
 
@@ -422,6 +437,101 @@ fn root_follows_the_session_not_its_name() {
         .insert("codex:s".into(), "mono-root-1".into());
     assert!(holds_root(&spawned, &names, "codex:s", "mono-root-1"));
     assert!(!holds_root(&spawned, &names, "claude:other", "mono-root-1"));
+}
+
+/// A root holder by id (`boss`, given root by the user) and one by its
+/// launch (`mono-root-1`, started as that name), with their names.
+fn root_holders() -> (crate::roles::RoleBook, SessionNames) {
+    let book = crate::roles::RoleBook::default()
+        .with_root()
+        .assign_session("claude:a", "boss", Some("root"))
+        .unwrap()
+        .assign("mono-root-1", Some("root"))
+        .unwrap();
+    let mut names = SessionNames::default();
+    names
+        .sessions
+        .insert("codex:s".into(), "mono-root-1".into());
+    (book, names)
+}
+
+fn named(id: &str, name: &str, pid: u32) -> crate::discovery::Session {
+    crate::discovery::Session {
+        name: name.into(),
+        ..session(id, pid, "session")
+    }
+}
+
+/* REQ-057: AC-4: the proof that a process may be ended is refused for a
+session that holds root, by id or by its launch, with the one text; a session
+that only took a root session's name, or holds no root, gets it with its own
+pid. */
+#[test]
+fn only_a_session_without_root_is_stoppable() {
+    let (book, names) = root_holders();
+    for (id, name) in [("claude:a", "boss"), ("codex:s", "mono-root-1")] {
+        let refused = stop::stoppable(&book, &names, &named(id, name, 41));
+        assert_eq!(refused, Err(stop::HoldsRoot(name.into())), "{name}");
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            format!("{name} holds root; the bridge does not close or restart it")
+        );
+    }
+    for (id, name) in [
+        ("claude:impostor", "boss"),
+        ("claude:a", "renamed"),
+        ("claude:other", "mono-root-1"),
+        ("claude:b", "mono-qa-1"),
+    ] {
+        let proof = stop::stoppable(&book, &names, &named(id, name, 42));
+        assert_eq!(proof.map(|p| p.pid()), Ok(42), "{id} {name}");
+    }
+}
+
+/* REQ-057: AC-1: closing a session that holds root is refused first, for
+every caller: the user (page, CLI), a root session of the same project, a
+root session of another project and a session without root, each with the
+text naming the session; a name-taker is closed as before. */
+#[test]
+fn nobody_closes_a_session_that_holds_root() {
+    let (book, names) = root_holders();
+    let callers = [
+        Caller::User,
+        ROOT_IN_MONO,
+        Caller::Session {
+            role: Some("root"),
+            project: "other",
+        },
+        Caller::Session {
+            role: Some("reviewer"),
+            project: "mono",
+        },
+    ];
+    for caller in callers {
+        for (id, name) in [("claude:a", "boss"), ("codex:s", "mono-root-1")] {
+            let target = stop::stoppable(&book, &names, &named(id, name, 41));
+            let refused = may_close(caller, "mono", target);
+            assert_eq!(
+                refused,
+                Err(SpawnError::HoldsRoot(stop::HoldsRoot(name.into()))),
+                "{caller:?} {name}"
+            );
+            assert_eq!(
+                refused.unwrap_err().to_string(),
+                format!("{name} holds root; the bridge does not close or restart it")
+            );
+        }
+    }
+    let impostor = stop::stoppable(&book, &names, &named("claude:impostor", "boss", 43));
+    assert_eq!(
+        may_close(Caller::User, "mono", impostor).map(|p| p.pid()),
+        Ok(43)
+    );
+    let impostor = stop::stoppable(&book, &names, &named("claude:impostor", "boss", 43));
+    assert_eq!(
+        may_close(ROOT_IN_MONO, "mono", impostor).map(|p| p.pid()),
+        Ok(43)
+    );
 }
 
 /* REQ-028: Without a saved choice, new sessions open in iTerm2 when it is
