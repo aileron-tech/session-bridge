@@ -171,3 +171,19 @@ Original CI errors are preserved in .wingbox/128-verification/migration-correcti
 Admin tests 11/11 and phone allow tests 17/17 passed; formatting and locked
 all-target workspace Clippy with warnings denied passed. No production decoding
 rule was relaxed to make the checks pass.
+
+
+## Issue #128 / Release #120: preserve unresolved legacy migration access
+
+The new two-slot migration test failed at runtime (exit 101) because distinct raw
+display names were treated as trustworthy conflicting identities. Migration now
+keeps an unresolved declared slot unassigned and retains raw history, while
+conflicting exact native IDs still roll back schema and data atomically. The
+previous conflict fixture's display names were incorrect evidence of identity;
+its fixture now uses two different native IDs with rollback assertions unchanged.
+Both original fixture and failure log remain in the migration-correction evidence.
+Assignment migration tests passed 6/6, including two unresolved/mixed scenarios,
+reopen/readback and exact-identity conflict rollback. Formatting, locked all-target
+workspace Clippy -D warnings and diff checks passed. Current revision-scoped
+independence and clean-home default-role service acceptance are separate open
+items; these results do not establish them.

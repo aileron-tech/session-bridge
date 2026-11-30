@@ -35,16 +35,22 @@ fn selected(issue: &Issue, workflow: &Workflow) -> Result<Option<String>, StoreE
         })
         .filter(|value| !value.is_empty())
         .collect();
-    if values.len() > 1 {
+    let identities: std::collections::BTreeSet<_> = values
+        .iter()
+        .copied()
+        .filter(|value| stable(value))
+        .collect();
+    if identities.len() > 1 {
         return Err(error(format!(
             "Issue #{} has conflicting explicit assignment slots; migration changed nothing",
             issue.number
         )));
     }
-    Ok(values
-        .first()
-        .filter(|value| stable(value))
-        .map(|value| (*value).to_owned()))
+    // An unresolved declared slot cannot be repaired by another slot or roster.
+    if identities.len() != values.len() {
+        return Ok(None);
+    }
+    Ok(identities.first().map(|value| (*value).to_owned()))
 }
 
 pub(super) fn migrate(db: &Connection, from: i64) -> Result<(), StoreError> {

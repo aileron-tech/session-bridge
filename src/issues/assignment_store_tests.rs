@@ -129,12 +129,46 @@ fn migration_never_binds_ruleless_or_display_name_assignments() {
 }
 
 #[test]
+fn unresolved_declared_slots_preserve_readable_migration() {
+    /* REQ-060: unresolved legacy slots are audit, not evidence of identity conflict. */
+    for (owner, reviewer) in [
+        ("developer-1", "reviewer-1"),
+        ("codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "reviewer-1"),
+    ] {
+        let (dir, db) = legacy(
+            pinned(&[AssigneeField::Owner, AssigneeField::Reviewer]),
+            owner,
+            reviewer,
+        );
+        let old_events: i64 = db
+            .query_row("SELECT COUNT(*) FROM delivery_events", [], |r| r.get(0))
+            .unwrap();
+        drop(db);
+        let store =
+            IssueStore::open(dir.path()).expect("unresolved names must not block history access");
+        let issue = store.get(1).unwrap();
+        assert_eq!(issue.assigned, None);
+        assert_eq!(issue.owner.as_deref(), Some(owner));
+        assert_eq!(issue.reviewer.as_deref(), Some(reviewer));
+        assert_eq!(issue.state.as_str(), "review");
+        drop(store);
+        let reopened = IssueStore::open(dir.path()).unwrap();
+        assert_eq!(reopened.get(1).unwrap(), issue);
+        let db = Connection::open(dir.path().join(FILE)).unwrap();
+        let events: i64 = db
+            .query_row("SELECT COUNT(*) FROM delivery_events", [], |r| r.get(0))
+            .unwrap();
+        assert!(events >= old_events, "migration must retain old evidence");
+    }
+}
+
+#[test]
 fn conflicting_slots_roll_back_schema_and_all_rows() {
     /* REQ-060: failed migration is atomic, including user_version. */
     let (dir, db) = legacy(
         pinned(&[AssigneeField::Owner, AssigneeField::Reviewer]),
-        "developer-1",
-        "reviewer-1",
+        "codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "codex:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
     );
     drop(db);
     assert!(IssueStore::open(dir.path()).is_err());
