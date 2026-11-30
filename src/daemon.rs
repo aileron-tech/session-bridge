@@ -37,6 +37,7 @@ use uuid::Uuid;
 
 mod attachments;
 mod channel;
+mod delivery;
 mod editing;
 mod issues;
 mod kickoff;
@@ -256,6 +257,7 @@ impl Control {
             Request::Workflow { .. }
                 | Request::WorkflowCheck { .. }
                 | Request::UserSaveWorkflow { .. }
+                | Request::UserUpdatePlaybook { .. }
         ) {
             return Reply::Error {
                 message: "Only the admin page reads, checks and saves a workflow".into(),
@@ -859,6 +861,7 @@ impl Control {
             | Request::Workflow { .. }
             | Request::WorkflowCheck { .. }
             | Request::UserSaveWorkflow { .. }
+            | Request::UserUpdatePlaybook { .. }
             | Request::UserSetProjectGoal { .. }) => self.issue_call(request).await?,
             request @ (Request::CreateRequirement { .. }
             | Request::UpdateRequirement { .. }
@@ -1596,6 +1599,7 @@ pub async fn run(config: Config) -> Result<()> {
     }
     tokio::spawn(control.clone().wake_codex_queues());
     tokio::spawn(control.clone().sweep_attachments());
+    tokio::spawn(control.clone().deliver_playbooks());
     if let Err(e) = control.sync_tunnels().await {
         eprintln!("SSH tunnels did not start: {e:#}");
     }
@@ -2531,6 +2535,7 @@ impl Bridge {
             | Request::Workflow { .. }
             | Request::WorkflowCheck { .. }
             | Request::UserSaveWorkflow { .. }
+            | Request::UserUpdatePlaybook { .. }
             | Request::UserSetProjectGoal { .. }
             | Request::CreateRequirement { .. }
             | Request::UpdateRequirement { .. }

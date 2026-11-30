@@ -14,6 +14,33 @@ Keep durable pending messages across service restarts. Never resend a message
 whose delivery is uncertain automatically. Never launch a second agent for an
 existing session. Keep source and runtime data separate. Append changes to LOG.md.
 
+## Execution and blockers
+
+For user-authorized work, proceed with implementation and verification. Review
+findings are work to resolve, not a requirement to obtain another permission
+or review-stage grant. Do not stop after a fixed number of correction rounds.
+Do not wait for PM permission, a draft requirement status, a design hash verdict,
+or an unchanged status report before doing independently executable work.
+
+When a check is demonstrably wrong, document the source-backed contradiction
+and correct the check as a separate change without another permission wait.
+Preserve the behavior being verified; do not weaken assertions, delete failing
+checks or convert failures to passes merely to accept an implementation.
+Rerun affected checks, including lint, after a relevant correction; fixed
+per-session run limits do not prevent verification. Avoid unchanged reruns.
+
+A failed check blocks only the steps that depend on its result. Record the
+failure and continue independent checks. Preserve the aggregate failure until
+it is resolved; never relabel unrun checks as passed. Serialize heavy builds
+when an actual competing job is running, without an idle reservation or a
+separate permission gate. Use source-bound verification evidence.
+
+Communicate handoffs directly to the assigned next agent in the delivery chain.
+Do not broadcast, fan out status messages, or revive a superseded blocker from
+a delayed message. Missing recipients and uncertain delivery are explicit
+routing states, not reasons to stop unrelated work. User approval requirements
+for external or irreversible actions and unresolved approval holds still apply.
+
 ## Changelog
 
 Default: every change a user of the bridge can observe (a command, a tool, an

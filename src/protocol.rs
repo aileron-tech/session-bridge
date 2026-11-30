@@ -507,6 +507,8 @@ pub enum Request {
         sender: String,
         number: u32,
         #[serde(default)]
+        playbook: Option<crate::delivery::Operation>,
+        #[serde(default)]
         title: Option<String>,
         #[serde(default)]
         criteria: Option<Vec<String>>,
@@ -641,6 +643,13 @@ pub enum Request {
         #[serde(default)]
         criteria: Vec<String>,
         #[serde(default)]
+        note: String,
+    },
+    /// Authenticated admin playbook operations; never available to agent callers.
+    UserUpdatePlaybook {
+        project: std::path::PathBuf,
+        number: u32,
+        operation: crate::delivery::Operation,
         note: String,
     },
     /// A project's issue workflow with its version (REQ-048); admin page.
@@ -1059,6 +1068,7 @@ pub enum Reply {
     /// (0 while REQ-043's default applies), `counts` the issues per state.
     Workflow {
         workflow: crate::workflow::Workflow,
+        default_workflow: crate::workflow::Workflow,
         version: u64,
         default: bool,
         counts: std::collections::BTreeMap<crate::workflow::StateId, usize>,

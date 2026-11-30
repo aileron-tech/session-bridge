@@ -532,6 +532,36 @@ moved issue gets one `workflow` entry in its history. `show_issue` and the
 board list the moves an issue can make (`moves`, with what each needs), and
 `list_issues` lists the open states by default.
 
+Project cards open **Configure workflow**. Select a stage or arrow in the SVG
+editor to edit its properties; the tables provide the same controls by keyboard.
+Add delivery checks to a stage, choose owner/reviewer/QA owner, and name any
+prerequisites in that stage. Save creates a project override; **Use default**
+previews the built-in workflow before an explicit save.
+
+Each issue snapshots its configured delivery plan. `show_issue` includes its
+playbook version, source revision, ready steps, audit events and handoff states.
+Use `update_issue` with a `playbook` operation and `expected_version` to bind a
+revision, start a ready check, report its result or record a blocker. Start
+carries the exact assigned session id, configuration version, source revision
+and generation; completion also carries the returned attempt version. Read the
+current issue after a conflict. A transport receipt never completes a check.
+Independent checks remain ready when another branch fails.
+
+Only the admin page releases approval holds, interrupts abandoned attempts,
+skips optional checks or adopts the selected configuration. Revision changes
+and adoption invalidate old evidence while preserving unresolved approval holds
+and history. Required checks guard forward moves and release. Configured issues
+keep their pinned workflow; incompatible state-removal mappings refuse until
+explicit adoption. Legacy empty plans keep the existing workflow-save behavior.
+
+Playbooks live in the project's `issues.db`. Readable derived exports are in
+`<project-home>/issues/<number>/playbook.json` and `events.jsonl`; they are never
+imported as authority. An export failure is shown on the issue and a later read
+regenerates it. Pipeline handoffs are durable direct messages to the exact
+assigned next agent, never broadcasts. Missing targets are visible as unresolved
+handoffs. A send with uncertain delivery requires inspection and is not resent
+automatically.
+
 A release is an issue of kind `release` with a version (`create_issue`
 with `kind: "release"` and `version`, or on the admin page's Issues
 tab), created and moved only by a release manager: a session acting as

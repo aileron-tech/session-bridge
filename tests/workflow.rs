@@ -426,8 +426,10 @@ async fn the_user_sets_the_workflow_and_moves_follow_it() {
     drop((reviewer_process, impostor_process));
 }
 
+/* REQ-059: ordinary assignment remains compatible with optional playbook operations. */
 fn assign(sender: &str, number: u32, reviewer: &str, next_step: Option<&str>) -> Request {
     Request::UpdateIssue {
+        playbook: None,
         sender: sender.into(),
         number,
         title: None,
@@ -638,4 +640,183 @@ async fn assignment_rules_bind_moves_and_edits() {
     );
     node.stop().await;
     drop(reviewer_process);
+}
+
+/* REQ-059: real admin/control boundaries persist delivery, reject wrong-agent
+claims and old attempts, preserve approval holds, and address handoffs once. */
+#[tokio::test]
+async fn delivery_claims_are_exact_and_survive_restart() {
+    let mut node = Node::new("delivery", None);
+    let folder = node.home.path().join("work/shop");
+    fs::create_dir_all(&folder).unwrap();
+    let sockets = tempfile::Builder::new()
+        .prefix("sb-delivery-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let dev_path = sockets.path().join("dev.sock");
+    let reviewer_path = sockets.path().join("reviewer.sock");
+    let _dev_inbox = UnixListener::bind(&dev_path).unwrap();
+    let _reviewer_inbox = UnixListener::bind(&reviewer_path).unwrap();
+    for path in [&dev_path, &reviewer_path] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let peer = Command::new("/bin/sleep")
+        .arg("300")
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let dev = record(
+        &node,
+        "dev.json",
+        std::process::id(),
+        DEV,
+        &folder,
+        &dev_path,
+    );
+    let reviewer = record(
+        &node,
+        "reviewer.json",
+        peer.id().unwrap(),
+        REVIEWER,
+        &folder,
+        &reviewer_path,
+    );
+    node.start().await;
+    for id in [&dev, &reviewer] {
+        eventually("delivery session", async || {
+            is_live(&node, id).await.then_some(())
+        })
+        .await;
+    }
+    let page = AdminPage::open(&node).await;
+    let read = page.ok(json!({"method":"workflow","project":folder})).await;
+    let mut workflow = read["workflow"].clone();
+    workflow["delivery"] = json!([
+        {"id":"build","label":"Build","state":"in-progress","assignee":"owner"},
+        {"id":"inspect","label":"Inspect","state":"in-progress","assignee":"reviewer","depends_on":["build"]}
+    ]);
+    page.ok(
+        json!({"method":"user_save_workflow","project":folder,"version":0,"workflow":workflow}),
+    )
+    .await;
+    let other = node.home.path().join("work/other-project");
+    fs::create_dir_all(&other).unwrap();
+    let unchanged = page.ok(json!({"method":"workflow","project":other})).await;
+    assert_eq!(unchanged["default"], true);
+    assert!(unchanged["workflow"].get("delivery").is_none());
+    let mut creating = create(&dev, "Delivery");
+    if let Request::CreateIssue { reviewer, .. } = &mut creating {
+        *reviewer = Some(REVIEWER.into());
+    }
+    let issue = shown(node.rpc(creating).await);
+    let number = issue["number"].as_u64().unwrap() as u32;
+    let issue = shown(
+        node.rpc(moving(&dev, number, "in-progress", None, ""))
+            .await,
+    );
+    let update = |sender: &str, operation: Value| {
+        serde_json::from_value::<Request>(json!({
+        "method":"update_issue","sender":sender,"number":number,"playbook":operation,"note":"delivery verification"
+    })).unwrap()
+    };
+    let issue=shown(node.rpc(update(&dev,json!({"action":"set_revision","revision":"source-a","expected_version":issue["playbook"]["version"]}))).await);
+    let claim = json!({"action":"start","step":"build","expected_version":issue["playbook"]["version"],
+        "generation":issue["playbook"]["generation"],"configuration_version":issue["playbook"]["configuration_version"],
+        "source_revision":"source-a","target_session_id":dev});
+    assert!(error(node.rpc(update(&reviewer, claim.clone())).await).contains("assigned"));
+    let running = shown(node.rpc(update(&dev, claim)).await);
+    let attempt = running["playbook"]["steps"][0]["execution"]["attempt_version"].clone();
+    let held=shown(node.rpc(update(&dev,json!({"action":"block","step":"build","attempt_version":attempt,
+        "kind":"approval","reason":"Need user decision","expected_version":running["playbook"]["version"]}))).await);
+    let held=shown(node.rpc(update(&dev,json!({"action":"set_revision","revision":"source-b","expected_version":held["playbook"]["version"]}))).await);
+    assert!(held["playbook"]["steps"][0]["approval_hold"].is_string());
+    assert!(held["ready_steps"].as_array().is_none_or(|a| a.is_empty()));
+    node.stop().await;
+    node.start().await;
+    eventually("restarted delivery session", async || {
+        is_live(&node, &dev).await.then_some(())
+    })
+    .await;
+    let saved = shown(
+        node.rpc(Request::ShowIssue {
+            sender: dev.clone(),
+            number,
+        })
+        .await,
+    );
+    assert_eq!(saved["playbook"], held["playbook"]);
+    let page = AdminPage::open(&node).await;
+    let release=page.ok(json!({"method":"user_update_playbook","project":folder,"number":number,
+        "operation":{"action":"release_hold","step":"build","expected_version":saved["playbook"]["version"]},"note":"User releases hold"})).await;
+    let version = &release["issue"]["playbook"]["version"];
+    let released = if version.is_null() {
+        &release
+    } else {
+        &release["issue"]
+    };
+    let operation = json!({"action":"start","step":"build","expected_version":released["playbook"]["version"],
+        "generation":released["playbook"]["generation"],"configuration_version":released["playbook"]["configuration_version"],
+        "source_revision":"source-b","target_session_id":dev});
+    let running = shown(node.rpc(update(&dev, operation)).await);
+    let current_attempt = running["playbook"]["steps"][0]["execution"]["attempt_version"].clone();
+    let complete = |attempt: Value| {
+        json!({"action":"complete","step":"build","attempt_version":attempt,
+        "source_revision":"source-b","expected_version":running["playbook"]["version"],"result":"pass","evidence":"Verified build"})
+    };
+    assert!(error(node.rpc(update(&dev, complete(attempt))).await).contains("attempt"));
+    let done = shown(node.rpc(update(&dev, complete(current_attempt))).await);
+    assert_eq!(done["ready_steps"], json!(["inspect"]));
+    assert_eq!(done["handoffs"].as_array().unwrap().len(), 1);
+    assert_eq!(done["handoffs"][0]["target"], reviewer);
+    eventually("one addressed pipeline message", async || {
+        let status = node.rpc(Request::Status).await;
+        if let Reply::Status { messages, .. } = status {
+            let handoffs: Vec<_> = messages
+                .iter()
+                .filter(|m| m.sender.to_string() == dev)
+                .collect();
+            if handoffs.is_empty() {
+                return None;
+            }
+            assert_eq!(handoffs.len(), 1, "pipeline must not broadcast");
+            assert_eq!(handoffs[0].recipient.to_string(), reviewer);
+            return Some(());
+        }
+        None
+    })
+    .await;
+    let forbidden:Request=serde_json::from_value(json!({"method":"user_update_playbook","project":folder,"number":number,
+        "operation":{"action":"release_hold","step":"build","expected_version":0},"note":"Forbidden socket admin"})).unwrap();
+    assert!(error(node.rpc(forbidden).await).contains("admin"));
+    node.stop().await;
+}
+
+/* REQ-059: approval holds remain authoritative for arbitrary valid revisions
+and reasons across evidence invalidation and serialization. */
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(64))]
+    #[test]
+    fn revision_reset_preserves_approval_hold(revision in "[a-z][a-z0-9]{0,20}", reason in "[a-zA-Z0-9 ]{1,40}") {
+        use session_bridge::delivery::{self, Action, Actor, BlockerKind, Context, Operation};
+        use session_bridge::workflow::{AssigneeField, StateId};
+        let mut config=session_bridge::workflow::default_workflow();
+        config.delivery.push(delivery::Step {
+            id:"check".into(),label:"Check".into(),state:StateId::parse("in-progress").unwrap(),
+            roles:Vec::new(),depends_on:Vec::new(),required:true,independent_of_owner:false,assignee:AssigneeField::Owner,
+        });
+        let context=Context {
+            actor:Actor::Session{id:"claude:dev".into(),name:"dev".into(),roles:Vec::new()},
+            state:StateId::parse("in-progress").unwrap(),owner_session:Some("claude:dev".into()),
+            assignees:std::collections::BTreeMap::from([(AssigneeField::Owner,"claude:dev".into())]),can_work:true,
+        };
+        let book=delivery::initialize(config,1,0);
+        let book=delivery::apply(&book,&Operation{expected_version:0,action:Action::SetRevision{revision:revision.clone()}},&context,"bind",1).unwrap();
+        let reason=format!("Approval: {reason}");
+        let held=delivery::apply(&book,&Operation{expected_version:book.version,action:Action::Block{step:"check".into(),attempt_version:None,kind:BlockerKind::Approval,reason:reason.clone()}},&context,"hold",2).unwrap();
+        let changed=delivery::apply(&held,&Operation{expected_version:held.version,action:Action::SetRevision{revision:format!("next-{revision}")}},&context,"change",3).unwrap();
+        let restored:delivery::Playbook=serde_json::from_slice(&serde_json::to_vec(&changed).unwrap()).unwrap();
+        proptest::prop_assert_eq!(restored.steps[0].approval_hold.as_ref(),Some(&reason));
+        proptest::prop_assert!(delivery::ready_steps(&restored,&context.state).is_empty());
+        proptest::prop_assert_eq!(restored,changed);
+    }
 }

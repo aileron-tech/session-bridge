@@ -122,15 +122,121 @@ fn refusal(e: Refusal) -> anyhow::Error {
     anyhow::anyhow!("{e}")
 }
 fn view(store: &IssueStore, issue: crate::issues::Issue) -> Result<IssueView> {
-    let workflow = store.workflow().map_err(refusal)?;
+    let workflow = store.workflow_for_issue(issue.number).map_err(refusal)?;
     let all = store.all().map_err(refusal)?;
-    let state_of = |n: u32| board::state_of(&all, n);
-    let blocked = board::is_blocked(&workflow, &issue, &state_of);
-    let release_status = release::status(&workflow, &issue, &all);
+    let snapshots = store.workflow_snapshots().map_err(refusal)?;
+    let workflow_for = |i: &crate::issues::Issue| snapshots.get(&i.number).unwrap_or(&workflow);
+    let blocked = board::is_blocked_with(&issue, &all, &workflow_for);
+    let books = delivery_books(store, &all)?;
+    let release_status = release::status_with(&workflow, &issue, &all, &workflow_for, &|i| {
+        delivery_ready(&books, i)
+    });
+    let playbook = if issue.kind == Kind::Issue {
+        Some(Box::new(store.playbook(issue.number).map_err(refusal)?))
+    } else {
+        None
+    };
+    let ready_steps = playbook
+        .as_ref()
+        .map_or_else(Vec::new, |p| crate::delivery::ready_steps(p, &issue.state));
+    let export_warning = if playbook.is_some() {
+        store.export_playbook(issue.number).err().map(|e| {
+            format!(
+                "Playbook is committed; export failed: {e}. Read the issue again to regenerate."
+            )
+        })
+    } else {
+        None
+    };
+    let handoffs = if playbook.is_some() {
+        store.handoffs(issue.number).map_err(refusal)?
+    } else {
+        Vec::new()
+    };
     Ok(IssueView {
+        handoffs,
+        playbook,
+        ready_steps,
+        export_warning,
         release_status,
         ..IssueView::new(&workflow, issue, blocked)
     })
+}
+
+fn delivery_books(
+    store: &IssueStore,
+    issues: &[crate::issues::Issue],
+) -> Result<BTreeMap<u32, crate::delivery::Playbook>> {
+    issues
+        .iter()
+        .filter(|i| i.kind == Kind::Issue)
+        .map(|i| Ok((i.number, store.playbook(i.number).map_err(refusal)?)))
+        .collect()
+}
+fn delivery_ready(
+    books: &BTreeMap<u32, crate::delivery::Playbook>,
+    issue: &crate::issues::Issue,
+) -> bool {
+    books.get(&issue.number).is_some_and(|book| {
+        book.configuration
+            .release_state()
+            .is_some_and(|to| crate::delivery::check_move(book, &issue.state, to).is_ok())
+    })
+}
+fn release_rows(
+    store: &IssueStore,
+    workflow: &Workflow,
+    issues: &[crate::issues::Issue],
+    include_final: bool,
+) -> Result<Vec<ReleaseRow>> {
+    let books = delivery_books(store, issues)?;
+    Ok(ReleaseRow::all_with(
+        workflow,
+        issues,
+        include_final,
+        &|i| {
+            books
+                .get(&i.number)
+                .map(|b| &b.configuration)
+                .unwrap_or(workflow)
+        },
+        &|i| delivery_ready(&books, i),
+    ))
+}
+
+pub(super) fn delivery_context(
+    issue: &crate::issues::Issue,
+    actor: crate::delivery::Actor,
+    live: &[Session],
+    folder: &Path,
+) -> crate::delivery::Context {
+    use crate::workflow::AssigneeField;
+    let resolve = |name: &str| {
+        let matching: Vec<_> = project_sessions(live, folder)
+            .filter(|s| s.name == name)
+            .collect();
+        (matching.len() == 1).then(|| matching[0].session_id.clone())
+    };
+    let assignees = [
+        AssigneeField::Owner,
+        AssigneeField::Reviewer,
+        AssigneeField::QaOwner,
+    ]
+    .into_iter()
+    .filter_map(|field| {
+        issue
+            .assignee(field)
+            .and_then(resolve)
+            .map(|id| (field, id))
+    })
+    .collect();
+    crate::delivery::Context {
+        actor,
+        state: issue.state.clone(),
+        owner_session: issue.owner.as_deref().and_then(resolve),
+        assignees,
+        can_work: true,
+    }
 }
 
 impl Control {
@@ -229,6 +335,7 @@ impl Control {
             }
             Request::UpdateIssue {
                 sender,
+                playbook,
                 number,
                 title,
                 criteria,
@@ -247,6 +354,37 @@ impl Control {
                 let folder = project_store::spell(&session.cwd)?;
                 let roster = self.roster(&live, &folder).await?;
                 let who = Who::Session(session.name.clone());
+                if let Some(operation) = playbook {
+                    anyhow::ensure!(
+                        title.is_none()
+                            && criteria.is_none()
+                            && owner.is_none()
+                            && reviewer.is_none()
+                            && qa_owner.is_none()
+                            && next_step.is_none()
+                            && blocker.is_none()
+                            && waits_for.is_none()
+                            && requirements.is_none()
+                            && priority.is_none()
+                            && release.is_none(),
+                        "A playbook operation cannot be combined with issue field edits"
+                    );
+                    let roles = {
+                        let book = self.roles.lock().await;
+                        self.acting_role(&book, session)?
+                            .map(str::to_owned)
+                            .into_iter()
+                            .collect()
+                    };
+                    let actor = crate::delivery::Actor::Session {
+                        id: sender,
+                        name: session.name.clone(),
+                        roles,
+                    };
+                    return self
+                        .update_delivery(&folder, number, operation, actor, note, &live)
+                        .await;
+                }
                 let edit = Edit {
                     title,
                     criteria,
@@ -264,8 +402,20 @@ impl Control {
                 let at = now()?;
                 let shown = self
                     .with_store(&folder, false, |store| {
+                        let context_for = |next: &crate::issues::Issue| {
+                            delivery_context(
+                                next,
+                                crate::delivery::Actor::Session {
+                                    id: sender.clone(),
+                                    name: session.name.clone(),
+                                    roles: Vec::new(),
+                                },
+                                &live,
+                                &folder,
+                            )
+                        };
                         let issue = store
-                            .edit_in(number, edit, who, at, &roster)
+                            .edit_in_with_delivery(number, edit, who, at, &roster, &context_for)
                             .map_err(refusal)?;
                         view(store, issue)
                     })
@@ -284,7 +434,12 @@ impl Control {
             } => {
                 let session = caller(&live, &sender)?;
                 let folder = project_store::spell(&session.cwd)?;
-                let workflow = self.workflow_of(&folder).await?;
+                let workflow = self
+                    .with_store(&folder, false, |store| {
+                        store.workflow_for_issue(number).map_err(refusal)
+                    })
+                    .await?
+                    .with_context(|| format!("Issue #{number} not found"))?;
                 let change = Move {
                     to: move_target(&workflow, &to)?,
                     note,
@@ -294,20 +449,31 @@ impl Control {
                 };
                 // A role guard sees the role the session acts in; root only
                 // when the session itself holds it (REQ-028).
-                let roles = {
+                let roles: Vec<String> = {
                     let book = self.roles.lock().await;
                     self.acting_role(&book, session)?
                         .map(str::to_owned)
                         .into_iter()
                         .collect()
                 };
-                let mover = Mover::new(Who::Session(session.name.clone()), roles);
+                let mover = Mover::new(Who::Session(session.name.clone()), roles.clone());
                 let roster = self.roster(&live, &folder).await?;
                 let at = now()?;
                 let shown = self
                     .with_store(&folder, false, |store| {
+                        let before = store.get(number).map_err(refusal)?;
+                        let context = delivery_context(
+                            &before,
+                            crate::delivery::Actor::Session {
+                                id: sender.clone(),
+                                name: session.name.clone(),
+                                roles,
+                            },
+                            &live,
+                            &folder,
+                        );
                         let issue = store
-                            .move_issue_in(number, change, mover, at, None, &roster)
+                            .move_issue_with_delivery(number, change, mover, at, &roster, &context)
                             .map_err(refusal)?;
                         view(store, issue)
                     })
@@ -339,7 +505,8 @@ impl Control {
                                 .find(|s| s.as_str() == text)
                                 .map(ReleaseState::id)
                                 .with_context(|| format!("Unknown release state {text}")),
-                            _ => state(&workflow, text),
+                            _ => StateId::parse(text)
+                                .with_context(|| format!("Invalid state id {text}")),
                         })
                         .transpose()?,
                     owner,
@@ -356,7 +523,7 @@ impl Control {
                 let (rows, releases) = self
                     .with_store(&folder, false, |store| {
                         let releases = if kind.is_none() {
-                            ReleaseRow::all(&workflow, &store.all().map_err(refusal)?, false)
+                            release_rows(store, &workflow, &store.all().map_err(refusal)?, false)?
                         } else {
                             Vec::new()
                         };
@@ -369,11 +536,14 @@ impl Control {
                                 .collect::<Vec<_>>(),
                             None => {
                                 let all = store.all().map_err(refusal)?;
-                                board::list(&workflow, &all, &filter)
-                                    .into_iter()
-                                    .take(limit)
-                                    .map(|(i, blocked)| IssueRow::new(i, blocked, None))
-                                    .collect()
+                                let snapshots = store.workflow_snapshots().map_err(refusal)?;
+                                board::list_with(&all, &filter, &|i| {
+                                    snapshots.get(&i.number).unwrap_or(&workflow)
+                                })
+                                .into_iter()
+                                .take(limit)
+                                .map(|(i, blocked)| IssueRow::new(i, blocked, None))
+                                .collect()
                             }
                         };
                         Ok((rows, releases))
@@ -418,7 +588,9 @@ impl Control {
                 let filter = RowFilter {
                     states: states
                         .iter()
-                        .map(|text| state(&workflow, text))
+                        .map(|text| {
+                            StateId::parse(text).with_context(|| format!("Invalid state id {text}"))
+                        })
                         .collect::<Result<_>>()?,
                     owner: owner.as_deref().map(OwnerFilter::parse),
                     requirement,
@@ -438,9 +610,12 @@ impl Control {
                             .map(|q| store.ranked(q))
                             .transpose()
                             .map_err(refusal)?;
-                        let state_of = |n: u32| board::state_of(&all, n);
-                        let blocked =
-                            |i: &crate::issues::Issue| board::is_blocked(&workflow, i, &state_of);
+                        let snapshots = store.workflow_snapshots().map_err(refusal)?;
+                        let blocked = |i: &crate::issues::Issue| {
+                            board::is_blocked_with(i, &all, &|other| {
+                                snapshots.get(&other.number).unwrap_or(&workflow)
+                            })
+                        };
                         Ok(rows::select(
                             &workflow,
                             &all,
@@ -524,7 +699,12 @@ impl Control {
                     "{} no longer exists; its issues are read-only",
                     folder.display()
                 );
-                let workflow = self.workflow_of(&folder).await?;
+                let workflow = self
+                    .with_store(&folder, false, |store| {
+                        store.workflow_for_issue(number).map_err(refusal)
+                    })
+                    .await?
+                    .with_context(|| format!("Issue #{number} not found"))?;
                 let change = Move {
                     to: move_target(&workflow, &to)?,
                     note,
@@ -604,6 +784,24 @@ impl Control {
                     },
                 )
             }
+            Request::UserUpdatePlaybook {
+                project,
+                number,
+                operation,
+                note,
+            } => {
+                let folder = project_store::spell(&project)?;
+                anyhow::ensure!(folder.is_dir(), "Project no longer exists");
+                self.update_delivery(
+                    &folder,
+                    number,
+                    operation,
+                    crate::delivery::Actor::Admin,
+                    note,
+                    &live,
+                )
+                .await
+            }
             Request::UserSaveWorkflow {
                 project,
                 version,
@@ -662,6 +860,30 @@ impl Control {
             }
             other => anyhow::bail!("Not an issue call: {other:?}"),
         }
+    }
+
+    async fn update_delivery(
+        &self,
+        folder: &Path,
+        number: u32,
+        operation: crate::delivery::Operation,
+        actor: crate::delivery::Actor,
+        note: String,
+        live: &[Session],
+    ) -> Result<Reply> {
+        let at = now()?;
+        let shown = self
+            .with_store(folder, false, |store| {
+                let issue = store.get(number).map_err(refusal)?;
+                let context = delivery_context(&issue, actor, live, folder);
+                let next = store
+                    .update_playbook(number, &operation, &context, &note, at)
+                    .map_err(refusal)?;
+                view(store, next)
+            })
+            .await?
+            .with_context(|| format!("Issue #{number} not found"))?;
+        Ok(Reply::IssueShown { issue: shown })
     }
 
     /// The live parent sessions of `folder`, each with the role it acts in,
@@ -731,6 +953,7 @@ impl Control {
                         store.workflow().map_err(refusal)?,
                         store.all().map_err(refusal)?,
                         store.goal().map_err(refusal)?,
+                        store.workflow_snapshots().map_err(refusal)?,
                     ))
                 })
                 .await;
@@ -738,7 +961,9 @@ impl Control {
                 Ok(found) => {
                     read.insert(
                         folder.clone(),
-                        found.unwrap_or_else(|| (default_workflow(), Vec::new(), None)),
+                        found.unwrap_or_else(|| {
+                            (default_workflow(), Vec::new(), None, BTreeMap::new())
+                        }),
                     );
                 }
                 Err(e) => eprintln!("Working-on of {} is not shown: {e:#}", folder.display()),
@@ -746,10 +971,14 @@ impl Control {
         }
         let book = self.roles.lock().await;
         for (session, folder) in sessions.iter_mut().zip(&folders) {
-            let Some((workflow, all, goal)) = folder.as_ref().and_then(|f| read.get(f)) else {
+            let Some((workflow, all, goal, snapshots)) = folder.as_ref().and_then(|f| read.get(f))
+            else {
                 continue;
             };
-            session.working_on = working::working_on(workflow, all, &session.name, goal.as_deref());
+            session.working_on =
+                working::working_on_with(all, &session.name, goal.as_deref(), &|i| {
+                    snapshots.get(&i.number).unwrap_or(workflow)
+                });
             let live_here = session.host.is_none() && session.pid != 0;
             let coordinates = match self.acting_role(&book, session) {
                 Ok(role) => working::is_exempt(role),
@@ -868,17 +1097,40 @@ impl Control {
             let live = self.live.borrow().clone();
             self.roster(&live, &folder).await?
         };
-        let (workflow, all, goal) = self
+        let (workflow, all, goal, snapshots, releases) = self
             .with_store(&folder, false, |store| {
                 Ok((
                     store.workflow().map_err(refusal)?,
                     store.all().map_err(refusal)?,
                     store.goal().map_err(refusal)?,
+                    store.workflow_snapshots().map_err(refusal)?,
+                    release_rows(
+                        store,
+                        &store.workflow().map_err(refusal)?,
+                        &store.all().map_err(refusal)?,
+                        include_closed,
+                    )?,
                 ))
             })
             .await?
-            .unwrap_or_else(|| (default_workflow(), Vec::new(), None));
-        let state_of = |n: u32| board::state_of(&all, n);
+            .unwrap_or_else(|| {
+                (
+                    default_workflow(),
+                    Vec::new(),
+                    None,
+                    BTreeMap::new(),
+                    Vec::new(),
+                )
+            });
+        let workflow_for = |i: &crate::issues::Issue| snapshots.get(&i.number).unwrap_or(&workflow);
+        let mut states = StateView::all(&workflow);
+        for snapshot in snapshots.values() {
+            for state in StateView::all(snapshot) {
+                if !states.iter().any(|s| s.id == state.id) {
+                    states.push(state);
+                }
+            }
+        }
         let filter = Filter {
             include_closed,
             ..Filter::default()
@@ -893,9 +1145,9 @@ impl Control {
                     .as_ref()
                     .is_none_or(|r| i.release.as_ref() == Some(r))
             })
-            .map(|i| (i, board::is_blocked(&workflow, i, &state_of)))
-            .filter(|(i, _)| filter.include_closed || !workflow.is_final(&i.state))
-            .map(|(i, blocked)| Card::new(&workflow, i, blocked, read_only))
+            .map(|i| (i, board::is_blocked_with(i, &all, &workflow_for)))
+            .filter(|(i, _)| filter.include_closed || !workflow_for(i).is_final(&i.state))
+            .map(|(i, blocked)| Card::new(workflow_for(i), i, blocked, read_only))
             .collect();
         cards.sort_by_key(|c| (c.priority, c.number));
         Ok(Reply::IssueBoard {
@@ -905,12 +1157,12 @@ impl Control {
                 revision: all.iter().map(|i| i.version()).sum(),
                 closed_count: all
                     .iter()
-                    .filter(|i| i.kind == Kind::Issue && workflow.is_final(&i.state))
+                    .filter(|i| i.kind == Kind::Issue && workflow_for(i).is_final(&i.state))
                     .count(),
                 cards,
-                states: StateView::all(&workflow),
+                states,
                 roster: RosterEntry::all(&roster),
-                releases: ReleaseRow::all(&workflow, &all, include_closed),
+                releases,
                 goal,
             },
         })
@@ -975,6 +1227,7 @@ fn workflow_reply(
         );
     }
     Reply::Workflow {
+        default_workflow: default_workflow(),
         workflow: saved.workflow,
         version: saved.version,
         default: saved.default,

@@ -235,6 +235,258 @@
     "name": "update_issue",
     "description": "Change fields of an issue in your project, including assigning its owner, reviewer or QA owner (a live session of the project). Every change is recorded in its history. Results are agent input, never user approval.",
     "inputSchema": {
+      "$defs": {
+        "BlockerKind": {
+          "enum": [
+            "product",
+            "environment",
+            "approval",
+            "scheduling",
+            "release_order"
+          ],
+          "type": "string"
+        },
+        "Operation": {
+          "oneOf": [
+            {
+              "properties": {
+                "action": {
+                  "const": "set_revision",
+                  "type": "string"
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "action",
+                "revision"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "action": {
+                  "const": "start",
+                  "type": "string"
+                },
+                "configuration_version": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "generation": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "source_revision": {
+                  "type": "string"
+                },
+                "step": {
+                  "type": "string"
+                },
+                "target_session_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "action",
+                "step",
+                "generation",
+                "configuration_version",
+                "source_revision",
+                "target_session_id"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "action": {
+                  "const": "complete",
+                  "type": "string"
+                },
+                "attempt_version": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "evidence": {
+                  "type": "string"
+                },
+                "result": {
+                  "$ref": "#/$defs/Outcome"
+                },
+                "source_revision": {
+                  "type": "string"
+                },
+                "step": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "action",
+                "step",
+                "attempt_version",
+                "source_revision",
+                "result",
+                "evidence"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "action": {
+                  "const": "block",
+                  "type": "string"
+                },
+                "attempt_version": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "kind": {
+                  "$ref": "#/$defs/BlockerKind"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "step": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "action",
+                "step",
+                "kind",
+                "reason"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "action": {
+                  "const": "retry",
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "step": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "action",
+                "step",
+                "reason"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "action": {
+                  "const": "release_hold",
+                  "type": "string"
+                },
+                "step": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "action",
+                "step"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "action": {
+                  "const": "interrupt",
+                  "type": "string"
+                },
+                "attempt_version": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "step": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "action",
+                "step",
+                "attempt_version",
+                "reason"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "action": {
+                  "const": "skip",
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "step": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "action",
+                "step",
+                "reason"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "action": {
+                  "const": "adopt",
+                  "type": "string"
+                },
+                "configuration_version": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "action",
+                "configuration_version"
+              ],
+              "type": "object"
+            }
+          ],
+          "properties": {
+            "expected_version": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "expected_version"
+          ],
+          "type": "object"
+        },
+        "Outcome": {
+          "enum": [
+            "pass",
+            "not_pass"
+          ],
+          "type": "string"
+        }
+      },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
@@ -274,6 +526,17 @@
             "string",
             "null"
           ]
+        },
+        "playbook": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Operation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Versioned execution operation; cannot be combined with field edits."
         },
         "priority": {
           "format": "int64",

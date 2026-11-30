@@ -247,6 +247,8 @@ pub struct Transition {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Workflow {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delivery: Vec<crate::delivery::Step>,
     pub states: Vec<StateDef>,
     pub transitions: Vec<Transition>,
 }
@@ -342,6 +344,7 @@ pub fn default_workflow() -> Workflow {
         ..Guard::default()
     };
     Workflow {
+        delivery: Vec::new(),
         states: vec![
             state(DEFINED, "Defined", true, true),
             state(IN_PROGRESS, "In progress", false, true),
@@ -555,6 +558,7 @@ pub fn validate(workflow: &Workflow, known_role: &dyn Fn(&str) -> bool) -> Check
         }
     }
     let graph = Workflow {
+        delivery: Vec::new(),
         states: workflow.states.clone(),
         transitions: sound,
     };
@@ -607,6 +611,11 @@ pub fn validate(workflow: &Workflow, known_role: &dyn Fn(&str) -> bool) -> Check
             ));
         }
     }
+    errors.extend(
+        crate::delivery::validate(workflow, known_role)
+            .into_iter()
+            .map(Problem::general),
+    );
     Checked { errors, warnings }
 }
 

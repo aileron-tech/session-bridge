@@ -83,6 +83,7 @@ pub fn phone_allowed(request: &Request) -> bool {
         | Request::Workflow { .. }
         | Request::WorkflowCheck { .. }
         | Request::UserSaveWorkflow { .. }
+            | Request::UserUpdatePlaybook { .. }
         | Request::UserSetProjectGoal { .. }
         // Requirements are not on the phone (REQ-044).
         | Request::CreateRequirement { .. }

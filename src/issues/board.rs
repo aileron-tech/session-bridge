@@ -70,11 +70,33 @@ pub fn list<'a>(
     issues: &'a [Issue],
     filter: &Filter,
 ) -> Vec<(&'a Issue, bool)> {
-    let state_of = |n: u32| state_of(issues, n);
+    list_with(issues, filter, &|_| workflow)
+}
+
+/// Resolve open and dependency states using their respective issue snapshots.
+pub fn is_blocked_with<'a>(
+    issue: &Issue,
+    issues: &[Issue],
+    workflow_for: &dyn Fn(&Issue) -> &'a Workflow,
+) -> bool {
+    !issue.blocker.trim().is_empty()
+        || issue.waits_for.is_some_and(|n| {
+            issues
+                .iter()
+                .find(|i| i.number == n)
+                .is_some_and(|i| workflow_for(i).is_open(&i.state))
+        })
+}
+
+pub fn list_with<'a, 'w>(
+    issues: &'a [Issue],
+    filter: &Filter,
+    workflow_for: &dyn Fn(&Issue) -> &'w Workflow,
+) -> Vec<(&'a Issue, bool)> {
     let mut rows: Vec<(&Issue, bool)> = issues
         .iter()
-        .map(|i| (i, is_blocked(workflow, i, &state_of)))
-        .filter(|(i, blocked)| filter.admits(workflow, i, *blocked))
+        .map(|i| (i, is_blocked_with(i, issues, workflow_for)))
+        .filter(|(i, blocked)| filter.admits(workflow_for(i), i, *blocked))
         .collect();
     rows.sort_by_key(|(i, _)| (i.priority, i.number));
     rows

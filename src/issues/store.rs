@@ -17,6 +17,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use thiserror::Error;
 
+#[path = "store_delivery.rs"]
+mod delivery_store;
+pub use delivery_store::Handoff;
+
 pub const FILE: &str = "issues.db";
 
 /// Schema v1.
@@ -210,6 +214,8 @@ pub enum Refusal {
     /// A workflow save was refused: every problem found.
     #[error("{}", .0.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("; "))]
     Workflow(Vec<Problem>),
+    #[error("{0}")]
+    Delivery(String),
 }
 
 /// One search match: the issue, its snippet and its blocker mark.
@@ -228,6 +234,12 @@ pub struct SavedWorkflow {
     pub version: u64,
     /// No workflow was saved: REQ-043's default applies.
     pub default: bool,
+}
+
+struct EditEnvironment<'a> {
+    live: &'a dyn Fn(&str) -> bool,
+    roster: &'a Roster,
+    delivery: Option<&'a dyn Fn(&Issue) -> crate::delivery::Context>,
 }
 
 pub struct IssueStore {
@@ -271,14 +283,27 @@ fn stored_time(at: u64) -> Result<i64, rusqlite::Error> {
 impl IssueStore {
     /// Opens (or creates) the project's `issues.db` in its id folder.
     pub fn open(dir: &Path) -> Result<Self, StoreError> {
-        Ok(Self {
+        let mut store = Self {
             db: project_store::open_db(
                 &dir.join(FILE),
-                &[SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4],
+                &[
+                    SCHEMA_V1,
+                    SCHEMA_V2,
+                    SCHEMA_V3,
+                    SCHEMA_V4,
+                    delivery_store::SCHEMA_V5,
+                ],
             )?,
             #[cfg(test)]
             fail_before_commit: false,
-        })
+        };
+        store
+            .initialize_delivery()
+            .map_err(|e| StoreError::Unreadable {
+                file: FILE.into(),
+                reason: e.to_string(),
+            })?;
+        Ok(store)
     }
 
     fn read_issue(db: &Connection, number: u32) -> Result<Option<Issue>, rusqlite::Error> {
@@ -479,6 +504,7 @@ impl IssueStore {
         };
         let next = change(&tx, before.as_ref())?;
         Self::write(&tx, &next, before.as_ref()).map_err(sql)?;
+        Self::sync_delivery(&tx, &next, before.as_ref())?;
         #[cfg(test)]
         if self.fail_before_commit {
             return Err(Refusal::Store(StoreError::Unreadable {
@@ -623,6 +649,27 @@ impl IssueStore {
             let before = Self::read_issue(&tx, number)
                 .map_err(sql)?
                 .ok_or(IssueError::NotFound(number))?;
+            let playbook = Self::read_playbook(&tx, number)?;
+            if !playbook.configuration.delivery.is_empty() {
+                if plan.target(&before.state).is_some() {
+                    return Err(Refusal::Delivery(format!(
+                        "Issue #{number} has a pinned delivery plan; explicitly adopt a compatible workflow before removing its stage"
+                    )));
+                }
+                continue;
+            }
+            // Empty plans preserve the pre-delivery workflow-save contract.
+            let adopted = crate::delivery::adopt(
+                &playbook,
+                next.clone(),
+                version + 1,
+                playbook.version,
+                &crate::delivery::Actor::Admin,
+                "Project workflow saved for legacy empty plan",
+                stored_time(at).map_err(sql)?,
+            )
+            .map_err(|e| Refusal::Delivery(e.to_string()))?;
+            Self::write_playbook(&tx, number, &adopted, Some(&playbook))?;
             if let Some(to) = plan.target(&before.state) {
                 let next_issue = super::move_by_workflow(&before, to.clone(), at);
                 Self::write(&tx, &next_issue, Some(&before)).map_err(sql)?;
@@ -685,12 +732,18 @@ impl IssueStore {
         next: &Issue,
         roster: &Roster,
     ) -> Result<(), Refusal> {
-        Ok(working::check_wip(
+        let issues = Self::all_in(db)?;
+        let snapshots: BTreeMap<u32, Workflow> = issues
+            .iter()
+            .map(|i| Self::workflow_for(db, i).map(|w| (i.number, w)))
+            .collect::<Result<_, _>>()?;
+        Ok(working::check_wip_with(
             workflow,
-            &Self::all_in(db)?,
+            &issues,
             before,
             next,
             roster,
+            &|i| &snapshots[&i.number],
         )?)
     }
 
@@ -812,8 +865,57 @@ impl IssueStore {
         live: &dyn Fn(&str) -> bool,
         roster: &Roster,
     ) -> Result<Issue, Refusal> {
+        self.edit_in_context(
+            number,
+            edit,
+            who,
+            at,
+            EditEnvironment {
+                live,
+                roster,
+                delivery: None,
+            },
+        )
+    }
+
+    /// Assignment edits and newly resolvable exact-target intents commit together.
+    pub fn edit_in_with_delivery(
+        &mut self,
+        number: u32,
+        edit: Edit,
+        who: Who,
+        at: u64,
+        roster: &Roster,
+        context_for: &dyn Fn(&Issue) -> crate::delivery::Context,
+    ) -> Result<Issue, Refusal> {
+        self.edit_in_context(
+            number,
+            edit,
+            who,
+            at,
+            EditEnvironment {
+                live: &|name| roster.is_live(name),
+                roster,
+                delivery: Some(context_for),
+            },
+        )
+    }
+
+    fn edit_in_context(
+        &mut self,
+        number: u32,
+        edit: Edit,
+        who: Who,
+        at: u64,
+        environment: EditEnvironment<'_>,
+    ) -> Result<Issue, Refusal> {
+        let EditEnvironment {
+            live,
+            roster,
+            delivery,
+        } = environment;
         self.change_many(number, |db, before| {
-            let workflow = Self::read_workflow(db)?.workflow;
+            let workflow = Self::workflow_for(db, before)?;
             let exists = |n: u32| Self::exists(db, n);
             let context = Context {
                 exists: &exists,
@@ -863,6 +965,13 @@ impl IssueStore {
                 });
                 card.updated_at = at;
                 others.push(card);
+            }
+            if next.kind == Kind::Issue
+                && let Some(resolve) = delivery
+            {
+                let context = resolve(&next);
+                let book = Self::read_playbook(db, number)?;
+                Self::queue_ready(db, number, &book, &context)?;
             }
             Ok((next, others))
         })
@@ -934,11 +1043,13 @@ impl IssueStore {
             .ok_or(IssueError::NotFound(number))?;
         let (next, others) = change(&tx, &before)?;
         Self::write(&tx, &next, Some(&before)).map_err(sql)?;
+        Self::sync_delivery(&tx, &next, Some(&before))?;
         for other in &others {
             let old = Self::read_issue(&tx, other.number)
                 .map_err(sql)?
                 .ok_or(IssueError::NotFound(other.number))?;
             Self::write(&tx, other, Some(&old)).map_err(sql)?;
+            Self::sync_delivery(&tx, other, Some(&old))?;
         }
         #[cfg(test)]
         if self.fail_before_commit {
@@ -963,7 +1074,7 @@ impl IssueStore {
         roster: &Roster,
         assign: &fields::Assignees,
     ) -> Result<(Issue, Vec<Issue>), Refusal> {
-        let workflow = Self::read_workflow(db)?.workflow;
+        let workflow = Self::workflow_for(db, before)?;
         let moving = super::MoveContext { roster };
         if before.kind == Kind::Release {
             if !assign.is_empty() {
@@ -988,9 +1099,33 @@ impl IssueStore {
                 other_frozen,
                 moving: &moving,
             };
-            let plan = release::plan_release_move(before, mover, change, at, &context)?;
+            let snapshots: BTreeMap<u32, Workflow> = linked
+                .iter()
+                .map(|i| Self::workflow_for(db, i).map(|w| (i.number, w)))
+                .collect::<Result<_, _>>()?;
+            if ReleaseState::of(&change.to) == Some(ReleaseState::Released) {
+                for issue in &linked {
+                    let pinned = &snapshots[&issue.number];
+                    if !pinned.is_open(&issue.state) {
+                        continue;
+                    }
+                    let target = pinned.release_state().ok_or_else(|| {
+                        Refusal::Delivery(format!("Issue #{} has no release state", issue.number))
+                    })?;
+                    let book = Self::read_playbook(db, issue.number)?;
+                    crate::delivery::check_move(&book, &issue.state, target)
+                        .map_err(|e| Refusal::Delivery(format!("Issue #{}: {e}", issue.number)))?;
+                }
+            }
+            let plan =
+                release::plan_release_move_with(before, mover, change, at, &context, &|i| {
+                    snapshots.get(&i.number).unwrap_or(&workflow)
+                })?;
             return Ok((plan.card, plan.issues));
         }
+        let playbook = Self::read_playbook(db, before.number)?;
+        crate::delivery::check_move(&playbook, &before.state, &change.to)
+            .map_err(|e| Refusal::Delivery(e.to_string()))?;
         let barrier = Barrier::of(&workflow, before, &Self::of_kind(db, Kind::Release)?);
         release::check_barrier(&barrier, before, &change)?;
         let reopened = release::reopened(&barrier, before, &change);
@@ -1066,6 +1201,7 @@ impl IssueStore {
         };
         let next = fields::edit(&before, edit, who, at, &context)?;
         Self::write(&tx, &next, Some(&before)).map_err(sql)?;
+        Self::sync_delivery(&tx, &next, Some(&before))?;
         tx.commit().map_err(sql)?;
         Ok(Some(next))
     }
@@ -1145,20 +1281,28 @@ impl IssueStore {
         Self::all_in(&self.db)
     }
 
+    /// Per-issue snapshots for board, release and current-work projections.
+    pub fn workflow_snapshots(&self) -> Result<BTreeMap<u32, Workflow>, Refusal> {
+        self.all()?
+            .iter()
+            .map(|i| Self::workflow_for(&self.db, i).map(|w| (i.number, w)))
+            .collect()
+    }
+
     /// Ranked search (AC-27..AC-32): BM25 best first, ties by number; the
     /// filters apply to the ranked matches; at most `limit`.
     pub fn search(&self, text: &str, filter: &Filter, limit: usize) -> Result<Vec<Found>, Refusal> {
         let ranked = self.ranked(text)?;
-        let workflow = self.workflow()?;
         let issues = self.all()?;
-        let state_of = |n: u32| board::state_of(&issues, n);
+        let snapshots = self.workflow_snapshots()?;
+        let workflow_for = |i: &Issue| &snapshots[&i.number];
         let mut found = Vec::new();
         for (number, snippet) in ranked {
             let Some(issue) = issues.iter().find(|i| i.number == number) else {
                 continue;
             };
-            let blocked = board::is_blocked(&workflow, issue, &state_of);
-            if filter.admits(&workflow, issue, blocked) {
+            let blocked = board::is_blocked_with(issue, &issues, &workflow_for);
+            if filter.admits(workflow_for(issue), issue, blocked) {
                 found.push(Found {
                     issue: issue.clone(),
                     snippet,
@@ -1213,3 +1357,7 @@ mod workflow_tests;
 #[cfg(test)]
 #[path = "working_store_tests.rs"]
 mod working_tests;
+
+#[cfg(test)]
+#[path = "delivery_store_tests.rs"]
+mod delivery_tests;

@@ -152,6 +152,7 @@ fn custom() -> Workflow {
         guard,
     };
     Workflow {
+        delivery: Vec::new(),
         states: vec![
             state("todo", "To do", true, true),
             state("doing", "Doing", false, true),
@@ -198,6 +199,7 @@ schema 2 with every issue, history row, link, search entry and sequence
 byte-equal; search still finds the same issues; history stays append-only
 and the search triggers still work; the default workflow applies. */
 #[test]
+/* REQ-059: v5 initializes delivery without changing historical issue rows. */
 fn migrates_a_v1_database_unchanged() {
     let dir = folder();
     let v1 = v1_store(dir.path());
@@ -221,7 +223,11 @@ fn migrates_a_v1_database_unchanged() {
     drop(v1);
 
     let mut store = IssueStore::open(dir.path()).unwrap();
-    assert_eq!(user_version(&store.db), 4, "v2, v3, then the goal table");
+    assert_eq!(
+        user_version(&store.db),
+        5,
+        "workflow, releases, goal, then delivery state"
+    );
     assert_eq!(dump(&store.db), before);
     let found: Vec<u32> = store
         .search("quokka wombat started", &board::Filter::default(), 20)
@@ -274,7 +280,7 @@ fn migrates_a_v1_database_unchanged() {
     );
     drop(store);
     let again = IssueStore::open(dir.path()).unwrap();
-    assert_eq!(user_version(&again.db), 4);
+    assert_eq!(user_version(&again.db), 5);
     assert_eq!(again.get(4).unwrap().history.len(), 2);
 }
 

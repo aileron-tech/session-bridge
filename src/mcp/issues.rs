@@ -47,6 +47,8 @@ pub struct CreateIssueParams {
 #[serde(deny_unknown_fields)]
 pub struct UpdateIssueParams {
     pub number: u32,
+    /// Versioned execution operation; cannot be combined with field edits.
+    pub playbook: Option<crate::delivery::Operation>,
     pub title: Option<String>,
     pub criteria: Option<Vec<String>>,
     /// A live session of this project, by name; "" clears it.
@@ -150,6 +152,7 @@ impl SessionBridge {
         let sender = self.sender(&context).await?;
         self.request(Request::UpdateIssue {
             sender,
+            playbook: args.playbook,
             number: args.number,
             title: args.title,
             criteria: args.criteria,
@@ -226,8 +229,8 @@ impl SessionBridge {
 }
 #[cfg(test)]
 mod tests {
-    /* REQ-043: The issue tools keep their names, descriptions and input
-    schemas, byte for byte, when they move out of mcp.rs. */
+    /* REQ-059: existing issue tool contracts remain unchanged except the
+    declared optional versioned playbook operation on update_issue. */
     #[test]
     fn issue_tools_are_listed_as_before_the_split() {
         let mut tools = super::SessionBridge::issue_router().list_all();

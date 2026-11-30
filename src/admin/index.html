@@ -396,6 +396,7 @@
           <span class="wf__version" id="wf-version"></span>
           <div class="wf__actions">
             <button class="button button--quiet button--small" type="button" id="wf-save-svg" data-qa="wf-save-svg">Save as SVG</button>
+            <button class="button button--quiet button--small" type="button" id="wf-default" hidden>Use default</button>
             <button class="button button--small" type="button" id="wf-edit" data-qa="wf-edit">Edit workflow</button>
           </div>
         </div>
@@ -405,13 +406,14 @@
             <div class="wf__graph" id="wf-graph" data-qa="wf-graph" role="region" aria-label="Workflow graph" tabindex="0"></div>
             <figcaption class="wf__legend" id="wf-legend"></figcaption>
           </figure>
+          <aside class="wf-inspector" id="wf-inspector" aria-label="Selected workflow properties" hidden></aside>
           <section class="wf__moves" aria-labelledby="wf-moves-title">
             <h4 class="wf__subtitle" id="wf-moves-title">Moves</h4>
             <ul class="wf__list" id="wf-list" data-qa="wf-list"></ul>
           </section>
         </div>
         <p class="field__problem" id="wf-problem" role="status"></p>
-        <form class="wf-editor" id="wf-editor" data-qa="wf-editor" hidden novalidate>
+        <form class="wf-editor" id="wf-editor" data-qa="wf-editor" aria-labelledby="wf-editor-title" hidden novalidate>
           <h4 class="wf__subtitle" id="wf-editor-title">Edit the workflow</h4>
           <p class="schedule-form__hint">Changes are checked as you make them and saved together. A state's id never changes once saved (issues and history keep it); its label may.</p>
           <div class="wf-editor__errors" id="wf-errors" data-qa="wf-errors" role="status" aria-live="polite"></div>
@@ -439,6 +441,12 @@
               </table>
             </div>
             <button class="button button--quiet button--small" type="button" id="wf-add-transition" data-qa="wf-add-transition">Add transition</button>
+          </fieldset>
+          <fieldset class="wf-editor__set">
+            <legend>Delivery steps and target agents</legend>
+            <p class="schedule-form__hint">Each step belongs to one stage and targets its assigned agent only. Required checks must pass before acceptance; independent checks can progress separately.</p>
+            <div class="wf-delivery" id="wf-delivery"></div>
+            <button class="button button--quiet button--small" type="button" id="wf-add-delivery">Add delivery step</button>
           </fieldset>
           <fieldset class="wf-editor__set" id="wf-moving" data-qa="wf-moving" hidden>
             <legend>Issues in removed states</legend>

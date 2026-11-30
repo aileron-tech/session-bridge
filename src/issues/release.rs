@@ -368,6 +368,18 @@ pub fn plan_release_move(
     at: u64,
     context: &ReleaseContext,
 ) -> Result<ReleasePlan, IssueError> {
+    plan_release_move_with(card, mover, change, at, context, &|_| context.workflow)
+}
+
+/// Each linked issue is classified and moved under its own pinned workflow.
+pub fn plan_release_move_with<'a>(
+    card: &Issue,
+    mover: &Mover,
+    change: Move,
+    at: u64,
+    context: &ReleaseContext<'a>,
+    workflow_for: &dyn Fn(&Issue) -> &'a Workflow,
+) -> Result<ReleasePlan, IssueError> {
     let current = Card::of(card).ok_or(IssueError::NotFound(card.number))?;
     let name = current.name();
     let Some(to) = ReleaseState::of(&change.to) else {
@@ -441,7 +453,19 @@ pub fn plan_release_move(
                 return need("at least one linked issue");
             }
             let mut blockers = Vec::new();
-            for issue in context.linked.iter().filter(|i| workflow.is_open(&i.state)) {
+            for issue in context
+                .linked
+                .iter()
+                .filter(|i| workflow_for(i).is_open(&i.state))
+            {
+                let workflow = workflow_for(issue);
+                if workflow.release_state() != Some(release_state) {
+                    blockers.push(format!(
+                        "#{}: pinned release state differs; explicitly adopt a compatible workflow",
+                        issue.number
+                    ));
+                    continue;
+                }
                 let step = Move {
                     to: release_state.clone(),
                     note: format!("released with {name}"),
@@ -469,7 +493,11 @@ pub fn plan_release_move(
             }
         }
         ReleaseState::Closed => {
-            for issue in context.linked.iter().filter(|i| workflow.is_open(&i.state)) {
+            for issue in context
+                .linked
+                .iter()
+                .filter(|i| workflow_for(i).is_open(&i.state))
+            {
                 let mut next = issue.clone();
                 next.release = None;
                 next.updated_at = at;
@@ -534,6 +562,17 @@ pub struct ReleaseStatus {
 
 /// The status of release `card` among the project's `issues`. Pure.
 pub fn status(workflow: &Workflow, card: &Issue, issues: &[Issue]) -> Option<ReleaseStatus> {
+    status_with(workflow, card, issues, &|_| workflow, &|_| true)
+}
+
+/// Projection uses the same per-issue snapshots and delivery predicate as publication.
+pub fn status_with<'a>(
+    workflow: &Workflow,
+    card: &Issue,
+    issues: &[Issue],
+    workflow_for: &dyn Fn(&Issue) -> &'a Workflow,
+    delivery_ready: &dyn Fn(&Issue) -> bool,
+) -> Option<ReleaseStatus> {
     let current = Card::of(card)?;
     let release_state = workflow.release_state();
     let linked: Vec<&Issue> = issues
@@ -541,8 +580,11 @@ pub fn status(workflow: &Workflow, card: &Issue, issues: &[Issue]) -> Option<Rel
         .filter(|i| i.kind == Kind::Issue && i.release.as_ref() == Some(&current.version))
         .collect();
     let is_ready = |i: &Issue| {
-        !workflow.is_open(&i.state)
-            || release_state.is_some_and(|rs| workflow.guard(&i.state, rs).is_some())
+        let pinned = workflow_for(i);
+        !pinned.is_open(&i.state)
+            || (pinned.release_state() == release_state
+                && release_state.is_some_and(|rs| pinned.guard(&i.state, rs).is_some())
+                && delivery_ready(i))
     };
     let mut blockers = Vec::new();
     if !current.state.is_final() {
@@ -567,7 +609,7 @@ pub fn status(workflow: &Workflow, card: &Issue, issues: &[Issue]) -> Option<Rel
         reopened: if current.state == ReleaseState::Released {
             linked
                 .iter()
-                .filter(|i| workflow.is_open(&i.state) && release_state != Some(&i.state))
+                .filter(|i| workflow_for(i).is_open(&i.state) && release_state != Some(&i.state))
                 .count()
         } else {
             0

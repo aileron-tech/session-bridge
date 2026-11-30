@@ -91,13 +91,26 @@ version and link survive reopening. */
 fn kind_version_and_link_survive_and_migrate() {
     let dir = folder();
     {
-        let db = project_store::open_db(&dir.path().join(FILE), &[SCHEMA_V1, SCHEMA_V2]).unwrap();
-        let mut old = IssueStore {
-            db,
-            fail_before_commit: false,
+        let mut db =
+            project_store::open_db(&dir.path().join(FILE), &[SCHEMA_V1, SCHEMA_V2]).unwrap();
+        // REQ-059: seed the historical schema without invoking current delivery creation.
+        let roster = roster();
+        let context = fields::Context {
+            exists: &|_| false,
+            live: &|name| roster.is_live(name),
         };
-        old.create_in(issue("Before releases", None), Who::User, 1, &roster())
-            .unwrap();
+        let historical = fields::create(
+            1,
+            issue("Before releases", None),
+            &st(DEFINED),
+            Who::User,
+            1,
+            &context,
+        )
+        .unwrap();
+        let tx = db.transaction().unwrap();
+        IssueStore::write(&tx, &historical, None).unwrap();
+        tx.commit().unwrap();
     }
     let mut store = IssueStore::open(dir.path()).unwrap();
     let migrated = store.get(1).unwrap();

@@ -185,6 +185,7 @@ fn allowed(request: &Request) -> bool {
             | Request::Workflow { .. }
             | Request::WorkflowCheck { .. }
             | Request::UserSaveWorkflow { .. }
+            | Request::UserUpdatePlaybook { .. }
             | Request::UserSetProjectGoal { .. }
             | Request::Requirements { .. }
             | Request::Requirement { .. }

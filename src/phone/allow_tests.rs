@@ -412,3 +412,13 @@ fn image_chunks_have_their_own_bucket() {
     assert_eq!(rate(Kind::Transfer), TRANSFER);
     assert_eq!((TRANSFER.burst, TRANSFER.per_second), (32.0, 32.0));
 }
+
+/* REQ-059: a phone cannot release a delivery approval hold as the admin user. */
+#[test]
+fn phone_cannot_update_playbook() {
+    let operation = request(
+        json!({"method":"user_update_playbook","project":"/w/shop","number":1,
+        "operation":{"expected_version":0,"action":"release_hold","step":"check"},"note":"release"}),
+    );
+    assert!(!phone_allowed(&operation));
+}
