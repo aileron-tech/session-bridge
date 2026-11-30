@@ -464,7 +464,11 @@ mod tests {
     #[test]
     fn finds_unknown_spawn_fields() {
         let raw = serde_json::json!({"method": "spawn", "project": "/w", "role": "qa", "bogus": 1});
-        let request: Request = serde_json::from_value(raw.clone()).unwrap();
+        // REQ-060: strict request decoding rejects extras before dispatch.
+        assert!(serde_json::from_value::<Request>(raw.clone()).is_err());
+        let mut valid = raw.clone();
+        valid.as_object_mut().unwrap().remove("bogus");
+        let request: Request = serde_json::from_value(valid).unwrap();
         assert_eq!(crate::protocol::unknown_fields(&raw, &request), ["bogus"]);
         let raw = serde_json::json!({"method": "spawn", "project": "/w", "agent": "claude",
             "role": "qa", "model": "opus", "effort": "max", "note": null});

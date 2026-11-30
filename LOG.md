@@ -158,3 +158,16 @@ not(windows) condition; cross-platform encrypted-phone refusal assertions remain
 Affected phone checks passed 2/2 locally; all-target Clippy with warnings denied
 and formatting passed (/tmp/sb-128-contract-checks/results.json). Production code
 is unchanged. Corrected Windows CI remains to run.
+
+
+## Issue #128 / Release #120: preserve strict request boundary test intent
+
+CI run 46464899858 failed on macOS and Windows because two older tests expected
+unknown/internal fields to deserialize successfully. Strict request decoding now
+rejects them before dispatch. The spawn test retains unknown_fields helper coverage
+and adds decoding refusal; phone attachment tests reject wire-supplied internal
+paths and retain valid attachment-ID and empty internal-path assertions.
+Original CI errors are preserved in .wingbox/128-verification/migration-correction/ci-before.log.
+Admin tests 11/11 and phone allow tests 17/17 passed; formatting and locked
+all-target workspace Clippy with warnings denied passed. No production decoding
+rule was relaxed to make the checks pass.

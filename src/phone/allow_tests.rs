@@ -358,11 +358,15 @@ fn phone_attaches_images_only_where_it_sends() {
         ));
     }
     // A send names image ids only: the paths are the daemon's, never the wire's.
-    let send = request(
-        json!({"method": "user_send", "session_id": "claude:x", "message": "",
+    // REQ-060: internal attachment paths are rejected by strict wire decoding.
+    let forged = json!({"method": "user_send", "session_id": "claude:x", "message": "",
         "attachments": [uuid::Uuid::nil()],
         "attached": [{"id": uuid::Uuid::nil(), "path": "/etc/passwd", "mime": "image/png",
-            "width": 1, "height": 1, "bytes": 1}]}),
+            "width": 1, "height": 1, "bytes": 1}]});
+    assert!(serde_json::from_value::<Request>(forged).is_err());
+    let send = request(
+        json!({"method": "user_send", "session_id": "claude:x", "message": "",
+        "attachments": [uuid::Uuid::nil()]}),
     );
     let Request::UserSend {
         attachments,
