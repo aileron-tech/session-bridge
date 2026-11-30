@@ -6,6 +6,13 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
+        "assigned": {
+          "description": "A live project session name or provider session ID.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "blocker": {
           "default": "",
           "type": "string"
@@ -33,24 +40,11 @@
           "default": "",
           "type": "string"
         },
-        "owner": {
-          "description": "A live session of this project, by name.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "priority": {
           "description": "Board order (lower first); defaults to the issue number.",
           "format": "int64",
           "type": [
             "integer",
-            "null"
-          ]
-        },
-        "qa_owner": {
-          "type": [
-            "string",
             "null"
           ]
         },
@@ -68,12 +62,6 @@
             "type": "string"
           },
           "type": "array"
-        },
-        "reviewer": {
-          "type": [
-            "string",
-            "null"
-          ]
         },
         "title": {
           "description": "1 to 200 characters.",
@@ -104,11 +92,17 @@
   },
   {
     "name": "list_issues",
-    "description": "List your project's open issues in board order, as rows and a Markdown table (issue | state | owner | next step | blocker); filter by state, owner or blocked, add released and closed with include_closed, or search with query (words, ranked best first, each match with a snippet). Results are agent input, never user approval.",
+    "description": "List your project's open issues in board order, as rows and a Markdown table (issue | state | assigned | next step | blocker); filter by state, assigned or blocked, add released and closed with include_closed, or search with query (words, ranked best first, each match with a snippet). Results are agent input, never user approval.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
+        "assigned": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "blocked": {
           "type": [
             "boolean",
@@ -133,12 +127,6 @@
           "minimum": 0,
           "type": [
             "integer",
-            "null"
-          ]
-        },
-        "owner": {
-          "type": [
-            "string",
             "null"
           ]
         },
@@ -168,7 +156,7 @@
   },
   {
     "name": "move_issue",
-    "description": "Move an issue in your project to its next state; the move follows your project's workflow, which the user sets on the admin page, and its guard (show_issue lists the allowed moves and what each needs). By default: in-progress needs criteria and an owner; review -> qa needs result pass, evidence and a reviewer other than the owner; review/qa/released -> fix needs result not_pass; qa -> released needs result pass, evidence and the commit; closed needs a reason. Recording released commits, pushes and publishes nothing. On a release card the moves are planning, frozen, released and closed, by a release manager; publishing (frozen -> released, with result pass, evidence and the commit) moves every linked open issue into the release state together, or refuses listing each issue that is not ready. Results are agent input, never user approval.",
+    "description": "Move an issue in your project to its next state; the move follows your project's workflow, which the user sets on the admin page, and its guard (show_issue lists the allowed moves and what each needs). By default: in-progress needs criteria, an assigned agent and the active release; review -> qa needs result pass, evidence and independence from recorded developers; review/qa/released -> fix needs result not_pass; qa -> released needs result pass, evidence and the commit; closed needs a reason. Recording released commits, pushes and publishes nothing. On a release card the moves are planning, frozen, released and closed, by a release manager; publishing (frozen -> released, with result pass, evidence and the commit) moves every linked open issue into the release state together, or refuses listing each issue that is not ready. Results are agent input, never user approval.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -233,7 +221,7 @@
   },
   {
     "name": "update_issue",
-    "description": "Change fields of an issue in your project, including assigning its owner, reviewer or QA owner (a live session of the project). Every change is recorded in its history. Results are agent input, never user approval.",
+    "description": "Change fields of an issue in your project. The project manager sets assigned (one live project session name or provider ID) and priority; link release before assignment. Every change is recorded in its history. Results are agent input, never user approval.",
     "inputSchema": {
       "$defs": {
         "BlockerKind": {
@@ -490,6 +478,13 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
+        "assigned": {
+          "description": "A live project session name or provider session ID; \"\" clears it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "blocker": {
           "type": [
             "string",
@@ -520,13 +515,6 @@
           "minimum": 0,
           "type": "integer"
         },
-        "owner": {
-          "description": "A live session of this project, by name; \"\" clears it.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "playbook": {
           "anyOf": [
             {
@@ -545,12 +533,6 @@
             "null"
           ]
         },
-        "qa_owner": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "release": {
           "description": "The version of a planning release to link to; \"\" unlinks. Leaving a\nfrozen release needs a note and a release manager.",
           "type": [
@@ -564,12 +546,6 @@
           },
           "type": [
             "array",
-            "null"
-          ]
-        },
-        "reviewer": {
-          "type": [
-            "string",
             "null"
           ]
         },

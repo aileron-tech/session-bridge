@@ -106,3 +106,39 @@ Delivery-store tests passed 8/8; all-target locked Clippy with warnings denied a
 formatting passed. Refreshed Wingbox single-threaded after checks; saved reconcile
 reach and test-module analysis in .wingbox/119-unresolved-reach.txt and
 119-unresolved-test-analysis.txt. No runtime schema or public DTO changes.
+
+## Issue #128 / Release #120: single assignment and active release
+
+Implementation in the isolated assigned-pipeline worktree from f6bd667.
+REQ-060 replaces current assignment inputs with assigned, resolves native identity
+at the existing boundary, and keeps legacy stage provenance during an atomic
+upgrade with a private recovery copy. Active release selection reuses release
+rows; future assignments are excluded from execution/WIP. Verification ongoing.
+
+Fail-first wire regression on frozen f6bd667 source failed as expected: mixed
+legacy assignment writes were accepted. Baseline cargo test --locked --lib
+assignment_contract_tests exited 101 with 0 passed, 1 failed. Combined checks
+and affected service tests are not yet terminal; no implementation PASS claimed.
+
+
+REQ-060 verification update: affected issue unit checks passed 114/114, including
+the new historical developer regression. The original regression failed before
+the correction (/tmp/128-independence-before.log): recording a new developer
+incorrectly let the previous developer review. Native historical developer IDs
+now remain excluded; unresolved legacy author names cannot be guessed from a new
+display name or erased by unrelated assignment history.
+
+Real-service issues 7/7, requirements 11/11 and working-on 1/1 passed through
+isolated daemons/admin/control/MCP boundaries. Role fixtures explicitly provision
+missing roles; role notices are counted separately from pipeline handoffs.
+Original failing runs and documented fixture corrections are retained under
+/tmp/sb-128-service-checks* and .wingbox/test-corrections. Workflow and final lint
+results follow in the completed handoff; these lines do not claim those checks.
+
+Final local checks for Issue #128 / Release #120: workflow service 7/7 passed;
+affected issue units passed 114/114 again after four fixture-only Clippy
+corrections. cargo clippy --locked --workspace --all-targets -- -D warnings
+passed (40.05s); cargo fmt --all -- --check and git diff --check passed.
+Terminal results: /tmp/sb-128-lint-correction/results.json and
+/tmp/sb-128-final-checks/results.json. No installed runtime, integrated UI129,
+native acceptance, release integration or publication is claimed.

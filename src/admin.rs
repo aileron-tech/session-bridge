@@ -641,14 +641,14 @@ mod tests {
         }));
     }
 
-    /* REQ-043: A-1: the page reads the Issues tab's List. */
+    /* REQ-060: the assigned Issues list retains admin-only page access. */
     #[test]
     fn allows_the_issue_list() {
         assert!(allowed(&Request::IssueRows {
             project: std::path::PathBuf::from("/w/shop"),
             query: Some("cart".into()),
             state: vec!["qa".into()],
-            owner: Some("-".into()),
+            assigned: Some("-".into()),
             requirement: None,
             release: None,
             sort: None,

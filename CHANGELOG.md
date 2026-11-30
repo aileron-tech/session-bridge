@@ -7,6 +7,10 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Changes
 
+- Use one current assignee and release per issue. Phase roles and the active
+  release control execution; future-release assignments remain queued without
+  occupying WIP, while upgrades retain assignment history and a recovery copy.
+
 - Configure project delivery workflows with editable SVG blocks and persisted
   issue playbooks. Independent checks keep moving after a failure; handoffs go
   only to the assigned agent, with revision-bound evidence and restart recovery.

@@ -108,6 +108,7 @@ fn is_counted(wip: &bool) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AssigneeField {
+    Assigned,
     Owner,
     Reviewer,
     QaOwner,
@@ -115,6 +116,7 @@ pub enum AssigneeField {
 impl AssigneeField {
     pub fn as_str(self) -> &'static str {
         match self {
+            AssigneeField::Assigned => "assigned",
             AssigneeField::Owner => "owner",
             AssigneeField::Reviewer => "reviewer",
             AssigneeField::QaOwner => "qa_owner",
@@ -319,7 +321,21 @@ pub fn default_workflow() -> Workflow {
         label: label.to_owned(),
         start,
         open,
-        rules: Vec::new(),
+        rules: match text {
+            DEFINED => Some("clarify"),
+            IN_PROGRESS | FIX => Some("developer"),
+            REVIEW => Some("reviewer"),
+            QA => Some("qa"),
+            RELEASED => Some("project-manager"),
+            _ => None,
+        }
+        .map(|role| {
+            vec![AssignRule {
+                field: AssigneeField::Assigned,
+                roles: vec![role.to_owned()],
+            }]
+        })
+        .unwrap_or_default(),
         // D-14: the default marks `released` as the release state.
         release: text == RELEASED,
         wip: true,
@@ -619,22 +635,23 @@ pub fn validate(workflow: &Workflow, known_role: &dyn Fn(&str) -> bool) -> Check
     Checked { errors, warnings }
 }
 
-/// V-7 (REQ-048 A-1): each field ruled once, no rules on the start state
-/// (issues are created there without a move), role names as V-5 and V-6.
+/// REQ-060: new configurations use assigned, including the start state.
+/// Historical slot variants remain decodable for explicit migration.
 fn check_rules(
     state: &StateDef,
     known_role: &dyn Fn(&str) -> bool,
     errors: &mut Vec<Problem>,
     warnings: &mut Vec<Problem>,
 ) {
-    if state.start && !state.rules.is_empty() {
-        errors.push(Problem::at_state(
-            &state.id,
-            "the start state cannot carry assignment rules",
-        ));
-    }
     for (i, rule) in state.rules.iter().enumerate() {
         let field = rule.field.as_str();
+        if rule.field != AssigneeField::Assigned {
+            errors.push(Problem::at_rule(
+                &state.id,
+                i,
+                format!("the legacy rule for {field} is read-only; use assigned"),
+            ));
+        }
         if state.rules[..i].iter().any(|r| r.field == rule.field) {
             errors.push(Problem::at_rule(
                 &state.id,
@@ -660,6 +677,55 @@ fn check_rules(
                 ));
             }
         }
+    }
+}
+
+/// Convert an active legacy configuration; callers retain its historical snapshot.
+/// Empty role lists impose no constraint, while disjoint constraints refuse migration.
+pub fn migrate_assigned_rules(workflow: &Workflow) -> Result<Workflow, Vec<Problem>> {
+    let mut migrated = workflow.clone();
+    let mut errors = Vec::new();
+    for state in &mut migrated.states {
+        if state.rules.is_empty() {
+            continue;
+        }
+        let mut roles: Option<Vec<String>> = None;
+        for rule in &state.rules {
+            if rule.roles.is_empty() {
+                continue;
+            }
+            match &mut roles {
+                Some(allowed) => allowed.retain(|role| rule.roles.contains(role)),
+                None => {
+                    let mut allowed = Vec::new();
+                    for role in &rule.roles {
+                        if !allowed.contains(role) {
+                            allowed.push(role.clone());
+                        }
+                    }
+                    roles = Some(allowed);
+                }
+            }
+        }
+        if roles.as_ref().is_some_and(Vec::is_empty) {
+            errors.push(Problem::at_state(
+                &state.id,
+                "assignment role constraints have no common role",
+            ));
+        } else {
+            state.rules = vec![AssignRule {
+                field: AssigneeField::Assigned,
+                roles: roles.unwrap_or_default(),
+            }];
+        }
+    }
+    for step in &mut migrated.delivery {
+        step.assignee = AssigneeField::Assigned;
+    }
+    if errors.is_empty() {
+        Ok(migrated)
+    } else {
+        Err(errors)
     }
 }
 

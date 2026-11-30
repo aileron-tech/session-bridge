@@ -20,6 +20,11 @@ use thiserror::Error;
 #[path = "store_delivery.rs"]
 mod delivery_store;
 pub use delivery_store::Handoff;
+#[path = "store_assignment.rs"]
+mod assignment_store;
+#[cfg(test)]
+#[path = "assignment_store_tests.rs"]
+mod assignment_tests;
 
 pub const FILE: &str = "issues.db";
 
@@ -242,6 +247,13 @@ struct EditEnvironment<'a> {
     delivery: Option<&'a dyn Fn(&Issue) -> crate::delivery::Context>,
 }
 
+/// Trusted inputs for an atomic admin move and its post-transition handoff.
+pub struct UserMoveContext<'a> {
+    pub assign: &'a fields::Assignees,
+    pub roster: &'a Roster,
+    pub delivery: Option<&'a dyn Fn(&Issue) -> crate::delivery::Context>,
+}
+
 pub struct IssueStore {
     db: Connection,
     /// Test hook: fail a change after its writes, before COMMIT (AC-9).
@@ -284,7 +296,7 @@ impl IssueStore {
     /// Opens (or creates) the project's `issues.db` in its id folder.
     pub fn open(dir: &Path) -> Result<Self, StoreError> {
         let mut store = Self {
-            db: project_store::open_db(
+            db: project_store::open_db_with(
                 &dir.join(FILE),
                 &[
                     SCHEMA_V1,
@@ -292,7 +304,10 @@ impl IssueStore {
                     SCHEMA_V3,
                     SCHEMA_V4,
                     delivery_store::SCHEMA_V5,
+                    assignment_store::SCHEMA_V6,
                 ],
+                |db, from| assignment_store::backup(db, from, dir),
+                assignment_store::migrate,
             )?,
             #[cfg(test)]
             fail_before_commit: false,
@@ -310,7 +325,7 @@ impl IssueStore {
         let row = db
             .query_row(
                 "SELECT number, title, criteria, state, owner, reviewer, qa_owner, next_step, blocker, \
-                 waits_for, priority, created_at, updated_at, kind, version, release FROM issues \
+                 waits_for, priority, created_at, updated_at, kind, version, release, assigned, assignment_history FROM issues \
                  WHERE number = ?1",
                 [number],
                 |r| {
@@ -341,6 +356,8 @@ impl IssueStore {
                         kind: Kind::parse(&kind).map_err(|_| bad_row("kind"))?,
                         version: version(14)?,
                         release: version(15)?,
+                        assigned: r.get(16)?,
+                        assignment_history: serde_json::from_str(&r.get::<_, String>(17)?).map_err(|_| bad_row("assignment history"))?,
                     })
                 },
             )
@@ -397,15 +414,47 @@ impl IssueStore {
     /// Writes `next` (its row, its links when they changed, and its newest
     /// history entry) inside the open transaction.
     fn write(db: &Connection, next: &Issue, before: Option<&Issue>) -> Result<(), rusqlite::Error> {
+        Self::write_legacy_row(db, next, before)?;
+        if before.is_some_and(|old| !next.assignment_history.starts_with(&old.assignment_history)) {
+            return Err(bad_row("assignment history is append-only"));
+        }
+        let assignment_history = serde_json::to_string(&next.assignment_history)
+            .map_err(|_| bad_row("assignment history"))?;
+        db.execute(
+            "UPDATE issues SET assigned=?2, assignment_history=?3 WHERE number=?1",
+            params![next.number, next.assigned, assignment_history],
+        )?;
+        Ok(())
+    }
+
+    /// Historical-schema fixture seeding; never a runtime compatibility path.
+    #[cfg(test)]
+    pub(super) fn write_legacy(
+        db: &Connection,
+        next: &Issue,
+        before: Option<&Issue>,
+    ) -> Result<(), rusqlite::Error> {
+        let mut historical = next.clone();
+        if historical.owner.is_none() {
+            historical.owner = historical.assigned.clone();
+        }
+        Self::write_legacy_row(db, &historical, before)
+    }
+
+    fn write_legacy_row(
+        db: &Connection,
+        next: &Issue,
+        before: Option<&Issue>,
+    ) -> Result<(), rusqlite::Error> {
         let criteria = serde_json::to_string(&next.criteria).map_err(|_| bad_row("criteria"))?;
         let values = params![
             next.number,
             next.title,
             criteria,
             next.state.as_str(),
-            next.owner,
-            next.reviewer,
-            next.qa_owner,
+            before.map_or(&next.owner, |old| &old.owner),
+            before.map_or(&next.reviewer, |old| &old.reviewer),
+            before.map_or(&next.qa_owner, |old| &old.qa_owner),
             next.next_step,
             next.blocker,
             next.waits_for,
@@ -793,6 +842,9 @@ impl IssueStore {
         self.change(None, |db, _| {
             let workflow = Self::read_workflow(db)?.workflow;
             let mover = roster.mover(&who);
+            if new.priority.is_some() {
+                assignment_store::check_priority(&mover)?;
+            }
             let used = match &new.version {
                 Some(v) => Self::card(db, v)?.is_some(),
                 None => false,
@@ -821,7 +873,14 @@ impl IssueStore {
                 live,
             };
             let note = new.note.clone();
-            let issue = fields::create(number, new, start, who, at, &context)?;
+            let mut issue = fields::create(number, new, start, who.clone(), at, &context)?;
+            issue.record_assignment(roster, who, at);
+            assignment_store::check_assignment(&issue, None, &mover)?;
+            if issue.kind == Kind::Issue && issue.assigned.is_some() {
+                for rule in workflow.rules(start) {
+                    super::check_rule(start, rule, issue.assignee(rule.field), roster)?;
+                }
+            }
             if to.is_some() {
                 release::check_link(&workflow, &issue, None, to.as_ref(), &mover, &note)?;
             }
@@ -914,67 +973,103 @@ impl IssueStore {
             roster,
             delivery,
         } = environment;
-        self.change_many(number, |db, before| {
-            let workflow = Self::workflow_for(db, before)?;
-            let exists = |n: u32| Self::exists(db, n);
-            let context = Context {
-                exists: &exists,
-                live,
-            };
-            let mover = roster.mover(&who);
-            let link = match &edit.release {
-                None => None,
-                Some(to) => Some((
-                    before
-                        .release
-                        .as_ref()
-                        .map(|v| Self::card(db, v))
-                        .transpose()?
-                        .flatten(),
-                    to.as_ref().map(|v| Self::named_card(db, v)).transpose()?,
-                )),
-            };
-            let note = edit.note.clone();
-            let next = fields::edit_in(before, edit, who, at, &context, &workflow, roster)?;
-            Self::wip_ok(db, &workflow, before, &next, roster)?;
-            let mut others = Vec::new();
-            if let Some((from, to)) = link
-                && let Some((card, text)) = release::check_link(
-                    &workflow,
-                    before,
-                    from.as_ref(),
-                    to.as_ref(),
-                    &mover,
-                    &note,
-                )?
-            {
-                // The note goes into the frozen card's history too (rule 3).
-                let mut card = Self::read_issue(db, card)
-                    .map_err(sql)?
-                    .ok_or(IssueError::NotFound(card))?;
-                card.history.push(Change {
-                    at,
-                    who: mover.who(),
-                    kind: ChangeKind::Edit,
-                    from: None,
-                    to: None,
-                    result: None,
-                    note: text,
-                    evidence: String::new(),
-                    commit: String::new(),
-                });
-                card.updated_at = at;
-                others.push(card);
-            }
-            if next.kind == Kind::Issue
-                && let Some(resolve) = delivery
-            {
-                let context = resolve(&next);
-                let book = Self::read_playbook(db, number)?;
-                Self::queue_ready(db, number, &book, &context)?;
-            }
-            Ok((next, others))
-        })
+        self.change_many_with(
+            number,
+            |db, before| {
+                let workflow = Self::workflow_for(db, before)?;
+                let exists = |n: u32| Self::exists(db, n);
+                let context = Context {
+                    exists: &exists,
+                    live,
+                };
+                let mover = roster.mover(&who);
+                let link = match &edit.release {
+                    None => None,
+                    Some(to) => Some((
+                        before
+                            .release
+                            .as_ref()
+                            .map(|v| Self::card(db, v))
+                            .transpose()?
+                            .flatten(),
+                        to.as_ref().map(|v| Self::named_card(db, v)).transpose()?,
+                    )),
+                };
+                let note = edit.note.clone();
+                let next = fields::edit_in(before, edit, who, at, &context, &workflow, roster)?;
+                assignment_store::check_assignment(&next, Some(before), &mover)?;
+                Self::wip_ok(db, &workflow, before, &next, roster)?;
+                Self::check_selection(db, before, &next, roster)?;
+                let mut others = Vec::new();
+                if let Some((from, to)) = link
+                    && let Some((card, text)) = release::check_link(
+                        &workflow,
+                        before,
+                        from.as_ref(),
+                        to.as_ref(),
+                        &mover,
+                        &note,
+                    )?
+                {
+                    // The note goes into the frozen card's history too (rule 3).
+                    let mut card = Self::read_issue(db, card)
+                        .map_err(sql)?
+                        .ok_or(IssueError::NotFound(card))?;
+                    card.history.push(Change {
+                        at,
+                        who: mover.who(),
+                        kind: ChangeKind::Edit,
+                        from: None,
+                        to: None,
+                        result: None,
+                        note: text,
+                        evidence: String::new(),
+                        commit: String::new(),
+                    });
+                    card.updated_at = at;
+                    others.push(card);
+                }
+                Ok((next, others))
+            },
+            |db, next| {
+                if next.kind == Kind::Issue
+                    && let Some(resolve) = delivery
+                {
+                    let context = resolve(next);
+                    let book = Self::read_playbook(db, number)?;
+                    Self::queue_ready(db, number, &book, &context)?;
+                }
+                Ok(())
+            },
+        )
+    }
+
+    fn check_selection(
+        db: &Connection,
+        before: &Issue,
+        next: &Issue,
+        roster: &Roster,
+    ) -> Result<(), Refusal> {
+        if next.kind != Kind::Release {
+            return Ok(());
+        }
+        let old = Self::all_in(db)?;
+        let new: Vec<_> = old
+            .iter()
+            .map(|issue| {
+                if issue.number == before.number {
+                    next.clone()
+                } else {
+                    issue.clone()
+                }
+            })
+            .collect();
+        let snapshots: BTreeMap<_, _> = new
+            .iter()
+            .map(|issue| Self::workflow_for(db, issue).map(|w| (issue.number, w)))
+            .collect::<Result<_, _>>()?;
+        working::check_release_selection(&old, &new, roster, &|issue| &snapshots[&issue.number])?;
+        Ok(())
     }
 
     /// The release card with `version`, as the rules see it.
@@ -1034,6 +1129,15 @@ impl IssueStore {
         number: u32,
         change: impl FnOnce(&Connection, &Issue) -> Result<(Issue, Vec<Issue>), Refusal>,
     ) -> Result<Issue, Refusal> {
+        self.change_many_with(number, change, |_, _| Ok(()))
+    }
+
+    fn change_many_with(
+        &mut self,
+        number: u32,
+        change: impl FnOnce(&Connection, &Issue) -> Result<(Issue, Vec<Issue>), Refusal>,
+        after: impl FnOnce(&Connection, &Issue) -> Result<(), Refusal>,
+    ) -> Result<Issue, Refusal> {
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -1051,6 +1155,7 @@ impl IssueStore {
             Self::write(&tx, other, Some(&old)).map_err(sql)?;
             Self::sync_delivery(&tx, other, Some(&old))?;
         }
+        after(&tx, &next)?;
         #[cfg(test)]
         if self.fail_before_commit {
             return Err(Refusal::Store(StoreError::Unreadable {
@@ -1121,7 +1226,19 @@ impl IssueStore {
                 release::plan_release_move_with(before, mover, change, at, &context, &|i| {
                     snapshots.get(&i.number).unwrap_or(&workflow)
                 })?;
+            Self::check_selection(db, before, &plan.card, roster)?;
             return Ok((plan.card, plan.issues));
+        }
+        let reopening = !workflow.is_open(&before.state) && workflow.is_open(&change.to);
+        if workflow.is_open(&change.to) && !reopening {
+            let active = release::active_release(&Self::all_in(db)?)?;
+            if before.release.as_ref() != Some(&active.version) {
+                return Err(IssueError::Release(format!(
+                    "Issue #{} is queued outside active release {}",
+                    before.number, active.version
+                ))
+                .into());
+            }
         }
         let playbook = Self::read_playbook(db, before.number)?;
         crate::delivery::check_move(&playbook, &before.state, &change.to)
@@ -1134,6 +1251,10 @@ impl IssueStore {
         } else {
             super::assign_and_move(&workflow, before, assign, change, at, &moving)?
         };
+        // Clearing an incompatible successor is phase completion, not a new assignment.
+        if next.assigned.is_some() || !assign.is_empty() || before.state == next.state {
+            assignment_store::check_assignment(&next, Some(before), mover)?;
+        }
         Self::wip_ok(db, &workflow, before, &next, roster)?;
         // Rule 8 (D-10): the released card records the reopen.
         let mut others = Vec::new();
@@ -1259,15 +1380,56 @@ impl IssueStore {
         assign: &fields::Assignees,
         roster: &Roster,
     ) -> Result<Issue, Refusal> {
-        self.change_many(number, |db, before| {
-            if version != before.version() {
-                return Err(Refusal::Conflict {
-                    number,
-                    current: before.version(),
-                });
-            }
-            Self::plan_move(db, before, &Mover::User, change, at, roster, assign)
-        })
+        self.user_move_in_context(
+            number,
+            change,
+            at,
+            version,
+            UserMoveContext {
+                assign,
+                roster,
+                delivery: None,
+            },
+        )
+    }
+
+    pub fn user_move_in_context(
+        &mut self,
+        number: u32,
+        change: Move,
+        at: u64,
+        version: usize,
+        context: UserMoveContext<'_>,
+    ) -> Result<Issue, Refusal> {
+        self.change_many_with(
+            number,
+            |db, before| {
+                if version != before.version() {
+                    return Err(Refusal::Conflict {
+                        number,
+                        current: before.version(),
+                    });
+                }
+                Self::plan_move(
+                    db,
+                    before,
+                    &Mover::User,
+                    change,
+                    at,
+                    context.roster,
+                    context.assign,
+                )
+            },
+            |db, next| {
+                if next.kind == Kind::Issue
+                    && let Some(resolve) = context.delivery
+                {
+                    let book = Self::read_playbook(db, next.number)?;
+                    Self::queue_ready(db, next.number, &book, &resolve(next))?;
+                }
+                Ok(())
+            },
+        )
     }
 
     pub fn get(&self, number: u32) -> Result<Issue, Refusal> {

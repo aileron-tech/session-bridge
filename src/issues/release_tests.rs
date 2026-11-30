@@ -3,6 +3,15 @@ use crate::issues::{Roster, Who, fields};
 use crate::workflow::{default_workflow, states::*};
 use proptest::prelude::*;
 
+/* REQ-060: release lifecycle tests use an explicit custom workflow; phase-role enforcement has dedicated coverage. */
+fn release_workflow() -> Workflow {
+    let mut workflow = default_workflow();
+    for state in &mut workflow.states {
+        state.rules.clear();
+    }
+    workflow
+}
+
 fn st(id: &str) -> StateId {
     StateId::parse(id).unwrap()
 }
@@ -17,7 +26,7 @@ fn new_issue(number: u32, state: &str, release: Option<&str>) -> Issue {
     let new = fields::NewIssue {
         title: format!("Issue {number}"),
         criteria: vec!["works".into()],
-        owner: Some("mono-developer-1".into()),
+        assigned: Some("mono-developer-1".into()),
         ..fields::NewIssue::default()
     };
     let mut issue = fields::create(number, new, &st(DEFINED), Who::User, 1, &context).unwrap();
@@ -63,7 +72,7 @@ fn plan(
     other_frozen: Option<Card>,
 ) -> Result<ReleasePlan, String> {
     plan_on(
-        &default_workflow(),
+        &release_workflow(),
         card,
         mover,
         change,
@@ -214,7 +223,7 @@ needs a note and a release manager, and gives the note for the card's
 history; leaving a planning release is an ordinary edit. */
 #[test]
 fn links_follow_the_freeze_rules() {
-    let workflow = default_workflow();
+    let workflow = release_workflow();
     let at = |state| Card {
         number: 9,
         version: v("1.0"),
@@ -328,7 +337,7 @@ frozen; without a frozen release it can; a card takes no workflow move;
 without a release state nothing is barred. */
 #[test]
 fn the_barrier_guards_the_release_state() {
-    let workflow = default_workflow();
+    let workflow = release_workflow();
     let cards = [
         card(8, "0.9", ReleaseState::Frozen),
         card(9, "1.0", ReleaseState::Planning),
@@ -364,7 +373,7 @@ fn the_barrier_guards_the_release_state() {
     );
 
     // AC-14: no release state: no barrier, and no freeze.
-    let mut unmarked = default_workflow();
+    let mut unmarked = release_workflow();
     for state in &mut unmarked.states {
         state.release = false;
     }
@@ -490,7 +499,7 @@ fn closing_a_release_unlinks_its_open_issues() {
 issues and names what blocks it. */
 #[test]
 fn a_release_status_counts_its_issues() {
-    let workflow = default_workflow();
+    let workflow = release_workflow();
     let planning = card(9, "1.0", ReleaseState::Planning);
     let issues = [
         planning.clone(),
@@ -514,7 +523,7 @@ which stays released, and counted as reopened; back in the release state it
 counts as released again; other moves record nothing. */
 #[test]
 fn a_reopened_issue_is_recorded_on_its_released_card() {
-    let workflow = default_workflow();
+    let workflow = release_workflow();
     let shipped = card(9, "1.0", ReleaseState::Released);
     let issue = new_issue(1, RELEASED, Some("1.0"));
     let cards = [shipped.clone()];
@@ -577,7 +586,7 @@ proptest! {
     the release state or closed. */
     #[test]
     fn the_barrier_holds_for_any_sequence(ops in proptest::collection::vec(op(), 1..60)) {
-        let workflow = default_workflow();
+        let workflow = release_workflow();
         let roster = Roster::default();
         let moving = MoveContext { roster: &roster };
         let mut issues: Vec<Issue> = (1..=4).map(|n| new_issue(n, DEFINED, None)).collect();

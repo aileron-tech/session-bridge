@@ -14,7 +14,7 @@ fn fixture() -> (Playbook, Context) {
         depends_on: vec![],
         required: true,
         independent_of_owner: false,
-        assignee: AssigneeField::Owner,
+        assignee: AssigneeField::Assigned,
     }];
     let context = Context {
         actor: Actor::Session {
@@ -24,7 +24,7 @@ fn fixture() -> (Playbook, Context) {
         },
         state: state(),
         owner_session: Some("codex:one".into()),
-        assignees: BTreeMap::from([(AssigneeField::Owner, "codex:one".into())]),
+        assignees: BTreeMap::from([(AssigneeField::Assigned, "codex:one".into())]),
         can_work: true,
     };
     let book = initialize(workflow, 7, 0);
@@ -384,8 +384,7 @@ fn reassignment_does_not_transfer_attempt_ownership() {
     let mut reassigned = context.clone();
     reassigned
         .assignees
-        .insert(AssigneeField::Owner, "codex:two".into());
-    reassigned.owner_session = Some("codex:two".into());
+        .insert(AssigneeField::Assigned, "codex:two".into());
     reassigned.actor = Actor::Session {
         id: "codex:two".into(),
         name: "replacement".into(),
@@ -452,4 +451,157 @@ fn empty_plan_does_not_preempt_workflow_transition_errors() {
     let to = StateId::parse("review").unwrap();
     assert!(book.configuration.guard(&from, &to).is_none());
     assert!(check_move(&book, &from, &to).is_ok());
+}
+
+/* REQ-060: canonical delivery configuration uses assigned; legacy slots remain decodable only for migration. */
+#[test]
+fn delivery_configuration_requires_assigned_slot() {
+    let (book, _) = fixture();
+    assert!(validate(&book.configuration, &|_| true).is_empty());
+    for legacy in [
+        AssigneeField::Owner,
+        AssigneeField::Reviewer,
+        AssigneeField::QaOwner,
+    ] {
+        let mut configuration = book.configuration.clone();
+        configuration.delivery[0].assignee = legacy;
+        let preserved: Workflow =
+            serde_json::from_str(&serde_json::to_string(&configuration).unwrap()).unwrap();
+        assert_eq!(
+            preserved.delivery[0].assignee, legacy,
+            "historical snapshots remain decodable"
+        );
+        let errors = validate(&preserved, &|_| true);
+        assert!(
+            errors.iter().any(|message| message.contains("assigned")),
+            "{errors:?}"
+        );
+    }
+}
+
+/* REQ-060: revision maintenance follows current assigned, not historical developer identity. */
+#[test]
+fn revision_binding_uses_current_assignment_not_legacy_owner() {
+    let (book, mut context) = fixture();
+    context.owner_session = Some("codex:historical".into());
+    let changed = run(
+        &book,
+        &context,
+        Action::SetRevision {
+            revision: "current-assignee-source".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        changed.source_revision.as_deref(),
+        Some("current-assignee-source")
+    );
+    context.actor = Actor::Session {
+        id: "codex:historical".into(),
+        name: "historical-developer".into(),
+        roles: vec!["developer".into()],
+    };
+    assert!(
+        run(
+            &changed,
+            &context,
+            Action::SetRevision {
+                revision: "legacy-owner-source".into()
+            }
+        )
+        .is_err()
+    );
+}
+
+/* REQ-060: A -> B -> A reassignment invalidates A's old ready claim even with current aggregate CAS. */
+#[test]
+fn assignment_round_trip_invalidates_old_ready_generation() {
+    let (book, context) = fixture();
+    let old_claim = start(&book);
+    let reassigned = assignment_changed(&book, "project-manager", "Assign B", 10).unwrap();
+    let returned =
+        assignment_changed(&reassigned, "project-manager", "Assign A again", 11).unwrap();
+    assert_eq!(returned.source_revision, book.source_revision);
+    assert_eq!(returned.configuration_version, book.configuration_version);
+    assert_eq!(returned.configuration, book.configuration);
+    assert_eq!(returned.generation, book.generation + 2);
+    assert_eq!(returned.version, book.version + 2);
+    assert!(run(&returned, &context, old_claim).is_err());
+    assert!(run(&returned, &context, start(&returned)).is_ok());
+}
+
+/* REQ-060: reassignment invalidates routing tokens without invalidating PASS or clearing approval holds. */
+#[test]
+fn assignment_change_preserves_results_holds_and_audit() {
+    let (mut book, context) = fixture();
+    let mut held_step = book.configuration.delivery[0].clone();
+    held_step.id = "permission".into();
+    book.configuration.delivery.push(held_step);
+    book.steps.push(StepState {
+        id: "permission".into(),
+        execution: Execution::Pending,
+        approval_hold: None,
+    });
+    let running = run(&book, &context, start(&book)).unwrap();
+    let passed = run(
+        &running,
+        &context,
+        Action::Complete {
+            step: "unit".into(),
+            attempt_version: running.version,
+            source_revision: "abc123".into(),
+            result: Outcome::Pass,
+            evidence: "Verified source".into(),
+        },
+    )
+    .unwrap();
+    let held = run(
+        &passed,
+        &context,
+        Action::Block {
+            step: "permission".into(),
+            attempt_version: None,
+            kind: BlockerKind::Approval,
+            reason: "Needs user".into(),
+        },
+    )
+    .unwrap();
+    let changed = assignment_changed(&held, "project-manager", "Assign another agent", 12).unwrap();
+    assert_eq!(changed.steps, held.steps);
+    assert_eq!(changed.source_revision, held.source_revision);
+    assert_eq!(changed.configuration, held.configuration);
+    assert_eq!(changed.events.len(), held.events.len() + 1);
+    assert!(changed.events.starts_with(&held.events));
+    let event = changed.events.last().unwrap();
+    assert_eq!(
+        (
+            event.action.as_str(),
+            event.actor.as_str(),
+            event.note.as_str(),
+            event.at
+        ),
+        (
+            "assignment_changed",
+            "project-manager",
+            "Assign another agent",
+            12
+        )
+    );
+    assert_eq!(event.generation, changed.generation);
+    assert_eq!(event.version, changed.version);
+}
+
+/* REQ-060: a running attempt must be explicitly recovered before its assignment changes. */
+#[test]
+fn assignment_change_refuses_running_attempt() {
+    let (book, context) = fixture();
+    let running = run(&book, &context, start(&book)).unwrap();
+    assert!(matches!(
+        assignment_changed(&running, "project-manager", "Assign B", 10),
+        Err(Error::Refused(_))
+    ));
+    assert!(matches!(
+        running.steps[0].execution,
+        Execution::Running { .. }
+    ));
 }

@@ -3,8 +3,11 @@
 //! actively (W-7) and the limit of one (W-8). Pure.
 use serde::{Deserialize, Serialize};
 
-use super::{ChangeKind, Issue, IssueError, Roster, StateId, Verdict, Who, release::Kind};
-use crate::workflow::{AssigneeField, Source, Workflow};
+use super::{
+    ChangeKind, Issue, IssueError, Roster, StateId, Verdict, Who,
+    release::{Kind, active_release},
+};
+use crate::workflow::{AssigneeField, Workflow};
 
 /// The roles exempt from the "no issue" warning and the WIP limit as
 /// coordinators (D-B4, W-8): the root holder and the project manager.
@@ -71,43 +74,22 @@ pub fn release_goal(_issue: &Issue, _issues: &[Issue]) -> Option<Goal> {
 }
 
 /// The goal of the project's current release (W-11): the frozen one, else
-/// the planning release with the lowest version order, else none; none
+/// unique lowest-priority planning release, else none; none
 /// until release cards carry goals (REQ-052 A-2, #49).
 pub fn current_release_goal(_issues: &[Issue]) -> Option<Goal> {
     None
 }
 
-/// The field of `state` naming the session an issue there waits on (W-2,
-/// D-B2): the first field of its assignment rules when it has any; else
-/// `reviewer` when a move out of it needs a mover other than the owner (a
-/// reviewer's verdict), `qa_owner` when a move out of it leads into the
-/// release state, and `owner` otherwise. Only transitions from the state
-/// itself count, not `*open` ones.
-pub fn responsible(workflow: &Workflow, state: &StateId) -> AssigneeField {
-    if let Some(rule) = workflow.rules(state).first() {
-        return rule.field;
-    }
-    let out = || {
-        workflow
-            .transitions
-            .iter()
-            .filter(move |t| matches!(&t.from, Source::State(from) if from == state))
-    };
-    if out().any(|t| t.guard.not_owner) {
-        AssigneeField::Reviewer
-    } else if workflow
-        .release_state()
-        .is_some_and(|release| out().any(|t| &t.to == release))
-    {
-        AssigneeField::QaOwner
-    } else {
-        AssigneeField::Owner
-    }
+/// Current responsibility is the single assignment (REQ-060). Legacy fields
+/// remain provenance and never supply implicit current ownership.
+pub fn responsible(_workflow: &Workflow, _state: &StateId) -> AssigneeField {
+    AssigneeField::Assigned
 }
 
 /// The session `issue` waits on now when that counts as work in progress
 /// (W-7, D-B6): the issue is work, open, not in the start state, its state
-/// counts (`wip`), and the state's responsible field names a session.
+/// counts (`wip`), and assigned names a session. This is stage eligibility;
+/// callers with project rows additionally apply active-release selection.
 pub fn active_holder<'a>(workflow: &Workflow, issue: &'a Issue) -> Option<&'a str> {
     let state = workflow.state(&issue.state)?;
     let counts =
@@ -119,30 +101,62 @@ pub fn active_holder<'a>(workflow: &Workflow, issue: &'a Issue) -> Option<&'a st
 
 /// The issues `name` holds actively, in board order (priority, number).
 pub fn active<'a>(workflow: &Workflow, issues: &'a [Issue], name: &str) -> Vec<&'a Issue> {
+    let Ok(release) = active_release(issues) else {
+        return Vec::new();
+    };
     let mut held: Vec<&Issue> = issues
         .iter()
-        .filter(|i| active_holder(workflow, i) == Some(name))
+        .filter(|i| {
+            i.release.as_ref() == Some(&release.version) && active_holder(workflow, i) == Some(name)
+        })
         .collect();
     held.sort_by_key(|i| (i.priority, i.number));
     held
 }
 
-/// The fields of `issue` that name `name`, in field order.
-fn fields_naming(issue: &Issue, name: &str) -> Vec<AssigneeField> {
-    [
-        AssigneeField::Owner,
-        AssigneeField::Reviewer,
-        AssigneeField::QaOwner,
-    ]
-    .into_iter()
-    .filter(|f| issue.assignee(*f) == Some(name))
-    .collect()
+/// A release switch must not activate queued duplicate holds (REQ-060).
+/// The store supplies before/after project rows in the same transaction. An
+/// unchanged selection preserves existing excess; ties still refuse starts.
+pub fn check_release_selection<'a>(
+    before: &[Issue],
+    after: &[Issue],
+    roster: &Roster,
+    workflow_for: &dyn Fn(&Issue) -> &'a Workflow,
+) -> Result<(), IssueError> {
+    let Ok(selected) = active_release(after) else {
+        return Ok(());
+    };
+    if active_release(before).is_ok_and(|old| old.version == selected.version) {
+        return Ok(());
+    }
+    let mut candidates: Vec<&Issue> = after
+        .iter()
+        .filter(|issue| is_work(issue) && issue.release.as_ref() == Some(&selected.version))
+        .collect();
+    candidates.sort_by_key(|issue| (issue.priority, issue.number));
+    let mut held = std::collections::BTreeMap::new();
+    for issue in candidates {
+        let Some(name) = active_holder(workflow_for(issue), issue) else {
+            continue;
+        };
+        if is_exempt(roster.role(name)) {
+            continue;
+        }
+        if let Some(previous) = held.insert(name, issue) {
+            return Err(IssueError::Wip {
+                session: name.to_owned(),
+                number: previous.number,
+                title: previous.title.clone(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// The current issue of the session `name` (W-1, D-B11): among the open
-/// work issues naming it as owner, reviewer or QA owner, first the ones it
-/// holds actively (a returned fix first among them), then the ones where
-/// it is the state's responsible field, then board order; a queued issue
+/// work issues assigned to it, first selected-release active work (a returned
+/// fix first), then selected-release queued work, then future-release work
+/// in board order; a queued issue
 /// never ranks above an active one. The rest are counted. `None` when it
 /// holds none. `project_goal` is the project's.
 pub fn working_on(
@@ -161,53 +175,59 @@ pub fn working_on_with<'a>(
     project_goal: Option<&str>,
     workflow_for: &dyn Fn(&Issue) -> &'a Workflow,
 ) -> Option<WorkingOn> {
-    // Each held issue with its rank (D-B11): active, a returned fix among
-    // the active ones, the responsible field; then board order.
-    let mut held: Vec<((bool, bool, bool), &Issue, AssigneeField)> = issues
+    let selected = active_release(issues).ok();
+    let current = |issue: &Issue| {
+        selected
+            .as_ref()
+            .is_some_and(|release| issue.release.as_ref() == Some(&release.version))
+    };
+    let mut held: Vec<((bool, bool, bool), &Issue)> = issues
         .iter()
-        .filter(|i| is_work(i) && workflow_for(i).is_open(&i.state))
-        .filter_map(|i| {
-            let fields = fields_naming(i, name);
-            let responsible = responsible(workflow_for(i), &i.state);
-            let active = active_holder(workflow_for(i), i) == Some(name);
-            let rank = |responsible| (active, active && is_returned(i), responsible);
-            if fields.contains(&responsible) {
-                Some((rank(true), i, responsible))
-            } else {
-                fields.first().map(|f| (rank(false), i, *f))
-            }
+        .filter(|issue| {
+            is_work(issue)
+                && workflow_for(issue).is_open(&issue.state)
+                && issue.assignee(AssigneeField::Assigned) == Some(name)
+        })
+        .map(|issue| {
+            let active = current(issue) && active_holder(workflow_for(issue), issue) == Some(name);
+            (
+                (active, active && is_returned(issue), current(issue)),
+                issue,
+            )
         })
         .collect();
-    held.sort_by_key(|((active, returned, responsible), i, _)| {
-        (!active, !returned, !responsible, i.priority, i.number)
+    held.sort_by_key(|((active, returned, current), issue)| {
+        (!active, !returned, !current, issue.priority, issue.number)
     });
-    let (_, first, field) = *held.first()?;
+    let (_, first) = *held.first()?;
     Some(WorkingOn {
         number: first.number,
         title: first.title.clone(),
         state: first.state.clone(),
-        field,
+        field: AssigneeField::Assigned,
         others: held.len() - 1,
-        wip: issues
-            .iter()
-            .filter(|i| active_holder(workflow_for(i), i) == Some(name))
-            .count(),
+        wip: held.iter().filter(|((active, _, _), _)| *active).count(),
         project_goal: project_goal.map(str::to_owned),
         release_goal: release_goal(first, issues),
     })
 }
 
-/// Whether the change from `before` to `next` is a verdict returning the
-/// issue to the session it waits on (D-B12): it ends with a NOT PASS move
-/// and leaves the state's responsible field as it was.
-fn returns_by_verdict(workflow: &Workflow, before: &Issue, next: &Issue) -> bool {
-    let field = responsible(workflow, &next.state);
+/// A NOT PASS return to a previous developer or the previous holder of the
+/// exact destination stage. Current assignment never replaces provenance.
+fn returns_by_verdict(_workflow: &Workflow, before: &Issue, next: &Issue) -> bool {
+    let Some(assigned) = next.assignee(AssigneeField::Assigned) else {
+        return false;
+    };
     next.history.len() > before.history.len()
-        && next
-            .history
-            .last()
-            .is_some_and(|c| c.kind == ChangeKind::Move && c.result == Some(Verdict::NotPass))
-        && before.assignee(field) == next.assignee(field)
+        && next.history.last().is_some_and(|c| {
+            c.kind == ChangeKind::Move
+                && c.result == Some(Verdict::NotPass)
+                && c.to.as_ref() == Some(&next.state)
+        })
+        && before.assignment_history.iter().any(|entry| {
+            entry.session == assigned
+                && (entry.role.as_deref() == Some("developer") || entry.state == next.state)
+        })
 }
 
 /// Checks the WIP limit of one on a change from `before` to `next` (W-8,
@@ -240,7 +260,29 @@ pub fn check_wip_with<'a>(
     let Some(name) = active_holder(workflow, next) else {
         return Ok(());
     };
-    if active_holder(workflow, before) == Some(name)
+    if before.state == next.state
+        && before.release == next.release
+        && before.assignee(AssigneeField::Assigned) == next.assignee(AssigneeField::Assigned)
+    {
+        return Ok(());
+    }
+    let selected = active_release(issues)?;
+    let Some(release) = &next.release else {
+        return Err(IssueError::Release(
+            "Assign a release before starting work".into(),
+        ));
+    };
+    if release != &selected.version {
+        if before.state != next.state {
+            return Err(IssueError::Release(format!(
+                "Release {release} is queued; active release is {}",
+                selected.version
+            )));
+        }
+        return Ok(());
+    }
+    if (before.release.as_ref() == Some(&selected.version)
+        && active_holder(workflow, before) == Some(name))
         || is_exempt(roster.role(name))
         || returns_by_verdict(workflow, before, next)
     {
@@ -248,7 +290,11 @@ pub fn check_wip_with<'a>(
     }
     let held = issues
         .iter()
-        .filter(|i| i.number != next.number && active_holder(workflow_for(i), i) == Some(name))
+        .filter(|i| {
+            i.number != next.number
+                && i.release.as_ref() == Some(&selected.version)
+                && active_holder(workflow_for(i), i) == Some(name)
+        })
         .min_by_key(|i| (i.priority, i.number));
     match held {
         None => Ok(()),

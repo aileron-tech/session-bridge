@@ -125,6 +125,11 @@ impl Control {
                 let issue = store
                     .get(handoff.number)
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
+                let all = store.all().map_err(|e| anyhow::anyhow!("{e}"))?;
+                let active = crate::issues::release::active_release(&all);
+                if !active.is_ok_and(|card| issue.release.as_ref() == Some(&card.version)) {
+                    return Ok(false);
+                }
                 let book = store
                     .playbook(handoff.number)
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -138,6 +143,11 @@ impl Control {
                     &live,
                     folder,
                 );
+                if let Err(reason) = store.check_delivery_readiness(handoff.number, &context.actor)
+                {
+                    eprintln!("Pipeline handoff {} remains pending: {reason}", handoff.id);
+                    return Ok(false);
+                }
                 let definition = book
                     .configuration
                     .delivery
@@ -152,8 +162,7 @@ impl Control {
                             && (step.roles.is_empty()
                                 || step.roles.iter().any(|r| roles.contains(r)))
                             && (!step.independent_of_owner
-                                || context.owner_session.as_deref()
-                                    != Some(handoff.target.as_str()))
+                                || issue.independent_reviewer(&handoff.target))
                     });
                 let state = if current { "dispatching" } else { "superseded" };
                 let changed = store

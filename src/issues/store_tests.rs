@@ -15,7 +15,7 @@ fn live(name: &str) -> bool {
     LIVE.contains(&name)
 }
 fn dev() -> Who {
-    Who::Session("mono-developer-1".into())
+    Who::User
 }
 fn folder() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
@@ -24,11 +24,45 @@ fn folder() -> tempfile::TempDir {
     crate::platform::ensure_private_dir(dir.path()).unwrap();
     dir
 }
+/* REQ-060: unrelated persistence checks use an explicit ruleless workflow and active release. */
+fn open_fixture(path: &Path) -> Result<IssueStore, StoreError> {
+    let mut store = IssueStore::open(path)?;
+    if store.all().unwrap().is_empty() {
+        let mut workflow = default_workflow();
+        for state in &mut workflow.states {
+            state.rules.clear();
+            state.release = false;
+        }
+        store
+            .save_workflow(0, workflow, &BTreeMap::new(), 0, &|_| true)
+            .unwrap();
+        let card = fields::create(
+            0,
+            NewIssue {
+                title: "Fixture release".into(),
+                kind: Kind::Release,
+                version: Some(Version::parse("1.0").unwrap()),
+                ..NewIssue::default()
+            },
+            &ReleaseState::Planning.id(),
+            Who::User,
+            0,
+            &Context {
+                exists: &|_| false,
+                live: &|_| true,
+            },
+        )
+        .unwrap();
+        IssueStore::write(&store.db, &card, None).unwrap();
+    }
+    Ok(store)
+}
 fn new_issue(title: &str) -> NewIssue {
     NewIssue {
         title: title.into(),
         criteria: vec!["It works".into()],
-        owner: Some("mono-developer-1".into()),
+        assigned: Some("mono-developer-1".into()),
+        release: Some(Version::parse("1.0").unwrap()),
         ..NewIssue::default()
     }
 }
@@ -58,8 +92,8 @@ again, and the next number continues. */
 #[test]
 fn numbers_per_project_and_survives_reopening() {
     let (a, b) = (folder(), folder());
-    let mut store_a = IssueStore::open(a.path()).unwrap();
-    let mut store_b = IssueStore::open(b.path()).unwrap();
+    let mut store_a = open_fixture(a.path()).unwrap();
+    let mut store_b = open_fixture(b.path()).unwrap();
     assert_eq!(
         store_a
             .create(new_issue("One"), dev(), 1, &live)
@@ -93,7 +127,7 @@ fn numbers_per_project_and_survives_reopening() {
     );
     let before = store_a.all().unwrap();
     drop(store_a);
-    let mut again = IssueStore::open(a.path()).unwrap();
+    let mut again = open_fixture(a.path()).unwrap();
     assert_eq!(again.all().unwrap(), before);
     assert_eq!(again.get(2).unwrap().history.len(), 2);
     assert_eq!(
@@ -110,7 +144,7 @@ triggers refuse it), and a refused change appends nothing. */
 #[test]
 fn history_is_append_only() {
     let dir = folder();
-    let mut store = IssueStore::open(dir.path()).unwrap();
+    let mut store = open_fixture(dir.path()).unwrap();
     store.create(new_issue("One"), dev(), 1, &live).unwrap();
     for statement in ["UPDATE history SET note = 'x'", "DELETE FROM history"] {
         let refused = store.db().execute(statement, []).unwrap_err().to_string();
@@ -127,7 +161,7 @@ fn history_is_append_only() {
             .edit(
                 1,
                 Edit {
-                    owner: Some(Some("gone".into())),
+                    assigned: Some(Some("gone".into())),
                     ..Edit::default()
                 },
                 dev(),
@@ -148,7 +182,7 @@ row, no history row and no index entry. */
 #[test]
 fn a_fault_before_commit_leaves_nothing() {
     let dir = folder();
-    let mut store = IssueStore::open(dir.path()).unwrap();
+    let mut store = open_fixture(dir.path()).unwrap();
     store.create(new_issue("Kept"), dev(), 1, &live).unwrap();
     let before = counts(&store);
     store.fail_before_commit = true;
@@ -179,7 +213,7 @@ and the issue is unchanged. */
 #[test]
 fn a_held_lock_refuses_the_change() {
     let dir = folder();
-    let mut store = IssueStore::open(dir.path()).unwrap();
+    let mut store = open_fixture(dir.path()).unwrap();
     store.create(new_issue("One"), dev(), 1, &live).unwrap();
     let path = dir.path().join(FILE);
     let (locked, release) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
@@ -217,7 +251,7 @@ nothing; the current version succeeds. */
 #[test]
 fn a_stale_version_is_a_conflict() {
     let dir = folder();
-    let mut store = IssueStore::open(dir.path()).unwrap();
+    let mut store = open_fixture(dir.path()).unwrap();
     store.create(new_issue("One"), dev(), 1, &live).unwrap();
     assert_eq!(
         store.move_issue(1, note(st(IN_PROGRESS), "go"), by(Who::User), 2, Some(0)),
@@ -240,7 +274,7 @@ applies the filters. */
 #[test]
 fn searches_by_rank_and_finds_changes_at_once() {
     let dir = folder();
-    let mut store = IssueStore::open(dir.path()).unwrap();
+    let mut store = open_fixture(dir.path()).unwrap();
     let mut noted = new_issue("Board layout");
     noted.note = "the login page broke".into();
     store.create(noted, dev(), 1, &live).unwrap();
@@ -316,7 +350,15 @@ fn searches_by_rank_and_finds_changes_at_once() {
         assert!(store.search(hostile, &all, 20).is_ok(), "{hostile}");
     }
     assert_eq!(numbers(&store, "NOT login", &all), [2, 1]);
-    assert_eq!(store.all().unwrap().len(), 3);
+    assert_eq!(
+        store
+            .all()
+            .unwrap()
+            .iter()
+            .filter(|issue| issue.kind == Kind::Issue)
+            .count(),
+        3
+    );
 
     assert_eq!(
         numbers(
@@ -365,7 +407,7 @@ domain: a release needs result PASS, evidence and a commit. */
 #[test]
 fn moves_through_the_store_follow_the_checks() {
     let dir = folder();
-    let mut store = IssueStore::open(dir.path()).unwrap();
+    let mut store = open_fixture(dir.path()).unwrap();
     store.create(new_issue("One"), dev(), 1, &live).unwrap();
     store
         .move_issue(1, note(st(IN_PROGRESS), "start"), by(dev()), 2, None)
@@ -373,7 +415,7 @@ fn moves_through_the_store_follow_the_checks() {
     store
         .move_issue(1, note(st(REVIEW), "diff ready"), by(dev()), 3, None)
         .unwrap();
-    let reviewer = Who::Session("mono-reviewer-1".into());
+    let reviewer = Who::User;
     let pass = |to, evidence: &str, commit: &str| Move {
         to,
         note: "ok".into(),
@@ -431,7 +473,7 @@ matching words, or a rarer word, rank higher; ties by number. */
 #[test]
 fn ranks_a_fixed_corpus() {
     let dir = folder();
-    let mut store = IssueStore::open(dir.path()).unwrap();
+    let mut store = open_fixture(dir.path()).unwrap();
     let issue =
         |title: &str, criteria: &[&str], next: &str, blocker: &str, reqs: &[&str], note: &str| {
             NewIssue {

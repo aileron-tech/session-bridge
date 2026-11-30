@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 mod operations;
 mod validation;
-pub use operations::{adopt, apply, check_move, enter_stage};
+pub use operations::{adopt, apply, assignment_changed, check_move, enter_stage};
 pub use validation::validate;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

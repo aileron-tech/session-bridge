@@ -8,7 +8,7 @@ use crate::workflow::Workflow;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filter {
     pub state: Option<StateId>,
-    pub owner: Option<String>,
+    pub assigned: Option<String>,
     pub blocked: Option<bool>,
     /// Adds issues in states that are not open (released and closed).
     pub include_closed: bool,
@@ -35,9 +35,9 @@ impl Filter {
             && (self.include_closed || open)
             && self.state.as_ref().is_none_or(|s| s == &issue.state)
             && self
-                .owner
+                .assigned
                 .as_ref()
-                .is_none_or(|o| issue.owner.as_ref() == Some(o))
+                .is_none_or(|o| issue.assigned.as_ref() == Some(o))
             && self.blocked.is_none_or(|b| b == blocked)
     }
 }
@@ -110,10 +110,10 @@ fn cell(text: &str) -> String {
         .replace(['\n', '\r'], "\\n")
 }
 
-/// The Markdown table `issue | state | owner | next step | blocker` (AC-14).
+/// The Markdown table `issue | state | assigned | next step | blocker` (AC-14).
 pub fn table(rows: &[super::view::IssueRow]) -> String {
     let mut out =
-        String::from("| issue | state | owner | next step | blocker |\n|---|---|---|---|---|\n");
+        String::from("| issue | state | assigned | next step | blocker |\n|---|---|---|---|---|\n");
     for row in rows {
         let mut blocker = row.blocker.clone();
         if let Some(n) = row.waits_for.filter(|_| row.blocked) {
@@ -127,7 +127,7 @@ pub fn table(rows: &[super::view::IssueRow]) -> String {
             row.number,
             cell(&row.title),
             row.state,
-            cell(row.owner.as_deref().unwrap_or("")),
+            cell(row.assigned.as_deref().unwrap_or("")),
             cell(&row.next_step),
             cell(&blocker),
         ));
