@@ -125,7 +125,9 @@ cannot start or close root sessions, other sessions can do neither, and the
 admin page acts only as the user. REQ-038: a project whose sessions ended stays listed.
 REQ-040: the admin page stars projects, kept in stars.json across a restart, and
 starred projects are listed first. REQ-043: AC-51 (A-2): a started session's
-first prompt ends with the project goal, labelled as the user's. */
+first prompt ends with the project goal, labelled as the user's. REQ-057: AC-1,
+AC-3: nobody closes the session that holds root, the user and root itself
+included, with one text; once it holds another role the user closes it. */
 #[tokio::test]
 async fn root_sessions_start_and_close_sessions() {
     let mut node = Node::new("sp", None);
@@ -443,8 +445,9 @@ async fn root_sessions_start_and_close_sessions() {
         })
         .await,
     );
-    assert!(
-        message.contains("Only a session with the root role"),
+    // REQ-057: the root check comes first, for every caller.
+    assert_eq!(
+        message, "mono-root-1 holds root; the bridge does not close or restart it",
         "{message}"
     );
 
@@ -456,8 +459,9 @@ async fn root_sessions_start_and_close_sessions() {
         })
         .await,
     );
-    assert!(
-        message.contains("Only the user closes a root session"),
+    // REQ-057 supersedes "Only the user closes a root session".
+    assert_eq!(
+        message, "mono-root-1 holds root; the bridge does not close or restart it",
         "{message}"
     );
     let closed = node
@@ -479,12 +483,26 @@ async fn root_sessions_start_and_close_sessions() {
     })
     .await;
 
-    // The next reviewer takes the free number again; the user closes root.
+    // The next reviewer takes the free number again. REQ-057 supersedes
+    // "the user closes root": the user's close of root is refused too, and
+    // the user closes it once it holds another role.
     let again = page
         .ok(serde_json::json!({"method": "spawn", "project": "mono", "agent": "claude", "role": "reviewer"}))
         .await;
     assert_eq!(again["name"], "mono-reviewer-1", "{again}");
     live(&node, "mono-reviewer-1").await;
+    let (_, refused) = page
+        .call(serde_json::json!({"method": "close", "session_id": root.session_id}))
+        .await;
+    assert_eq!(refused["result"], "error", "{refused}");
+    assert_eq!(
+        refused["message"], "mono-root-1 holds root; the bridge does not close or restart it",
+        "{refused}"
+    );
+    page.ok(
+        serde_json::json!({"method": "assign_role", "session_id": root.session_id, "role": "qa"}),
+    )
+    .await;
     let closed = page
         .ok(serde_json::json!({"method": "close", "session_id": root.session_id}))
         .await;
@@ -1377,6 +1395,84 @@ async fn the_user_restarts_a_started_session() {
     node.stop().await;
 }
 
+/* REQ-049: L-1 (#82): a launch record's client pid survives a bridge
+restart (read from launches.json), and a restart's new client takes it over
+at its claim; the record is written with the new pid. */
+#[tokio::test]
+async fn a_restart_claim_takes_over_the_client_pid() {
+    let mut node = Node::new("rc", None);
+    let home = node.home.path().to_path_buf();
+    let (tools, logs, work) = (
+        home.join("tools"),
+        home.join("logs"),
+        home.join("work").join("mono"),
+    );
+    for dir in [&tools, &logs, &work, &home.join(".codex/sessions")] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    node.env.extend([
+        (
+            "SESSION_BRIDGE_TERMINAL".into(),
+            script(&tools.join("terminal"), TERMINAL),
+        ),
+        (
+            "SESSION_BRIDGE_CODEX_BIN".into(),
+            script(&tools.join("codex"), CODEX),
+        ),
+        ("SB_TEST_LOGS".into(), logs.display().to_string()),
+    ]);
+    let _cleanup = Cleanup(tools.clone());
+    node.start().await;
+    let page = AdminPage::open(&node).await;
+    page.ok(serde_json::json!({"method": "save_role", "name": "qa", "prompt": "Test it."}))
+        .await;
+    page.ok(
+        serde_json::json!({"method": "spawn", "project": work, "agent": "codex", "role": "qa"}),
+    )
+    .await;
+    let codex = live(&node, "mono-qa-1").await;
+    let records = node.data().join("launches.json");
+    let client = |launches: &serde_json::Value| {
+        launches["sessions"][&codex.session_id]["client_pid"].as_u64()
+    };
+    let read =
+        || -> serde_json::Value { serde_json::from_slice(&fs::read(&records).unwrap()).unwrap() };
+    eventually("the launch record", async || {
+        read()["sessions"].get(&codex.session_id).map(|_| ())
+    })
+    .await;
+    let pid_of = async |page: &AdminPage| -> u32 {
+        page.ok(serde_json::json!({"method": "restart_preview", "session_id": codex.session_id}))
+            .await["pid"]
+            .as_u64()
+            .unwrap_or(0) as u32
+    };
+    let old = pid_of(&page).await;
+    assert_ne!(old, 0);
+    assert_eq!(client(&read()), None, "a plain start names no client");
+
+    // The record names the session's client, as a start on the app server
+    // will (S3a); the bridge reads it from launches.json after a restart.
+    node.stop().await;
+    let mut launches = read();
+    launches["sessions"][&codex.session_id]["client_pid"] = old.into();
+    fs::write(&records, launches.to_string()).unwrap();
+    node.start().await;
+    let page = AdminPage::open(&node).await;
+    live(&node, "mono-qa-1").await;
+    page.ok(serde_json::json!({"method": "user_restart", "session_id": codex.session_id, "pid": old, "role": "qa"})).await;
+    let new = eventually("the new client claimed", async || {
+        let now = client(&read())? as u32;
+        (now != old).then_some(now)
+    })
+    .await;
+    eventually("the session is back under its new client", async || {
+        (pid_of(&page).await == new).then_some(())
+    })
+    .await;
+    node.stop().await;
+}
+
 /* REQ-049: AC-7, M-1, M-2: while a restarted session is away its messages
 wait as "<name> is restarting" and the listing shows it restarting; once
 it is back they are no longer held for the restart; a restart that does
@@ -1602,4 +1698,271 @@ async fn messages_wait_for_a_restarting_session() {
         .await;
     assert_eq!(preview["record"]["role"], "hold", "{preview}");
     node.stop().await;
+}
+
+/// The one refusal for the root session these tests start (REQ-057).
+const HOLDS_ROOT: &str = "mono-root-1 holds root; the bridge does not close or restart it";
+
+/// A bridge with stand-in tools and the root session the user started from
+/// the page (so it has a launch record), with its process id.
+struct RootNode {
+    node: Node,
+    page: AdminPage,
+    home: std::path::PathBuf,
+    work: std::path::PathBuf,
+    root: Session,
+    root_pid: u32,
+    _cleanup: Cleanup,
+}
+
+async fn root_node(name: &str) -> RootNode {
+    let mut node = Node::new(name, None);
+    let home = node.home.path().to_path_buf();
+    let (tools, logs, work) = (
+        home.join("tools"),
+        home.join("logs"),
+        home.join("work").join("mono"),
+    );
+    for dir in [&tools, &logs, &work, &home.join(".claude/prompts")] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    node.env.extend([
+        (
+            "SESSION_BRIDGE_TERMINAL".into(),
+            script(&tools.join("terminal"), TERMINAL),
+        ),
+        (
+            "SESSION_BRIDGE_CLAUDE_BIN".into(),
+            script(&tools.join("claude"), CLAUDE),
+        ),
+        (
+            "SESSION_BRIDGE_CODEX_BIN".into(),
+            script(&tools.join("codex"), CODEX),
+        ),
+        ("SB_TEST_LOGS".into(), logs.display().to_string()),
+    ]);
+    fs::set_permissions(home.join(".claude"), fs::Permissions::from_mode(0o700)).unwrap();
+    let cleanup = Cleanup(tools.clone());
+    node.start().await;
+    let page = AdminPage::open(&node).await;
+    page.ok(serde_json::json!({"method": "save_role", "name": "qa", "prompt": "Test it."}))
+        .await;
+    page.ok(
+        serde_json::json!({"method": "spawn", "project": work, "agent": "claude", "role": "root"}),
+    )
+    .await;
+    let root = live(&node, "mono-root-1").await;
+    let root_pid = claude_pid(&home, &root.session_id);
+    assert!(discovery::is_alive(root_pid));
+    RootNode {
+        node,
+        page,
+        home,
+        work,
+        root,
+        root_pid,
+        _cleanup: cleanup,
+    }
+}
+
+/// The process of a stand-in Claude session, from its session record (a
+/// listing does not carry process ids).
+fn claude_pid(home: &Path, session_id: &str) -> u32 {
+    let id = session_id.trim_start_matches("claude:");
+    fs::read_dir(home.join(".claude/sessions"))
+        .unwrap()
+        .filter_map(|entry| fs::read_to_string(entry.unwrap().path()).ok())
+        .filter_map(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .find(|record| record["sessionId"] == id)
+        .and_then(|record| record["pid"].as_u64())
+        .unwrap() as u32
+}
+
+/// A session's restart view as the admin page's listing shows it.
+async fn listed_view(page: &AdminPage, session_id: &str) -> serde_json::Value {
+    let listed = page
+        .ok(serde_json::json!({"method": "list", "sender": null, "project": null}))
+        .await;
+    listed["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["session_id"] == session_id)
+        .unwrap_or_else(|| panic!("{session_id} not listed: {listed}"))["restart"]
+        .clone()
+}
+
+/// The root session is listed, live and never "restarting".
+async fn still_running(r: &RootNode, after: &str) {
+    assert!(discovery::is_alive(r.root_pid), "signalled after {after}");
+    let listed = local(&r.node).await;
+    let root = listed
+        .iter()
+        .find(|s| s.session_id == r.root.session_id)
+        .unwrap_or_else(|| panic!("not listed after {after}"));
+    assert_ne!(root.status, "restarting", "after {after}");
+}
+
+/* REQ-057: AC-2, AC-3 (N-4): the user's restart of the session that holds
+root is refused before any signal, with the close text: the listing marks it
+as holding root with that text, the preview says so (no pid, no record), the
+restart is refused, the process keeps running and the session never shows
+"restarting". A session that only took root's name is not marked or refused
+for root, and once root holds another role it is offered a restart again. */
+#[tokio::test]
+async fn nobody_restarts_the_session_that_holds_root() {
+    let mut r = root_node("rr").await;
+    let preview = r
+        .page
+        .ok(serde_json::json!({"method": "restart_preview", "session_id": r.root.session_id}))
+        .await;
+    assert_eq!(preview["refused"], HOLDS_ROOT, "{preview}");
+    assert_eq!(preview["pid"], 0, "{preview}");
+    assert!(preview["record"].is_null(), "{preview}");
+    // AC-3 (N-4): the listing marks it, so the page offers no Close or Restart.
+    assert_eq!(
+        listed_view(&r.page, &r.root.session_id).await,
+        serde_json::json!({"holds_root": true, "refused": HOLDS_ROOT})
+    );
+    let (_, refused) = r
+        .page
+        .call(
+            serde_json::json!({"method": "user_restart", "session_id": r.root.session_id,
+            "pid": r.root_pid, "role": "root"}),
+        )
+        .await;
+    assert_eq!(refused["result"], "error", "{refused}");
+    assert_eq!(refused["message"], HOLDS_ROOT, "{refused}");
+    still_running(&r, "the restart").await;
+    // Polled for a while: a refused restart never marks the session away.
+    for _ in 0..10 {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        still_running(&r, "the restart").await;
+    }
+
+    // Positive controls: a name-taker has no launch record, so its preview
+    // gives that reason, not root's; root with another role may restart.
+    let mut impostor = std::process::Command::new(r.home.join("tools/claude"))
+        .args(["-n", "mono-root-1", "stand-in"])
+        .current_dir(&r.work)
+        .env("CLAUDE_CONFIG_DIR", r.home.join(".claude"))
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let taker = eventually("the name-taker is live", async || {
+        local(&r.node)
+            .await
+            .into_iter()
+            .find(|s| s.name == "mono-root-1" && s.session_id != r.root.session_id)
+    })
+    .await;
+    let preview = r
+        .page
+        .ok(serde_json::json!({"method": "restart_preview", "session_id": taker.session_id}))
+        .await;
+    assert!(
+        preview["refused"]
+            .as_str()
+            .unwrap()
+            .starts_with("No launch record"),
+        "{preview}"
+    );
+    let view = listed_view(&r.page, &taker.session_id).await;
+    assert!(view.get("holds_root").is_none(), "{view}");
+    impostor.kill().unwrap();
+    impostor.wait().unwrap();
+    r.page
+        .ok(
+            serde_json::json!({"method": "assign_role", "session_id": r.root.session_id, "role": "qa"}),
+        )
+        .await;
+    let preview = r
+        .page
+        .ok(serde_json::json!({"method": "restart_preview", "session_id": r.root.session_id}))
+        .await;
+    assert!(preview["refused"].is_null(), "{preview}");
+    assert_eq!(preview["pid"], r.root_pid, "{preview}");
+    assert_eq!(
+        listed_view(&r.page, &r.root.session_id).await,
+        serde_json::json!({"ok": true})
+    );
+    r.node.stop().await;
+}
+
+/* REQ-057: AC-3: closing the session that holds root is refused on every
+entry with the one text, and the process keeps running: the admin page
+(call_admin), the control socket without a sender (the CLI's request) and
+root's own MCP close_session (a request with its sender). The positive
+controls: a session that only took root's name is closed, and so is root
+once it holds another role. */
+#[tokio::test]
+async fn nobody_closes_the_session_that_holds_root() {
+    let mut r = root_node("rc").await;
+    let (_, refused) = r
+        .page
+        .call(serde_json::json!({"method": "close", "session_id": r.root.session_id}))
+        .await;
+    assert_eq!(refused["result"], "error", "{refused}");
+    assert_eq!(refused["message"], HOLDS_ROOT, "the page: {refused}");
+    still_running(&r, "the page's close").await;
+    for (entry, sender) in [
+        ("the CLI", None),
+        ("root's close_session", Some(r.root.session_id.clone())),
+    ] {
+        let message = error(
+            r.node
+                .rpc(Request::Close {
+                    sender,
+                    session_id: r.root.session_id.clone(),
+                })
+                .await,
+        );
+        assert_eq!(message, HOLDS_ROOT, "{entry}");
+        still_running(&r, entry).await;
+    }
+
+    // Positive controls: a name-taker is closed by the user, then root is,
+    // once it holds another role.
+    let mut impostor = std::process::Command::new(r.home.join("tools/claude"))
+        .args(["-n", "mono-root-1", "stand-in"])
+        .current_dir(&r.work)
+        .env("CLAUDE_CONFIG_DIR", r.home.join(".claude"))
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let taker = eventually("the name-taker is live", async || {
+        local(&r.node)
+            .await
+            .into_iter()
+            .find(|s| s.name == "mono-root-1" && s.session_id != r.root.session_id)
+    })
+    .await;
+    let closed = r
+        .node
+        .rpc(Request::Close {
+            sender: None,
+            session_id: taker.session_id.clone(),
+        })
+        .await;
+    assert!(matches!(closed, Reply::Closed { .. }), "{closed:?}");
+    impostor.wait().unwrap();
+    still_running(&r, "the name-taker's close").await;
+    r.page
+        .ok(
+            serde_json::json!({"method": "assign_role", "session_id": r.root.session_id, "role": "qa"}),
+        )
+        .await;
+    let closed = r
+        .node
+        .rpc(Request::Close {
+            sender: None,
+            session_id: r.root.session_id.clone(),
+        })
+        .await;
+    assert!(matches!(closed, Reply::Closed { .. }), "{closed:?}");
+    eventually("the former root ended", async || {
+        (!discovery::is_alive(r.root_pid)).then_some(())
+    })
+    .await;
+    r.node.stop().await;
 }
