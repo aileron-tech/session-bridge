@@ -201,6 +201,9 @@ pub struct Control {
     user: SessionId,
     /// Codex's home, whose queue shows what waits for a Codex thread (REQ-032).
     codex_home: PathBuf,
+    /// The Codex program sessions are started with; a session's own client
+    /// is recognised by it (#82).
+    codex: PathBuf,
     /// Reads host and process usage (REQ-029), shared with the LAN service.
     usage: Sampler,
     /// The last discovered local sessions, published by the event loop.
@@ -928,6 +931,15 @@ impl Control {
             self.events.send(Event::RemoteSeen(fresh.clone())).await?;
             sessions.extend(fresh);
             self.mark_working(&mut sessions).await;
+            // REQ-057 (N-4): the session that holds root is marked, so the
+            // page offers neither Close nor Restart for it.
+            let roots = self.root_holders(&sessions).await;
+            for s in sessions
+                .iter_mut()
+                .filter(|s| roots.contains(&s.session_id))
+            {
+                s.restart = Some(crate::spawn::launch::root_view(&s.name));
+            }
             Reply::Sessions {
                 sessions,
                 recent_messages,
@@ -1580,6 +1592,7 @@ pub async fn run(config: Config) -> Result<()> {
         .into(),
         user: user.clone(),
         codex_home: config.sources.codex_home.clone(),
+        codex: config.codex.clone(),
         usage,
         live,
         remembered,
@@ -2009,6 +2022,13 @@ impl Bridge {
             }
             *launches = next;
         }
+        // A Codex client of the app server is known by its own pid (#82).
+        for session in live.iter_mut() {
+            session.client_pid = crate::spawn::launch::live_client(
+                launches.sessions.get(&session.session_id),
+                discovery::is_alive,
+            );
+        }
         Ok(())
     }
     fn project_scope(
@@ -2107,10 +2127,12 @@ impl Bridge {
                 Ok(()) => discovery::RestartView {
                     ok: Some(true),
                     refused: None,
+                    holds_root: None,
                 },
                 Err(why) => discovery::RestartView {
                     ok: None,
                     refused: Some(why.to_string()),
+                    holds_root: None,
                 },
             };
             match self.restarting.get(&s.session_id) {
@@ -2272,6 +2294,7 @@ impl Bridge {
                 working_on: None,
                 no_issue: false,
                 pid: 0,
+                client_pid: None,
                 socket: None,
             },
         );

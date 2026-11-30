@@ -53,6 +53,12 @@ pub struct Session {
     pub no_issue: bool,
     #[serde(skip)]
     pub pid: u32,
+    /// For a Codex session the bridge started on the user's app server: the
+    /// pid of its own terminal client, while that is alive (#82). `pid` is
+    /// then the app server's, shared by every such session. Set only on
+    /// unix, where the launch process execs the agent; never on the wire.
+    #[serde(skip)]
+    pub client_pid: Option<u32>,
     #[serde(skip)]
     pub socket: Option<PathBuf>,
 }
@@ -76,6 +82,7 @@ impl Session {
             working_on: None,
             no_issue: false,
             pid: 0,
+            client_pid: None,
             socket: None,
         }
     }
@@ -175,18 +182,23 @@ pub fn parse_codex_record(raw: &str, pid: u32) -> Result<Session> {
         working_on: None,
         no_issue: false,
         pid,
+        client_pid: None,
         socket: None,
     })
 }
 
 /// Whether a listed session can be restarted (REQ-049): `{"ok": true}` or
-/// `{"refused": "<why>"}`.
+/// `{"refused": "<why>"}`; for the session that holds root (REQ-057)
+/// `{"holds_root": true, "refused": "<the one text>"}`, so the page offers
+/// neither Close nor Restart.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RestartView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ok: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holds_root: Option<bool>,
 }
 
 /// The longest waiting label, in characters (REQ-042).
@@ -662,6 +674,7 @@ mod tests {
             working_on: None,
             no_issue: false,
             pid: 1,
+            client_pid: None,
             socket: None,
         };
         let ended = session("old", "dev", "/work/mono");
@@ -685,6 +698,26 @@ mod tests {
         assert!(successors("claude:old", None, Some("mono"), &live).is_empty());
         let unnamed = session("old", "old", "/work/mono");
         assert!(successors("claude:old", Some(&unnamed), Some("mono"), &live).is_empty());
+    }
+    /* REQ-028: A session's client pid (#82), like its pid, is never on the
+    wire or in sessions.json, and a listing read back has none. */
+    #[test]
+    fn the_client_pid_stays_off_the_wire() {
+        let user = SessionId {
+            provider: Provider::User,
+            id: Uuid::new_v4(),
+        };
+        let session = Session {
+            pid: 9,
+            client_pid: Some(7),
+            ..Session::user(&user)
+        };
+        let wire = serde_json::to_value(&session).unwrap();
+        let keys = wire.as_object().unwrap();
+        assert!(!keys.contains_key("client_pid"), "{wire}");
+        assert!(!keys.contains_key("pid"), "{wire}");
+        let read: Session = serde_json::from_value(wire).unwrap();
+        assert_eq!(read.client_pid, None);
     }
     /* REQ-020: Each project channel has a stable user address of its own,
     named after the channel and reachable from that project. */

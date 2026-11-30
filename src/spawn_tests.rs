@@ -53,16 +53,32 @@ fn names_sessions_by_project_role_and_count() {
     }
 }
 
-/* REQ-028: The user starts and closes any session; a root session starts
-non-root sessions in its own project, below the limit, and closes non-root
-sessions there; other sessions do neither. */
+/// A session's process that holds no root, as the close check gets it.
+fn not_root(pid: u32) -> Result<stop::Stoppable, stop::HoldsRoot> {
+    let book = crate::roles::RoleBook::default().with_root();
+    stop::stoppable(
+        &book,
+        &SessionNames::default(),
+        &session("claude:x", pid, "session"),
+    )
+}
+
+/* REQ-028: The user starts any session and closes any session that holds no
+root; a root session starts non-root sessions in its own project, below the
+limit, and closes non-root sessions there; other sessions do neither.
+REQ-057 supersedes "the user closes a root session". */
 #[test]
 fn only_root_sessions_manage_sessions_and_never_root() {
     assert_eq!(may_spawn(Caller::User, "mono", "root", 50), Ok(()));
-    assert_eq!(may_close(Caller::User, "mono", Some("root")), Ok(()));
+    assert_eq!(
+        may_close(Caller::User, "mono", not_root(41)),
+        not_root(41).map_err(SpawnError::from)
+    );
     assert_eq!(may_spawn(ROOT_IN_MONO, "mono", "reviewer", 2), Ok(()));
-    assert_eq!(may_close(ROOT_IN_MONO, "mono", Some("reviewer")), Ok(()));
-    assert_eq!(may_close(ROOT_IN_MONO, "mono", None), Ok(()));
+    assert_eq!(
+        may_close(ROOT_IN_MONO, "mono", not_root(41)).map(|s| s.pid()),
+        Ok(41)
+    );
     assert_eq!(
         may_spawn(ROOT_IN_MONO, "mono", "ROOT", 2),
         Err(SpawnError::RootRole)
@@ -82,11 +98,7 @@ fn only_root_sessions_manage_sessions_and_never_root() {
         Err(SpawnError::TooMany("mono".into(), 16))
     );
     assert_eq!(
-        may_close(ROOT_IN_MONO, "mono", Some("root")),
-        Err(SpawnError::CloseRoot)
-    );
-    assert_eq!(
-        may_close(ROOT_IN_MONO, "other", None),
+        may_close(ROOT_IN_MONO, "other", not_root(41)),
         Err(SpawnError::OtherProject)
     );
     for role in [None, Some("reviewer")] {
@@ -98,7 +110,10 @@ fn only_root_sessions_manage_sessions_and_never_root() {
             may_spawn(caller, "mono", "reviewer", 0),
             Err(SpawnError::NotRoot)
         );
-        assert_eq!(may_close(caller, "mono", None), Err(SpawnError::NotRoot));
+        assert_eq!(
+            may_close(caller, "mono", not_root(41)),
+            Err(SpawnError::NotRoot)
+        );
     }
 }
 
@@ -346,6 +361,7 @@ fn session(id: &str, pid: u32, kind: &str) -> crate::discovery::Session {
         working_on: None,
         no_issue: false,
         pid,
+        client_pid: None,
         socket: None,
     }
 }
@@ -422,6 +438,160 @@ fn root_follows_the_session_not_its_name() {
         .insert("codex:s".into(), "mono-root-1".into());
     assert!(holds_root(&spawned, &names, "codex:s", "mono-root-1"));
     assert!(!holds_root(&spawned, &names, "claude:other", "mono-root-1"));
+}
+
+/// A root holder by id (`boss`, given root by the user) and one by its
+/// launch (`mono-root-1`, started as that name), with their names.
+fn root_holders() -> (crate::roles::RoleBook, SessionNames) {
+    let book = crate::roles::RoleBook::default()
+        .with_root()
+        .assign_session("claude:a", "boss", Some("root"))
+        .unwrap()
+        .assign("mono-root-1", Some("root"))
+        .unwrap();
+    let mut names = SessionNames::default();
+    names
+        .sessions
+        .insert("codex:s".into(), "mono-root-1".into());
+    (book, names)
+}
+
+fn named(id: &str, name: &str, pid: u32) -> crate::discovery::Session {
+    crate::discovery::Session {
+        name: name.into(),
+        ..session(id, pid, "session")
+    }
+}
+
+/* REQ-057: AC-4: the proof that a process may be ended is refused for a
+session that holds root, by id or by its launch, with the one text; a session
+that only took a root session's name, or holds no root, gets it with its own
+pid. */
+#[test]
+fn only_a_session_without_root_is_stoppable() {
+    let (book, names) = root_holders();
+    for (id, name) in [("claude:a", "boss"), ("codex:s", "mono-root-1")] {
+        let refused = stop::stoppable(&book, &names, &named(id, name, 41));
+        assert_eq!(refused, Err(stop::HoldsRoot(name.into())), "{name}");
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            format!("{name} holds root; the bridge does not close or restart it")
+        );
+    }
+    for (id, name) in [
+        ("claude:impostor", "boss"),
+        ("claude:a", "renamed"),
+        ("claude:other", "mono-root-1"),
+        ("claude:b", "mono-qa-1"),
+    ] {
+        let proof = stop::stoppable(&book, &names, &named(id, name, 42));
+        assert_eq!(proof.map(|p| p.pid()), Ok(42), "{id} {name}");
+    }
+}
+
+/* REQ-028: #82 S5: a Codex session with a live client of its own is ended
+by that client's pid, never the app server's, and only after the root check;
+without one it is its own pid. A process is shared when another session runs
+in it or has it as its client, or when it is no real process. Only a client
+that leads its own job group is signalled with its group. */
+#[test]
+fn a_client_session_is_ended_by_its_own_client() {
+    let (book, names) = root_holders();
+    let client = |id: &str, name: &str, client: Option<u32>| crate::discovery::Session {
+        client_pid: client,
+        ..named(id, name, 700)
+    };
+    let proof = stop::stoppable(&book, &names, &client("codex:c1", "mono-qa-1", Some(71))).unwrap();
+    assert_eq!((proof.pid(), proof.is_client()), (71, true));
+    let own = stop::stoppable(&book, &names, &client("codex:c1", "mono-qa-1", None)).unwrap();
+    assert_eq!((own.pid(), own.is_client()), (700, false));
+    assert_eq!(
+        stop::stoppable(&book, &names, &client("codex:s", "mono-root-1", Some(71))),
+        Err(stop::HoldsRoot("mono-root-1".into())),
+        "root is refused before any pid is chosen"
+    );
+
+    let live = [
+        client("codex:c1", "mono-qa-1", Some(71)),
+        client("codex:c2", "mono-qa-2", Some(72)),
+        client("codex:c3", "mono-qa-3", None),
+    ];
+    assert!(!stop::is_shared(&proof, &live), "its client is its own");
+    assert!(
+        stop::is_shared(&own, &live),
+        "the app server runs all three"
+    );
+    let alone = stop::stoppable(&book, &names, &named("claude:b", "mono-dev-1", 900)).unwrap();
+    assert!(!stop::is_shared(
+        &alone,
+        &[named("claude:b", "mono-dev-1", 900)]
+    ));
+    let reused = [
+        named("claude:b", "mono-dev-1", 900),
+        client("codex:c4", "mono-qa-4", Some(900)),
+    ];
+    assert!(
+        stop::is_shared(&alone, &reused),
+        "a pid named as another's client"
+    );
+    let init = stop::stoppable(&book, &names, &named("claude:b", "x", 1)).unwrap();
+    assert!(stop::is_shared(&init, &[named("claude:b", "x", 1)]));
+
+    // Only a client that leads its own job group is ended with its group.
+    assert!(proof.ends_group(Some(71)));
+    assert!(!proof.ends_group(Some(500)), "a shell's group");
+    assert!(!proof.ends_group(None));
+    assert!(!own.ends_group(Some(700)), "never the app server's group");
+    assert!(
+        !alone.ends_group(Some(900)),
+        "a session's own process alone"
+    );
+}
+
+/* REQ-057: AC-1: closing a session that holds root is refused first, for
+every caller: the user (page, CLI), a root session of the same project, a
+root session of another project and a session without root, each with the
+text naming the session; a name-taker is closed as before. */
+#[test]
+fn nobody_closes_a_session_that_holds_root() {
+    let (book, names) = root_holders();
+    let callers = [
+        Caller::User,
+        ROOT_IN_MONO,
+        Caller::Session {
+            role: Some("root"),
+            project: "other",
+        },
+        Caller::Session {
+            role: Some("reviewer"),
+            project: "mono",
+        },
+    ];
+    for caller in callers {
+        for (id, name) in [("claude:a", "boss"), ("codex:s", "mono-root-1")] {
+            let target = stop::stoppable(&book, &names, &named(id, name, 41));
+            let refused = may_close(caller, "mono", target);
+            assert_eq!(
+                refused,
+                Err(SpawnError::HoldsRoot(stop::HoldsRoot(name.into()))),
+                "{caller:?} {name}"
+            );
+            assert_eq!(
+                refused.unwrap_err().to_string(),
+                format!("{name} holds root; the bridge does not close or restart it")
+            );
+        }
+    }
+    let impostor = stop::stoppable(&book, &names, &named("claude:impostor", "boss", 43));
+    assert_eq!(
+        may_close(Caller::User, "mono", impostor).map(|p| p.pid()),
+        Ok(43)
+    );
+    let impostor = stop::stoppable(&book, &names, &named("claude:impostor", "boss", 43));
+    assert_eq!(
+        may_close(ROOT_IN_MONO, "mono", impostor).map(|p| p.pid()),
+        Ok(43)
+    );
 }
 
 /* REQ-028: Without a saved choice, new sessions open in iTerm2 when it is
@@ -981,4 +1151,77 @@ fn a_claimed_launch_keeps_its_name_until_it_is_listed() {
     let taken = taken_names(&listed, std::iter::empty(), &names);
     assert_eq!(taken, ["mono-hold-1"]);
     assert_eq!(next_name("mono", "hold", taken), "mono-hold-2");
+}
+
+/* REQ-028: #82 B-1: a name reserved at a Codex claim, and then bound to its
+new thread, stays taken until that session is listed: a start in between
+gets the next number. Listed under it, or never listed within the bind
+window, the reservation ends. */
+#[test]
+fn a_name_claimed_for_a_codex_thread_stays_taken_until_listed() {
+    let mut names = SessionNames::default();
+    names.claimed.insert("mono-dev-1".into(), 1_000);
+    names
+        .sessions
+        .insert("codex:thread".into(), "mono-dev-1".into());
+    let taken = taken_names(&[], std::iter::empty(), &names);
+    assert_eq!(taken, ["mono-dev-1"]);
+    assert_eq!(next_name("mono", "dev", taken), "mono-dev-2");
+    let mut listed = vec![session("codex:thread", 900, "session")];
+    names.apply(&mut listed, &BTreeMap::new(), 1_001);
+    assert_eq!(listed[0].name, "mono-dev-1");
+    assert!(names.claimed.is_empty(), "{:?}", names.claimed);
+    names.claimed.insert("mono-dev-2".into(), 1_000);
+    names.apply(&mut [], &BTreeMap::new(), 1_000 + BIND_WINDOW_SECS - 1);
+    assert_eq!(names.unbound().collect::<Vec<_>>(), ["mono-dev-2"]);
+    names.apply(&mut [], &BTreeMap::new(), 1_000 + BIND_WINDOW_SECS);
+    assert_eq!(names.unbound().count(), 0);
+}
+
+/* REQ-041: #82 B-2: one decision says whether a Codex start runs on the
+app server: run_args adds --remote exactly when runs_remote says so, and the
+claim creates a thread on the same answer. */
+#[test]
+fn one_decision_puts_a_codex_start_on_the_app_server() {
+    let mut settings = SpawnSettings::default();
+    for remote in [true, false] {
+        settings.codex.remote = remote;
+        for (by_user, app_server) in [(true, true), (false, true), (true, false), (false, false)] {
+            let args = plain_args(Agent::Codex, &settings, by_user, app_server).unwrap();
+            assert_eq!(
+                args.iter().any(|a| a == "--remote"),
+                runs_remote(&settings, by_user, app_server),
+                "remote {remote}, by user {by_user}, app server {app_server}"
+            );
+        }
+    }
+    assert!(runs_remote(&settings, false, true));
+    assert!(!runs_remote(&settings, true, true));
+    assert!(!runs_remote(&settings, false, false));
+}
+
+/* REQ-028: #82 OQ-3 (S3c): a failed Codex claim frees its name at once only
+when no thread was made. When the app server made and named the thread but
+the bridge could not record it, the name stays reserved until that thread
+is listed under it (unbound, as its Codex name) or the bind window ends, so
+a start in between gets the next number and no two sessions share it. */
+#[test]
+fn a_claim_that_made_a_thread_keeps_its_name_reserved() {
+    let mut names = SessionNames::default();
+    names.claimed.insert("mono-qa-1".into(), 1_000);
+    names.claim_failed("mono-qa-1", ClaimFailure::ThreadMade);
+    let taken = taken_names(&[], std::iter::empty(), &names);
+    assert_eq!(next_name("mono", "qa", taken), "mono-qa-2");
+    let mut listed = vec![crate::discovery::Session {
+        name: "mono-qa-1".into(),
+        ..session("codex:leftover", 900, "session")
+    }];
+    names.apply(&mut listed, &BTreeMap::new(), 1_001);
+    assert_eq!(listed[0].name, "mono-qa-1");
+    assert!(names.claimed.is_empty(), "{:?}", names.claimed);
+    names.claimed.insert("mono-dev-1".into(), 1_000);
+    names.claim_failed("mono-dev-1", ClaimFailure::NoThread);
+    assert_eq!(names.unbound().count(), 0);
+    let taken = taken_names(&[], std::iter::empty(), &names);
+    assert_eq!(next_name("mono", "dev", taken), "mono-dev-1");
 }

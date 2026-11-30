@@ -15,6 +15,7 @@ use crate::{
         },
         process,
         service::Launch,
+        stop::Stoppable,
     },
     store,
 };
@@ -58,12 +59,13 @@ pub(super) struct Restart {
 }
 
 impl Control {
-    /// The session to restart and its launch record, or why it cannot be
-    /// restarted (R-2). Signals nothing.
+    /// The session to restart, its launch record and the proof that it may
+    /// be ended, or why it cannot be restarted (R-2): a session that holds
+    /// root never is (REQ-057). Signals nothing.
     async fn restartable(
         &self,
         session_id: &str,
-    ) -> Result<std::result::Result<(Session, LaunchRecord), RestartRefusal>> {
+    ) -> Result<std::result::Result<(Session, LaunchRecord, Stoppable), RestartRefusal>> {
         let sessions = self.local_sessions().await?;
         let Some(target) = sessions
             .iter()
@@ -87,6 +89,18 @@ impl Control {
                 host: host.clone(),
             }));
         }
+        let book = self.roles.lock().await.clone();
+        let proof = {
+            let names = self
+                .names
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Session names are unavailable"))?;
+            spawn::stop::stoppable(&book, &names, &target)
+        };
+        let proof = match proof {
+            Ok(proof) => proof,
+            Err(holds) => return Ok(Err(holds.into())),
+        };
         let record = self
             .launches
             .lock()
@@ -97,18 +111,23 @@ impl Control {
         let Some(record) = record else {
             return Ok(Err(RestartRefusal::NoRecord));
         };
-        if !(target.pid > 1 && sessions.iter().filter(|s| s.pid == target.pid).count() == 1) {
+        // A Codex client of the app server restarts once the back check
+        // follows its client (#82 S6); until then, as before.
+        if proof.is_client() {
+            return Ok(Err(RestartRefusal::AppServer(target.name.clone())));
+        }
+        if !(proof.pid() > 1 && sessions.iter().filter(|s| s.pid == proof.pid()).count() == 1) {
             return Ok(Err(RestartRefusal::SharedProcess(target.name.clone())));
         }
         // A process that has just ended (discovery has not caught up yet,
         // for example right after a restart) is not live.
-        let Ok(line) = process::command_line(target.pid).await else {
+        let Ok(line) = process::command_line(proof.pid()).await else {
             return Ok(Err(RestartRefusal::NotLive(target.name.clone())));
         };
         if line.contains("app-server") {
             return Ok(Err(RestartRefusal::AppServer(target.name.clone())));
         }
-        Ok(Ok((target, record)))
+        Ok(Ok((target, record, proof)))
     }
 
     /// What a restart with `overrides` would run, checked as the restart
@@ -158,7 +177,7 @@ impl Control {
         session_id: String,
         overrides: Overrides,
     ) -> Result<Reply> {
-        let (target, record) = match self.restartable(&session_id).await? {
+        let (target, record, proof) = match self.restartable(&session_id).await? {
             Err(refused) => {
                 return Ok(Reply::RestartPreview {
                     pid: 0,
@@ -186,7 +205,7 @@ impl Control {
             Err(e) => (String::new(), Some(format!("{e:#}"))),
         };
         Ok(Reply::RestartPreview {
-            pid: target.pid,
+            pid: proof.pid(),
             record: Some(record),
             args,
             refused: None,
@@ -196,12 +215,14 @@ impl Control {
 
     /// Restarts a session (R-1..R-7).
     pub(super) async fn user_restart(&self, restart: Restart) -> Result<Reply> {
-        let (target, record) = match self.restartable(&restart.session_id).await? {
+        let (target, record, proof) = match self.restartable(&restart.session_id).await? {
             Ok(found) => found,
             Err(refused) => anyhow::bail!(refused),
         };
+        // The process the dialog named is the proof's (REQ-057).
+        let pid = proof.pid();
         // R-3: all checks before anything happens.
-        if target.pid != restart.pid {
+        if pid != restart.pid {
             return Ok(Reply::Conflict {
                 message: RestartRefusal::Stale(target.name.clone()).to_string(),
             });
@@ -238,22 +259,22 @@ impl Control {
             .send(Event::Restarting {
                 session_id: target.session_id.clone(),
                 name: target.name.clone(),
-                pid: target.pid,
+                pid,
                 until: Some(until),
             })
             .await?;
         let cancel = || Event::Restarting {
             session_id: target.session_id.clone(),
             name: target.name.clone(),
-            pid: target.pid,
+            pid,
             until: None,
         };
         // Every failure from here on ends the window at once, so a session
         // that did not restart is not held as restarting.
         let stopped: Result<()> = async {
-            process::terminate(target.pid).await?;
+            process::terminate(proof).await?;
             let started = Instant::now();
-            while crate::discovery::is_alive(target.pid) {
+            while crate::discovery::is_alive(pid) {
                 anyhow::ensure!(
                     started.elapsed() < EXIT_WAIT,
                     RestartRefusal::DidNotExit(target.name.clone())
@@ -271,7 +292,7 @@ impl Control {
             };
             anyhow::bail!(stop_failure_text(
                 &target.name,
-                crate::discovery::is_alive(target.pid),
+                crate::discovery::is_alive(pid),
                 &failure
             ));
         }
