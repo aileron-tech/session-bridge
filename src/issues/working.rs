@@ -151,15 +151,25 @@ pub fn working_on(
     name: &str,
     project_goal: Option<&str>,
 ) -> Option<WorkingOn> {
+    working_on_with(issues, name, project_goal, &|_| workflow)
+}
+
+/// Current work derived from each issue's pinned workflow.
+pub fn working_on_with<'a>(
+    issues: &[Issue],
+    name: &str,
+    project_goal: Option<&str>,
+    workflow_for: &dyn Fn(&Issue) -> &'a Workflow,
+) -> Option<WorkingOn> {
     // Each held issue with its rank (D-B11): active, a returned fix among
     // the active ones, the responsible field; then board order.
     let mut held: Vec<((bool, bool, bool), &Issue, AssigneeField)> = issues
         .iter()
-        .filter(|i| is_work(i) && workflow.is_open(&i.state))
+        .filter(|i| is_work(i) && workflow_for(i).is_open(&i.state))
         .filter_map(|i| {
             let fields = fields_naming(i, name);
-            let responsible = responsible(workflow, &i.state);
-            let active = active_holder(workflow, i) == Some(name);
+            let responsible = responsible(workflow_for(i), &i.state);
+            let active = active_holder(workflow_for(i), i) == Some(name);
             let rank = |responsible| (active, active && is_returned(i), responsible);
             if fields.contains(&responsible) {
                 Some((rank(true), i, responsible))
@@ -178,7 +188,10 @@ pub fn working_on(
         state: first.state.clone(),
         field,
         others: held.len() - 1,
-        wip: active(workflow, issues, name).len(),
+        wip: issues
+            .iter()
+            .filter(|i| active_holder(workflow_for(i), i) == Some(name))
+            .count(),
         project_goal: project_goal.map(str::to_owned),
         release_goal: release_goal(first, issues),
     })
@@ -212,6 +225,18 @@ pub fn check_wip(
     next: &Issue,
     roster: &Roster,
 ) -> Result<(), IssueError> {
+    check_wip_with(workflow, issues, before, next, roster, &|_| workflow)
+}
+
+/// WIP occupancy resolves every issue against its pinned workflow.
+pub fn check_wip_with<'a>(
+    workflow: &Workflow,
+    issues: &[Issue],
+    before: &Issue,
+    next: &Issue,
+    roster: &Roster,
+    workflow_for: &dyn Fn(&Issue) -> &'a Workflow,
+) -> Result<(), IssueError> {
     let Some(name) = active_holder(workflow, next) else {
         return Ok(());
     };
@@ -221,9 +246,10 @@ pub fn check_wip(
     {
         return Ok(());
     }
-    let held = active(workflow, issues, name)
-        .into_iter()
-        .find(|i| i.number != next.number);
+    let held = issues
+        .iter()
+        .filter(|i| i.number != next.number && active_holder(workflow_for(i), i) == Some(name))
+        .min_by_key(|i| (i.priority, i.number));
     match held {
         None => Ok(()),
         Some(held) => Err(IssueError::Wip {

@@ -1,0 +1,555 @@
+use super::*;
+use crate::delivery::{self, Action, Actor, Context as DeliveryContext, Operation};
+
+struct FixtureFolder {
+    _container: tempfile::TempDir,
+    project: std::path::PathBuf,
+}
+impl FixtureFolder {
+    fn path(&self) -> &Path {
+        &self.project
+    }
+}
+
+/* REQ-059: create the private project folder through the production permission owner. */
+fn folder() -> FixtureFolder {
+    let container = tempfile::tempdir().unwrap();
+    let project = container.path().join("project");
+    crate::platform::ensure_private_dir(&project).unwrap();
+    FixtureFolder {
+        _container: container,
+        project,
+    }
+}
+fn create(store: &mut IssueStore) -> Issue {
+    store
+        .create(
+            NewIssue {
+                title: "Delivery".into(),
+                criteria: vec!["Verified".into()],
+                ..NewIssue::default()
+            },
+            Who::User,
+            1,
+            &|_| true,
+        )
+        .unwrap()
+}
+fn context(issue: &Issue) -> DeliveryContext {
+    DeliveryContext {
+        actor: Actor::Admin,
+        state: issue.state.clone(),
+        owner_session: None,
+        assignees: BTreeMap::new(),
+        can_work: true,
+    }
+}
+
+/* REQ-059: persisted playbook and issue history change atomically; stale requests write nothing. */
+#[test]
+fn playbook_update_is_atomic_and_stale_requests_preserve_history() {
+    let dir = folder();
+    let mut store = IssueStore::open(dir.path()).unwrap();
+    let issue = create(&mut store);
+    let before = store.playbook(issue.number).unwrap();
+    let operation = Operation {
+        expected_version: before.version,
+        action: Action::SetRevision {
+            revision: "commit-a".into(),
+        },
+    };
+    store.fail_before_commit = true;
+    assert!(
+        store
+            .update_playbook(issue.number, &operation, &context(&issue), "Bind source", 2)
+            .is_err()
+    );
+    assert_eq!(store.playbook(issue.number).unwrap(), before);
+    assert_eq!(store.get(issue.number).unwrap().version(), issue.version());
+    store.fail_before_commit = false;
+    let next = store
+        .update_playbook(issue.number, &operation, &context(&issue), "Bind source", 2)
+        .unwrap();
+    assert_eq!(next.version(), issue.version() + 1);
+    assert!(
+        store
+            .update_playbook(issue.number, &operation, &context(&issue), "Stale bind", 3)
+            .is_err()
+    );
+    drop(store);
+    let store = IssueStore::open(dir.path()).unwrap();
+    assert_eq!(
+        store
+            .playbook(issue.number)
+            .unwrap()
+            .source_revision
+            .as_deref(),
+        Some("commit-a")
+    );
+    assert_eq!(store.get(issue.number).unwrap().version(), next.version());
+}
+
+/* REQ-059: exports are derived and append-only events cannot be rewritten. */
+#[test]
+fn exports_regenerate_from_database_and_events_are_append_only() {
+    let dir = folder();
+    let mut store = IssueStore::open(dir.path()).unwrap();
+    let issue = create(&mut store);
+    store.export_playbook(issue.number).unwrap();
+    let path = dir
+        .path()
+        .join("issues")
+        .join(issue.number.to_string())
+        .join("playbook.json");
+    std::fs::write(&path, "corrupt").unwrap();
+    store.export_playbook(issue.number).unwrap();
+    let exported: delivery::Playbook =
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(exported, store.playbook(issue.number).unwrap());
+    assert!(
+        store
+            .db
+            .execute(
+                "DELETE FROM delivery_events WHERE number = ?1",
+                [issue.number]
+            )
+            .is_err()
+    );
+}
+
+fn configured(store: &mut IssueStore) -> Issue {
+    let mut workflow = default_workflow();
+    workflow.delivery.push(delivery::Step {
+        id: "inspect".into(),
+        label: "Inspect".into(),
+        state: StateId::parse("defined").unwrap(),
+        roles: Vec::new(),
+        depends_on: Vec::new(),
+        required: false,
+        independent_of_owner: false,
+        assignee: crate::workflow::AssigneeField::Reviewer,
+    });
+    store
+        .save_workflow(0, workflow, &BTreeMap::new(), 1, &|_| true)
+        .unwrap();
+    store
+        .create(
+            NewIssue {
+                title: "Targeted delivery".into(),
+                criteria: vec!["One exact recipient".into()],
+                owner: Some("dev".into()),
+                reviewer: Some("reviewer".into()),
+                ..NewIssue::default()
+            },
+            Who::User,
+            2,
+            &|_| true,
+        )
+        .unwrap()
+}
+fn developer(issue: &Issue) -> DeliveryContext {
+    DeliveryContext {
+        actor: Actor::Session {
+            id: "codex:dev-id".into(),
+            name: "dev".into(),
+            roles: Vec::new(),
+        },
+        state: issue.state.clone(),
+        owner_session: Some("codex:dev-id".into()),
+        assignees: [(
+            crate::workflow::AssigneeField::Reviewer,
+            "codex:review-id".into(),
+        )]
+        .into(),
+        can_work: true,
+    }
+}
+
+/* REQ-059: pending handoffs survive restart; uncertain dispatch never retries or redirects. */
+#[test]
+fn outbox_is_atomic_single_target_and_recovers_uncertain_without_resend() {
+    let dir = folder();
+    let mut store = IssueStore::open(dir.path()).unwrap();
+    let issue = configured(&mut store);
+    let context = developer(&issue);
+    let operation = Operation {
+        expected_version: 0,
+        action: Action::SetRevision {
+            revision: "source-a".into(),
+        },
+    };
+    store.fail_before_commit = true;
+    assert!(
+        store
+            .update_playbook(issue.number, &operation, &context, "Bind source", 3)
+            .is_err()
+    );
+    assert!(store.pending_handoffs().unwrap().is_empty());
+    store.fail_before_commit = false;
+    store
+        .update_playbook(issue.number, &operation, &context, "Bind source", 3)
+        .unwrap();
+    store.queue_handoffs(issue.number, &context).unwrap();
+    let pending = store.pending_handoffs().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].target, "codex:review-id");
+    assert!(
+        store
+            .mark_handoff(pending[0].id, "pending", "dispatching", None)
+            .unwrap()
+    );
+    assert!(
+        !store
+            .mark_handoff(pending[0].id, "pending", "dispatching", None)
+            .unwrap()
+    );
+    drop(store);
+    let mut store = IssueStore::open(dir.path()).unwrap();
+    assert!(store.pending_handoffs().unwrap().is_empty());
+    assert_eq!(store.handoffs(issue.number).unwrap()[0].state, "uncertain");
+    let mut reassigned = context;
+    reassigned.assignees.insert(
+        crate::workflow::AssigneeField::Reviewer,
+        "codex:replacement".into(),
+    );
+    store.queue_handoffs(issue.number, &reassigned).unwrap();
+    assert!(store.pending_handoffs().unwrap().is_empty());
+    assert_eq!(store.handoffs(issue.number).unwrap().len(), 1);
+    let before = store.playbook(issue.number).unwrap();
+    store
+        .update_playbook(
+            issue.number,
+            &Operation {
+                expected_version: before.version,
+                action: Action::SetRevision {
+                    revision: "source-b".into(),
+                },
+            },
+            &reassigned,
+            "New source must not resend uncertain delivery",
+            5,
+        )
+        .unwrap();
+    assert!(store.playbook(issue.number).unwrap().generation > before.generation);
+    assert!(store.pending_handoffs().unwrap().is_empty());
+    assert_eq!(store.handoffs(issue.number).unwrap().len(), 1);
+    assert_eq!(store.handoffs(issue.number).unwrap()[0].state, "uncertain");
+}
+
+/* REQ-059: config saves preserve configured issue snapshots and unresolved routing is visible. */
+#[test]
+fn configured_snapshot_survives_save_and_missing_target_is_not_broadcast() {
+    let dir = folder();
+    let mut store = IssueStore::open(dir.path()).unwrap();
+    let issue = configured(&mut store);
+    let pinned = store.playbook(issue.number).unwrap();
+    store
+        .save_workflow(1, default_workflow(), &BTreeMap::new(), 3, &|_| true)
+        .unwrap();
+    assert_eq!(store.playbook(issue.number).unwrap(), pinned);
+    let mut context = developer(&issue);
+    context.assignees.clear();
+    store
+        .update_playbook(
+            issue.number,
+            &Operation {
+                expected_version: 0,
+                action: Action::SetRevision {
+                    revision: "source-a".into(),
+                },
+            },
+            &context,
+            "Bind source",
+            4,
+        )
+        .unwrap();
+    assert!(store.pending_handoffs().unwrap().is_empty());
+    let handoffs = store.handoffs(issue.number).unwrap();
+    assert_eq!(handoffs.len(), 1);
+    assert_eq!(handoffs[0].state, "unresolved");
+    assert_eq!(handoffs[0].target, "");
+}
+
+/* REQ-059: active work in an older pinned snapshot still occupies the owner's WIP slot. */
+#[test]
+fn mixed_snapshot_wip_cannot_hide_an_older_active_issue() {
+    let dir = folder();
+    let mut store = IssueStore::open(dir.path()).unwrap();
+    let first = configured(&mut store);
+    let moving = |to: &str| Move {
+        to: StateId::parse(to).unwrap(),
+        note: "Start work".into(),
+        result: None,
+        evidence: String::new(),
+        commit: String::new(),
+    };
+    store
+        .move_issue(first.number, moving("in-progress"), Mover::User, 3, None)
+        .unwrap();
+    let mut current = default_workflow();
+    let changed = current
+        .states
+        .iter_mut()
+        .find(|s| s.id.as_str() == "in-progress")
+        .unwrap();
+    changed.wip = false;
+    changed.open = false;
+    current.transitions.push(crate::workflow::Transition {
+        from: crate::workflow::Source::State(StateId::parse("defined").unwrap()),
+        to: StateId::parse("fix").unwrap(),
+        guard: crate::workflow::Guard::default(),
+    });
+    store
+        .save_workflow(1, current, &BTreeMap::new(), 4, &|_| true)
+        .unwrap();
+    let second = store
+        .create(
+            NewIssue {
+                title: "Second work".into(),
+                criteria: vec!["Done".into()],
+                owner: Some("dev".into()),
+                ..NewIssue::default()
+            },
+            Who::User,
+            5,
+            &|_| true,
+        )
+        .unwrap();
+    let before = store.get(second.number).unwrap();
+    assert!(
+        matches!(store.move_issue(second.number, moving("fix"), Mover::User, 6, None), Err(Refusal::Issue(IssueError::Wip { number, .. })) if number == first.number)
+    );
+    assert_eq!(store.get(second.number).unwrap(), before);
+    let issues = store.all().unwrap();
+    let snapshots = store.workflow_snapshots().unwrap();
+    let workflow_for = |i: &Issue| &snapshots[&i.number];
+    let listed = board::list_with(&issues, &board::Filter::default(), &workflow_for);
+    assert!(listed.iter().any(|(i, _)| i.number == first.number));
+    let work = working::working_on_with(&issues, "dev", None, &workflow_for).unwrap();
+    assert_eq!(work.number, first.number);
+    assert_eq!(work.wip, 1);
+    assert_eq!(
+        store
+            .search("Targeted", &board::Filter::default(), 20)
+            .unwrap()[0]
+            .issue
+            .number,
+        first.number
+    );
+}
+
+/* REQ-059: reassignment and its new target intent commit together, including rollback. */
+#[test]
+fn assignment_edit_and_target_handoff_are_one_transaction() {
+    let dir = folder();
+    let mut store = IssueStore::open(dir.path()).unwrap();
+    let issue = configured(&mut store);
+    let context = developer(&issue);
+    store
+        .update_playbook(
+            issue.number,
+            &Operation {
+                expected_version: 0,
+                action: Action::SetRevision {
+                    revision: "source-a".into(),
+                },
+            },
+            &context,
+            "Bind source",
+            3,
+        )
+        .unwrap();
+    let edit = fields::Edit {
+        reviewer: Some(Some("replacement".into())),
+        note: "Assign successor".into(),
+        ..fields::Edit::default()
+    };
+    let roster = Roster::new([
+        ("dev".into(), None),
+        ("reviewer".into(), None),
+        ("replacement".into(), None),
+    ]);
+    let resolve = |next: &Issue| {
+        let mut context = developer(next);
+        context.assignees.insert(
+            crate::workflow::AssigneeField::Reviewer,
+            format!("codex:{}", next.reviewer.as_deref().unwrap()),
+        );
+        context
+    };
+    store.fail_before_commit = true;
+    assert!(
+        store
+            .edit_in_with_delivery(
+                issue.number,
+                edit.clone(),
+                Who::Session("dev".into()),
+                4,
+                &roster,
+                &resolve
+            )
+            .is_err()
+    );
+    assert_eq!(
+        store.get(issue.number).unwrap().reviewer.as_deref(),
+        Some("reviewer")
+    );
+    assert_eq!(
+        store.pending_handoffs().unwrap()[0].target,
+        "codex:review-id"
+    );
+    store.fail_before_commit = false;
+    store
+        .edit_in_with_delivery(
+            issue.number,
+            edit,
+            Who::Session("dev".into()),
+            4,
+            &roster,
+            &resolve,
+        )
+        .unwrap();
+    let pending = store.pending_handoffs().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].target, "codex:replacement");
+    assert_eq!(store.handoffs(issue.number).unwrap()[0].state, "superseded");
+}
+
+/* REQ-059: stale unresolved intents cannot claim a newer revision; resolving the
+current intent repeatedly creates one target notice without changing execution. */
+#[test]
+fn unresolved_reconciliation_preserves_generation_and_deduplicates() {
+    let dir = folder();
+    let mut store = IssueStore::open(dir.path()).unwrap();
+    let issue = configured(&mut store);
+    let resolved = developer(&issue);
+    let mut missing = resolved.clone();
+    missing.assignees.clear();
+    store
+        .update_playbook(
+            issue.number,
+            &Operation {
+                expected_version: 0,
+                action: Action::SetRevision {
+                    revision: "source-a".into(),
+                },
+            },
+            &missing,
+            "Wait for recipient",
+            3,
+        )
+        .unwrap();
+    let stale = store.unresolved_handoffs().unwrap().remove(0);
+    let book = store.playbook(issue.number).unwrap();
+    store
+        .update_playbook(
+            issue.number,
+            &Operation {
+                expected_version: book.version,
+                action: Action::SetRevision {
+                    revision: "source-b".into(),
+                },
+            },
+            &missing,
+            "Different source still waits",
+            4,
+        )
+        .unwrap();
+    let before = store.playbook(issue.number).unwrap();
+    let version = store.get(issue.number).unwrap().version();
+
+    store.reconcile_handoff(&stale, &resolved).unwrap();
+    assert!(store.pending_handoffs().unwrap().is_empty());
+    assert_eq!(store.handoffs(issue.number).unwrap()[0].state, "superseded");
+    let current = store.unresolved_handoffs().unwrap();
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0].generation, before.generation);
+    assert_eq!(current[0].source_revision, "source-b");
+    store.reconcile_handoff(&current[0], &resolved).unwrap();
+    store.reconcile_handoff(&current[0], &resolved).unwrap();
+    let pending = store.pending_handoffs().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].target, "codex:review-id");
+    assert_eq!(pending[0].generation, before.generation);
+    assert_eq!(pending[0].source_revision, "source-b");
+    assert!(store.unresolved_handoffs().unwrap().is_empty());
+    assert_eq!(store.playbook(issue.number).unwrap(), before);
+    assert_eq!(store.get(issue.number).unwrap().version(), version);
+}
+
+/* REQ-059: reconciliation does not bypass cross-generation uncertainty, even
+when an older pending send crosses its dispatch boundary after a newer intent exists. */
+#[test]
+fn unresolved_reconciliation_never_resends_dispatching_or_uncertain_steps() {
+    for delivery_state in ["dispatching", "uncertain"] {
+        let dir = folder();
+        let mut store = IssueStore::open(dir.path()).unwrap();
+        let issue = configured(&mut store);
+        let resolved = developer(&issue);
+        store
+            .update_playbook(
+                issue.number,
+                &Operation {
+                    expected_version: 0,
+                    action: Action::SetRevision {
+                        revision: "source-a".into(),
+                    },
+                },
+                &resolved,
+                "Old pending generation",
+                3,
+            )
+            .unwrap();
+        let older = store.pending_handoffs().unwrap().remove(0);
+        let mut missing = resolved.clone();
+        missing.assignees.clear();
+        let book = store.playbook(issue.number).unwrap();
+        store
+            .update_playbook(
+                issue.number,
+                &Operation {
+                    expected_version: book.version,
+                    action: Action::SetRevision {
+                        revision: "source-b".into(),
+                    },
+                },
+                &missing,
+                "New unresolved generation",
+                4,
+            )
+            .unwrap();
+        let current = store.unresolved_handoffs().unwrap().remove(0);
+        assert!(current.generation > older.generation);
+        assert!(
+            store
+                .mark_handoff(older.id, "pending", "dispatching", None)
+                .unwrap()
+        );
+        if delivery_state == "uncertain" {
+            assert!(
+                store
+                    .mark_handoff(older.id, "dispatching", "uncertain", None)
+                    .unwrap()
+            );
+        }
+        let before = store.playbook(issue.number).unwrap();
+
+        store.reconcile_handoff(&current, &resolved).unwrap();
+        store.reconcile_handoff(&current, &resolved).unwrap();
+        assert!(
+            store.pending_handoffs().unwrap().is_empty(),
+            "{delivery_state}"
+        );
+        let handoffs = store.handoffs(issue.number).unwrap();
+        assert_eq!(handoffs.len(), 2);
+        assert_eq!(
+            handoffs.iter().find(|h| h.id == older.id).unwrap().state,
+            delivery_state
+        );
+        assert_eq!(
+            handoffs.iter().find(|h| h.id == current.id).unwrap().state,
+            "superseded"
+        );
+        assert_eq!(store.playbook(issue.number).unwrap(), before);
+    }
+}

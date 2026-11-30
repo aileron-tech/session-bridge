@@ -79,6 +79,32 @@ impl Session {
             socket: None,
         }
     }
+    /// An internal notification identity, scoped to this installation and project.
+    pub(crate) fn bridge(user: &SessionId, project: &Path) -> Self {
+        let id = SessionId {
+            provider: Provider::Bridge,
+            id: Uuid::new_v5(
+                &Uuid::NAMESPACE_URL,
+                format!("session-bridge:{user}/machine/{}", project.display()).as_bytes(),
+            ),
+        };
+        Self {
+            session_id: id.to_string(),
+            agent: Provider::Bridge,
+            project: project.to_string_lossy().into_owned(),
+            cwd: project.to_path_buf(),
+            name: "session-bridge".into(),
+            status: "notification".into(),
+            kind: "bridge".into(),
+            host: None,
+            waiting_for: None,
+            restart: None,
+            working_on: None,
+            no_issue: false,
+            pid: 0,
+            socket: None,
+        }
+    }
     /// The user posting in a project's channel (REQ-020): an address of its
     /// own per project, so answers to the channel come back to the channel.
     pub fn in_channel(user: &SessionId, project: &str) -> Self {

@@ -18,6 +18,7 @@ fn one_step(guard: Guard) -> Workflow {
         wip: true,
     };
     Workflow {
+        delivery: Vec::new(),
         states: vec![state("a", true), state("b", false)],
         transitions: vec![Transition {
             from: Source::State(st("a")),

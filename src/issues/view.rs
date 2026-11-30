@@ -26,6 +26,14 @@ pub struct IssueView {
     /// set by the admin call only; MCP's `show_issue` keeps the bare ids.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requirement_links: Vec<RequirementLink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playbook: Option<Box<crate::delivery::Playbook>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub handoffs: Vec<crate::issues::store::Handoff>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ready_steps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_warning: Option<String>,
 }
 /// The states a move from `issue`'s state may go to: the workflow's, or a
 /// release card's release states (REQ-052).
@@ -122,6 +130,10 @@ impl IssueView {
             blocked,
             release_status: None,
             requirement_links: Vec::new(),
+            playbook: None,
+            handoffs: Vec::new(),
+            ready_steps: Vec::new(),
+            export_warning: None,
         }
     }
 }
@@ -350,10 +362,25 @@ impl ReleaseRow {
     /// The release cards among `issues` with their progress, by number;
     /// final ones only with `include_final`.
     pub fn all(workflow: &Workflow, issues: &[Issue], include_final: bool) -> Vec<ReleaseRow> {
+        Self::all_with(workflow, issues, include_final, &|_| workflow, &|_| true)
+    }
+    pub fn all_with<'a>(
+        workflow: &'a Workflow,
+        issues: &[Issue],
+        include_final: bool,
+        workflow_for: &dyn Fn(&Issue) -> &'a Workflow,
+        delivery_ready: &dyn Fn(&Issue) -> bool,
+    ) -> Vec<ReleaseRow> {
         issues
             .iter()
             .filter_map(|card| {
-                let status = super::release::status(workflow, card, issues)?;
+                let status = super::release::status_with(
+                    workflow,
+                    card,
+                    issues,
+                    workflow_for,
+                    delivery_ready,
+                )?;
                 (include_final || !status.state.is_final()).then(|| ReleaseRow {
                     number: card.number,
                     title: card.title.clone(),

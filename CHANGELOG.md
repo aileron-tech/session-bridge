@@ -5,6 +5,13 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ## Unreleased
 
+### Changes
+
+- Configure project delivery workflows with editable SVG blocks and persisted
+  issue playbooks. Independent checks keep moving after a failure; handoffs go
+  only to the assigned agent, with revision-bound evidence and restart recovery.
+  Automatic recovery notices identify the bridge as their author, not the user.
+
 ### Fixes
 
 - Starting a session on macOS no longer brings Terminal or iTerm2 to the

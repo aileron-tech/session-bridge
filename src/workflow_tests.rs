@@ -27,6 +27,7 @@ fn edge(from: &str, to: &str) -> Transition {
 /// todo (start) -> doing -> done (final).
 fn small() -> Workflow {
     Workflow {
+        delivery: Vec::new(),
         states: vec![
             state("todo", true, true),
             state("doing", false, true),
@@ -257,6 +258,7 @@ do not hide an unreachable one, and warnings come beside errors. */
 #[test]
 fn a_structural_error_hides_no_other() {
     let wf = Workflow {
+        delivery: Vec::new(),
         states: vec![
             state("a", true, true),
             state("l1", false, true),
@@ -302,6 +304,7 @@ fn a_structural_error_hides_no_other() {
     assert_eq!(checked, found);
 
     let two = Workflow {
+        delivery: Vec::new(),
         states: vec![
             state("a", true, true),
             state("b", true, true),
@@ -378,6 +381,7 @@ fn arb_workflow() -> impl Strategy<Value = Workflow> {
         ),
     )
         .prop_map(move |(states, edges)| Workflow {
+            delivery: Vec::new(),
             states: states
                 .iter()
                 .map(|&(i, start, open)| state(ids[i], start, open))

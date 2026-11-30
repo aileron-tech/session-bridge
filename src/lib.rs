@@ -6,6 +6,7 @@ pub mod codex_queue;
 pub mod codex_sessions;
 pub mod codex_wake;
 pub mod daemon;
+pub mod delivery;
 pub mod discovery;
 pub mod domain;
 pub mod edit;

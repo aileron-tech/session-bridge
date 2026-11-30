@@ -600,7 +600,7 @@ body.app-full .chat { height: 100%; min-height: 0; grid-template-rows: minmax(0,
 .issue-facts dt { color: var(--muted); }
 .issue-facts dd { margin: 0; }
 .issue-facts__reqs { display: inline-flex; flex-wrap: wrap; gap: 4px; }
-.issue-criteria, .issue-history { margin: 0; padding-left: 1.4em; display: grid; gap: 6px; font-size: 13px; }
+.issue-criteria, .issue-history, .playbook__history { margin: 0; padding-left: 1.4em; display: grid; gap: 6px; font-size: 13px; }
 .issue-history__time { color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 2px; }
 .issue-history__detail { display: block; color: var(--muted); white-space: pre-wrap; }
 .issue-move { margin-top: 14px; }
@@ -834,3 +834,27 @@ button.assignee:focus-visible { outline: 2px solid var(--accent); outline-offset
 .issues-state-note[hidden] { display: none; }
 .issues-closed-link { margin: 0; font-size: 13px; }
 .issues-closed-link[hidden] { display: none; }
+
+/* REQ-059: selectable SVG workflow and its native properties controls. */
+.wf-node[role="button"], .wf-edge[role="button"] { cursor: pointer; }
+.wf-node.wf-selected > rect, .wf-node[role="button"]:focus-visible > rect { stroke: var(--accent, #1f6feb); stroke-width: 4px; }
+.wf-edge.wf-selected, .wf-edge[role="button"]:focus-visible { stroke: var(--accent, #1f6feb); stroke-width: 5px; }
+.wf-edge[role="button"] { pointer-events: stroke; stroke-width: 3px; }
+.wf-inspector { display: grid; align-content: start; gap: 8px; min-width: 15rem; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.wf-inspector__name { margin: 0; font-weight: 600; }
+.wf-property { display: grid; gap: 4px; font-size: 13px; }
+.wf-property:has(input[type="checkbox"]) { display: flex; align-items: center; }
+.wf-property input:not([type="checkbox"]), .wf-property select { width: 100%; min-width: 0; font: inherit; }
+.wf-property :focus-visible { outline: 2px solid var(--accent, #1f6feb); outline-offset: 2px; }
+.wf-delivery { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 12px; }
+.wf-delivery__step { display: grid; align-content: start; gap: 10px; min-width: 0; border: 1px solid var(--line); border-radius: 8px; }
+.wf-delivery__step > legend { font-size: 13px; font-weight: 600; }
+.playbook__steps { display: grid; gap: 8px; padding-inline-start: 20px; }
+.playbook__detail { display: block; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (pointer: coarse) { .wf-inspector button, .wf-delivery button, .wf-property select, .wf-property input:not([type="checkbox"]) { min-height: 48px; } }
+
+.playbook__form { display: grid; gap: 8px; padding-block-start: 12px; }
+.playbook__form > button { justify-self: start; }
+@media (min-width: 1000px) { .wf__body:has(.wf-inspector:not([hidden])) { grid-template-columns: minmax(0, 1fr) 18rem; } .wf__body:has(.wf-inspector:not([hidden])) > .wf__moves { grid-column: 1 / -1; } }
+
+.wf__body > .wf__figure { align-self: start; }

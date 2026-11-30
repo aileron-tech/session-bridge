@@ -426,8 +426,10 @@ async fn the_user_sets_the_workflow_and_moves_follow_it() {
     drop((reviewer_process, impostor_process));
 }
 
+/* REQ-059: ordinary assignment remains compatible with optional playbook operations. */
 fn assign(sender: &str, number: u32, reviewer: &str, next_step: Option<&str>) -> Request {
     Request::UpdateIssue {
+        playbook: None,
         sender: sender.into(),
         number,
         title: None,
@@ -638,4 +640,751 @@ async fn assignment_rules_bind_moves_and_edits() {
     );
     node.stop().await;
     drop(reviewer_process);
+}
+
+/* REQ-059: real admin/control boundaries persist delivery, reject wrong-agent
+claims and old attempts, preserve approval holds, and address handoffs once. */
+#[tokio::test]
+async fn delivery_claims_are_exact_and_survive_restart() {
+    let mut node = Node::new("delivery", None);
+    let folder = node.home.path().join("work/shop");
+    fs::create_dir_all(&folder).unwrap();
+    let sockets = tempfile::Builder::new()
+        .prefix("sb-delivery-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    fs::set_permissions(sockets.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let dev_path = sockets.path().join("dev.sock");
+    let reviewer_path = sockets.path().join("reviewer.sock");
+    let _dev_inbox = UnixListener::bind(&dev_path).unwrap();
+    let _reviewer_inbox = UnixListener::bind(&reviewer_path).unwrap();
+    for path in [&dev_path, &reviewer_path] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let peer = Command::new("/bin/sleep")
+        .arg("300")
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let dev = record(
+        &node,
+        "dev.json",
+        std::process::id(),
+        DEV,
+        &folder,
+        &dev_path,
+    );
+    let reviewer = record(
+        &node,
+        "reviewer.json",
+        peer.id().unwrap(),
+        REVIEWER,
+        &folder,
+        &reviewer_path,
+    );
+    node.start().await;
+    for id in [&dev, &reviewer] {
+        eventually("delivery session", async || {
+            is_live(&node, id).await.then_some(())
+        })
+        .await;
+    }
+    let page = AdminPage::open(&node).await;
+    let read = page.ok(json!({"method":"workflow","project":folder})).await;
+    let mut workflow = read["workflow"].clone();
+    workflow["delivery"] = json!([
+        {"id":"build","label":"Build","state":"in-progress","assignee":"owner"},
+        {"id":"inspect","label":"Inspect","state":"in-progress","assignee":"reviewer","depends_on":["build"]}
+    ]);
+    page.ok(
+        json!({"method":"user_save_workflow","project":folder,"version":0,"workflow":workflow}),
+    )
+    .await;
+    let other = node.home.path().join("work/other-project");
+    fs::create_dir_all(&other).unwrap();
+    let unchanged = page.ok(json!({"method":"workflow","project":other})).await;
+    assert_eq!(unchanged["default"], true);
+    assert!(unchanged["workflow"].get("delivery").is_none());
+    let mut creating = create(&dev, "Delivery");
+    if let Request::CreateIssue { reviewer, .. } = &mut creating {
+        *reviewer = Some(REVIEWER.into());
+    }
+    let issue = shown(node.rpc(creating).await);
+    let number = issue["number"].as_u64().unwrap() as u32;
+    let issue = shown(
+        node.rpc(moving(&dev, number, "in-progress", None, ""))
+            .await,
+    );
+    let update = |sender: &str, operation: Value| {
+        serde_json::from_value::<Request>(json!({
+        "method":"update_issue","sender":sender,"number":number,"playbook":operation,"note":"delivery verification"
+    })).unwrap()
+    };
+    let issue=shown(node.rpc(update(&dev,json!({"action":"set_revision","revision":"source-a","expected_version":issue["playbook"]["version"]}))).await);
+    let claim = json!({"action":"start","step":"build","expected_version":issue["playbook"]["version"],
+        "generation":issue["playbook"]["generation"],"configuration_version":issue["playbook"]["configuration_version"],
+        "source_revision":"source-a","target_session_id":dev});
+    assert!(error(node.rpc(update(&reviewer, claim.clone())).await).contains("assigned"));
+    let running = shown(node.rpc(update(&dev, claim)).await);
+    let attempt = running["playbook"]["steps"][0]["execution"]["attempt_version"].clone();
+    let held=shown(node.rpc(update(&dev,json!({"action":"block","step":"build","attempt_version":attempt,
+        "kind":"approval","reason":"Need user decision","expected_version":running["playbook"]["version"]}))).await);
+    let held=shown(node.rpc(update(&dev,json!({"action":"set_revision","revision":"source-b","expected_version":held["playbook"]["version"]}))).await);
+    assert!(held["playbook"]["steps"][0]["approval_hold"].is_string());
+    assert!(held["ready_steps"].as_array().is_none_or(|a| a.is_empty()));
+    node.stop().await;
+    node.start().await;
+    eventually("restarted delivery session", async || {
+        is_live(&node, &dev).await.then_some(())
+    })
+    .await;
+    let saved = shown(
+        node.rpc(Request::ShowIssue {
+            sender: dev.clone(),
+            number,
+        })
+        .await,
+    );
+    assert_eq!(saved["playbook"], held["playbook"]);
+    let page = AdminPage::open(&node).await;
+    let release=page.ok(json!({"method":"user_update_playbook","project":folder,"number":number,
+        "operation":{"action":"release_hold","step":"build","expected_version":saved["playbook"]["version"]},"note":"User releases hold"})).await;
+    let version = &release["issue"]["playbook"]["version"];
+    let released = if version.is_null() {
+        &release
+    } else {
+        &release["issue"]
+    };
+    let operation = json!({"action":"start","step":"build","expected_version":released["playbook"]["version"],
+        "generation":released["playbook"]["generation"],"configuration_version":released["playbook"]["configuration_version"],
+        "source_revision":"source-b","target_session_id":dev});
+    let running = shown(node.rpc(update(&dev, operation)).await);
+    let current_attempt = running["playbook"]["steps"][0]["execution"]["attempt_version"].clone();
+    let complete = |attempt: Value| {
+        json!({"action":"complete","step":"build","attempt_version":attempt,
+        "source_revision":"source-b","expected_version":running["playbook"]["version"],"result":"pass","evidence":"Verified build"})
+    };
+    assert!(error(node.rpc(update(&dev, complete(attempt))).await).contains("attempt"));
+    let done = shown(node.rpc(update(&dev, complete(current_attempt))).await);
+    assert_eq!(done["ready_steps"], json!(["inspect"]));
+    let handoffs = done["handoffs"].as_array().unwrap();
+    assert_eq!(
+        handoffs.len(),
+        2,
+        "user resumption and developer successor are distinct intents"
+    );
+    let resumed = handoffs.iter().find(|h| h["sender"] == "user").unwrap();
+    assert_eq!(resumed["step"], "build");
+    assert_eq!(resumed["target"], dev);
+    assert_eq!(resumed["generation"], done["playbook"]["generation"]);
+    let successor = handoffs.iter().find(|h| h["sender"] == dev).unwrap();
+    assert_eq!(successor["step"], "inspect");
+    assert_eq!(successor["target"], reviewer);
+    assert_eq!(successor["generation"], done["playbook"]["generation"]);
+    eventually("one addressed pipeline message", async || {
+        let status = node.rpc(Request::Status).await;
+        if let Reply::Status { messages, .. } = status {
+            let handoffs: Vec<_> = messages
+                .iter()
+                .filter(|m| m.sender.to_string() == dev)
+                .collect();
+            if handoffs.is_empty() {
+                return None;
+            }
+            assert_eq!(handoffs.len(), 1, "pipeline must not broadcast");
+            assert_eq!(handoffs[0].recipient.to_string(), reviewer);
+            return Some(());
+        }
+        None
+    })
+    .await;
+    let forbidden:Request=serde_json::from_value(json!({"method":"user_update_playbook","project":folder,"number":number,
+        "operation":{"action":"release_hold","step":"build","expected_version":0},"note":"Forbidden socket admin"})).unwrap();
+    assert!(error(node.rpc(forbidden).await).contains("admin"));
+    node.stop().await;
+}
+
+/* REQ-059: approval holds remain authoritative for arbitrary valid revisions
+and reasons across evidence invalidation and serialization. */
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(64))]
+    #[test]
+    fn revision_reset_preserves_approval_hold(revision in "[a-z][a-z0-9]{0,20}", reason in "[a-zA-Z0-9 ]{1,40}") {
+        use session_bridge::delivery::{self, Action, Actor, BlockerKind, Context, Operation};
+        use session_bridge::workflow::{AssigneeField, StateId};
+        let mut config=session_bridge::workflow::default_workflow();
+        config.delivery.push(delivery::Step {
+            id:"check".into(),label:"Check".into(),state:StateId::parse("in-progress").unwrap(),
+            roles:Vec::new(),depends_on:Vec::new(),required:true,independent_of_owner:false,assignee:AssigneeField::Owner,
+        });
+        let context=Context {
+            actor:Actor::Session{id:"claude:dev".into(),name:"dev".into(),roles:Vec::new()},
+            state:StateId::parse("in-progress").unwrap(),owner_session:Some("claude:dev".into()),
+            assignees:std::collections::BTreeMap::from([(AssigneeField::Owner,"claude:dev".into())]),can_work:true,
+        };
+        let book=delivery::initialize(config,1,0);
+        let book=delivery::apply(&book,&Operation{expected_version:0,action:Action::SetRevision{revision:revision.clone()}},&context,"bind",1).unwrap();
+        let reason=format!("Approval: {reason}");
+        let held=delivery::apply(&book,&Operation{expected_version:book.version,action:Action::Block{step:"check".into(),attempt_version:None,kind:BlockerKind::Approval,reason:reason.clone()}},&context,"hold",2).unwrap();
+        let changed=delivery::apply(&held,&Operation{expected_version:held.version,action:Action::SetRevision{revision:format!("next-{revision}")}},&context,"change",3).unwrap();
+        let restored:delivery::Playbook=serde_json::from_slice(&serde_json::to_vec(&changed).unwrap()).unwrap();
+        proptest::prop_assert_eq!(restored.steps[0].approval_hold.as_ref(),Some(&reason));
+        proptest::prop_assert!(delivery::ready_steps(&restored,&context.state).is_empty());
+        proptest::prop_assert_eq!(restored,changed);
+    }
+}
+
+/* REQ-059: a durable, definitely-unsent handoff survives sender exit and daemon
+restart, retains its registered sender identity, and creates exactly one receipt. */
+#[tokio::test]
+async fn pending_handoff_survives_sender_exit_and_restart() {
+    use session_bridge::delivery::{Action, Actor, Context, Operation};
+    use session_bridge::issues::store::IssueStore;
+    use session_bridge::workflow::AssigneeField;
+    use std::collections::BTreeMap;
+
+    let mut node = Node::new("delivery-ended-sender", None);
+    let folder = node.home.path().join("work/shop");
+    fs::create_dir_all(&folder).unwrap();
+    let sockets = tempfile::Builder::new()
+        .prefix("sb-ended-sender-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    fs::set_permissions(sockets.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let sender_path = sockets.path().join("sender.sock");
+    let target_path = sockets.path().join("target.sock");
+    let _sender_inbox = UnixListener::bind(&sender_path).unwrap();
+    let _target_inbox = UnixListener::bind(&target_path).unwrap();
+    for path in [&sender_path, &target_path] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let mut sender_process = Command::new("/bin/sleep")
+        .arg("300")
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let sender = record(
+        &node,
+        "sender.json",
+        sender_process.id().unwrap(),
+        DEV,
+        &folder,
+        &sender_path,
+    );
+    let target = record(
+        &node,
+        "target.json",
+        std::process::id(),
+        REVIEWER,
+        &folder,
+        &target_path,
+    );
+    node.start().await;
+    for id in [&sender, &target] {
+        eventually("registered pipeline peer", async || {
+            is_live(&node, id).await.then_some(())
+        })
+        .await;
+    }
+    let page = AdminPage::open(&node).await;
+    let read = page.ok(json!({"method":"workflow","project":folder})).await;
+    let mut workflow = read["workflow"].clone();
+    workflow["delivery"] = json!([
+        {"id":"inspect","label":"Inspect","state":"defined","assignee":"reviewer","required":false}
+    ]);
+    page.ok(
+        json!({"method":"user_save_workflow","project":folder,"version":0,"workflow":workflow}),
+    )
+    .await;
+    let mut request = create(&sender, "Durable handoff from ended sender");
+    if let Request::CreateIssue { reviewer, .. } = &mut request {
+        *reviewer = Some(REVIEWER.into());
+    }
+    let issue = shown(node.rpc(request).await);
+    let number = u32::try_from(issue["number"].as_u64().unwrap()).unwrap();
+    assert!(issue["playbook"]["source_revision"].is_null());
+    assert!(
+        issue
+            .get("handoffs")
+            .is_none_or(|value| { value.as_array().is_some_and(Vec::is_empty) })
+    );
+    node.stop().await;
+
+    let known: BTreeMap<String, session_bridge::discovery::Session> =
+        session_bridge::store::read_json(&node.data().join("sessions.json")).unwrap();
+    assert!(
+        known.contains_key(&sender),
+        "sender identity must be durable before exit"
+    );
+    // Commit the pending intent while the daemon is stopped: dispatch cannot race setup.
+    let project = session_bridge::project_store::project_dir(&node.data(), &folder).unwrap();
+    let mut store = IssueStore::open(&project).unwrap();
+    let saved = store.get(number).unwrap();
+    let book = store.playbook(number).unwrap();
+    let context = Context {
+        actor: Actor::Session {
+            id: sender.clone(),
+            name: DEV.into(),
+            roles: Vec::new(),
+        },
+        state: saved.state,
+        owner_session: Some(sender.clone()),
+        assignees: BTreeMap::from([
+            (AssigneeField::Owner, sender.clone()),
+            (AssigneeField::Reviewer, target.clone()),
+        ]),
+        can_work: true,
+    };
+    store
+        .update_playbook(
+            number,
+            &Operation {
+                expected_version: book.version,
+                action: Action::SetRevision {
+                    revision: "ended-sender-source".into(),
+                },
+            },
+            &context,
+            "Persist handoff before sender exits",
+            10,
+        )
+        .unwrap();
+    let pending = store.pending_handoffs().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].sender, sender);
+    assert_eq!(pending[0].target, target);
+    drop(store);
+    sender_process.kill().await.unwrap();
+    sender_process.wait().await.unwrap();
+    fs::remove_file(node.home.path().join(".claude/sessions/sender.json")).unwrap();
+
+    node.start().await;
+    eventually("live successor after restart", async || {
+        is_live(&node, &target).await.then_some(())
+    })
+    .await;
+    assert!(!is_live(&node, &sender).await, "source process has ended");
+    let receipt = eventually("pending handoff from ended sender", async || {
+        let current = shown(
+            node.rpc(Request::ShowIssue {
+                sender: target.clone(),
+                number,
+            })
+            .await,
+        );
+        let handoffs = current["handoffs"].as_array().unwrap();
+        assert_eq!(handoffs.len(), 1, "handoff intent must not duplicate");
+        if handoffs[0]["state"] != "sent" {
+            return None;
+        }
+        Some(handoffs[0]["message_id"].as_str().unwrap().to_owned())
+    })
+    .await;
+    async fn check_receipt(node: &Node, sender: &str, target: &str, receipt: &str) {
+        let Reply::Status { messages, .. } = node.rpc(Request::Status).await else {
+            panic!("expected bridge status");
+        };
+        let sent: Vec<_> = messages
+            .iter()
+            .filter(|m| m.sender.to_string() == sender)
+            .collect();
+        assert_eq!(sent.len(), 1, "pipeline sends once, never broadcasts");
+        assert_eq!(sent[0].recipient.to_string(), target);
+        assert_eq!(sent[0].message_id.to_string(), receipt);
+    }
+    check_receipt(&node, &sender, &target, &receipt).await;
+    node.stop().await;
+    node.start().await;
+    check_receipt(&node, &sender, &target, &receipt).await;
+    node.stop().await;
+}
+
+/* REQ-059: authenticated user approval release resumes the pipeline with one
+machine-origin, exact-target notice, without another agent mutation or restart resend. */
+#[tokio::test]
+async fn admin_release_hold_notifies_assigned_agent_once() {
+    use session_bridge::delivery::{Action, Actor, BlockerKind, Context, Operation};
+    use session_bridge::issues::store::IssueStore;
+    use session_bridge::workflow::AssigneeField;
+    use std::collections::BTreeMap;
+
+    let mut node = Node::new("delivery-user-resume", None);
+    let folder = node.home.path().join("work/shop");
+    fs::create_dir_all(&folder).unwrap();
+    let sockets = tempfile::Builder::new()
+        .prefix("sb-user-resume-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let private = sockets.path().join("inboxes");
+    session_bridge::store::ensure_private_dir(&private).unwrap();
+    let target_path = private.join("target.sock");
+    let target_inbox = UnixListener::bind(&target_path).unwrap();
+    fs::set_permissions(&target_path, fs::Permissions::from_mode(0o600)).unwrap();
+    let target = record(
+        &node,
+        "target.json",
+        std::process::id(),
+        DEV,
+        &folder,
+        &target_path,
+    );
+    node.start().await;
+    eventually("assigned agent", async || {
+        is_live(&node, &target).await.then_some(())
+    })
+    .await;
+    let page = AdminPage::open(&node).await;
+    let read = page.ok(json!({"method":"workflow","project":folder})).await;
+    let mut workflow = read["workflow"].clone();
+    workflow["delivery"] = json!([
+        {"id":"inspect","label":"Inspect","state":"defined","assignee":"owner","required":false}
+    ]);
+    page.ok(
+        json!({"method":"user_save_workflow","project":folder,"version":0,"workflow":workflow}),
+    )
+    .await;
+    let issue = shown(node.rpc(create(&target, "User resumes delivery")).await);
+    let number = u32::try_from(issue["number"].as_u64().unwrap()).unwrap();
+    node.stop().await;
+
+    // Seed the held state while dispatch is stopped; no prior notification can race it.
+    let project = session_bridge::project_store::project_dir(&node.data(), &folder).unwrap();
+    let mut store = IssueStore::open(&project).unwrap();
+    let saved = store.get(number).unwrap();
+    let context = Context {
+        actor: Actor::Session {
+            id: target.clone(),
+            name: DEV.into(),
+            roles: Vec::new(),
+        },
+        state: saved.state,
+        owner_session: Some(target.clone()),
+        assignees: BTreeMap::from([(AssigneeField::Owner, target.clone())]),
+        can_work: true,
+    };
+    let book = store.playbook(number).unwrap();
+    store
+        .update_playbook(
+            number,
+            &Operation {
+                expected_version: book.version,
+                action: Action::SetRevision {
+                    revision: "approval-source".into(),
+                },
+            },
+            &context,
+            "Bind held work",
+            10,
+        )
+        .unwrap();
+    let book = store.playbook(number).unwrap();
+    store
+        .update_playbook(
+            number,
+            &Operation {
+                expected_version: book.version,
+                action: Action::Block {
+                    step: "inspect".into(),
+                    attempt_version: None,
+                    kind: BlockerKind::Approval,
+                    reason: "User decision required".into(),
+                },
+            },
+            &context,
+            "Hold for user",
+            11,
+        )
+        .unwrap();
+    let held = store.playbook(number).unwrap();
+    assert!(held.steps[0].approval_hold.is_some());
+    assert!(
+        store.handoffs(number).unwrap().is_empty(),
+        "no self-notification"
+    );
+    drop(store);
+
+    node.start().await;
+    eventually("assigned agent after restart", async || {
+        is_live(&node, &target).await.then_some(())
+    })
+    .await;
+    let page = AdminPage::open(&node).await;
+    page.ok(json!({
+        "method":"user_update_playbook","project":folder,"number":number,
+        "operation":{"action":"release_hold","step":"inspect","expected_version":held.version},
+        "note":"User approves resumption"
+    }))
+    .await;
+
+    // Reads only after approval: no agent operation can trigger the missing handoff.
+    let receipt = eventually("user-origin approval resumption notice", async || {
+        let current = shown(
+            node.rpc(Request::ShowIssue {
+                sender: target.clone(),
+                number,
+            })
+            .await,
+        );
+        assert!(current["playbook"]["steps"][0]["approval_hold"].is_null());
+        assert_eq!(current["ready_steps"], json!(["inspect"]));
+        let handoffs = current.get("handoffs")?.as_array().unwrap();
+        assert_eq!(
+            handoffs.len(),
+            1,
+            "one user action creates one targeted intent"
+        );
+        assert_eq!(handoffs[0]["sender"], "user");
+        assert_eq!(handoffs[0]["target"], target);
+        if handoffs[0]["state"] != "sent" {
+            return None;
+        }
+        Some(handoffs[0]["message_id"].as_str().unwrap().to_owned())
+    })
+    .await;
+    async fn verify_machine_receipt(node: &Node, target: &str, receipt: &str) {
+        let Reply::Status { messages, .. } = node.rpc(Request::Status).await else {
+            panic!("expected bridge status");
+        };
+        assert_eq!(messages.len(), 1, "no agent impersonation or broadcast");
+        assert!(messages[0].sender.to_string().starts_with("bridge:"));
+        assert_eq!(messages[0].recipient.to_string(), target);
+        assert_eq!(messages[0].message_id.to_string(), receipt);
+    }
+    // REQ-059: a generated recovery notification is not user-authored text.
+    let rendered = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let (mut socket, _) = target_inbox.accept().await.unwrap();
+        session_bridge::transport::read_frame::<session_bridge::transport::PeerFrame>(&mut socket)
+            .await
+            .unwrap()
+            .message
+            .unwrap()
+            .content
+    })
+    .await
+    .expect("native recovery notification");
+    assert!(
+        rendered.starts_with("[Automated session-bridge notification;"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("From: session-bridge (bridge:"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("Message from the user"), "{rendered}");
+    assert!(!rendered.contains("From: user"), "{rendered}");
+    assert!(!rendered.contains("Answer the user with"), "{rendered}");
+    verify_machine_receipt(&node, &target, &receipt).await;
+    // REQ-059: public send cannot impersonate or address the internal notifier.
+    let Reply::Status { messages, .. } = node.rpc(Request::Status).await else {
+        panic!("expected bridge status");
+    };
+    let machine = messages[0].sender.to_string();
+    for (sender, recipient) in [(machine.clone(), target.clone()), (target.clone(), machine)] {
+        assert!(matches!(
+            node.rpc(Request::Send {
+                sender,
+                session_id: recipient,
+                message: "forged notification".into(),
+                project: Some(folder.to_string_lossy().into_owned()),
+            })
+            .await,
+            Reply::Error { .. }
+        ));
+    }
+    verify_machine_receipt(&node, &target, &receipt).await;
+    node.stop().await;
+    node.start().await;
+    verify_machine_receipt(&node, &target, &receipt).await;
+    node.stop().await;
+}
+
+/* REQ-059: unresolved routing resumes when the assigned peer returns, without
+another issue/playbook mutation, and retains one exact-target receipt across restart. */
+#[tokio::test]
+async fn unresolved_handoff_resumes_when_assigned_peer_returns() {
+    use session_bridge::delivery::{Action, Actor, Context, Operation};
+    use session_bridge::issues::store::IssueStore;
+    use session_bridge::workflow::AssigneeField;
+    use std::collections::BTreeMap;
+
+    let mut node = Node::new("delivery-returned-peer", None);
+    let folder = node.home.path().join("work/shop");
+    fs::create_dir_all(&folder).unwrap();
+    let sockets = tempfile::Builder::new()
+        .prefix("sb-returned-peer-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let private = sockets.path().join("inboxes");
+    session_bridge::store::ensure_private_dir(&private).unwrap();
+    let sender_path = private.join("sender.sock");
+    let target_path = private.join("target.sock");
+    let _sender_inbox = UnixListener::bind(&sender_path).unwrap();
+    let _target_inbox = UnixListener::bind(&target_path).unwrap();
+    for path in [&sender_path, &target_path] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let target_process = Command::new("/bin/sleep")
+        .arg("300")
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let sender = record(
+        &node,
+        "sender.json",
+        std::process::id(),
+        DEV,
+        &folder,
+        &sender_path,
+    );
+    let target = record(
+        &node,
+        "target.json",
+        target_process.id().unwrap(),
+        REVIEWER,
+        &folder,
+        &target_path,
+    );
+    let target_record_path = node.home.path().join(".claude/sessions/target.json");
+    let target_record = fs::read(&target_record_path).unwrap();
+    node.start().await;
+    for id in [&sender, &target] {
+        eventually("registered pipeline peer", async || {
+            is_live(&node, id).await.then_some(())
+        })
+        .await;
+    }
+    let page = AdminPage::open(&node).await;
+    let read = page.ok(json!({"method":"workflow","project":folder})).await;
+    let mut workflow = read["workflow"].clone();
+    workflow["delivery"] = json!([
+        {"id":"inspect","label":"Inspect","state":"defined","assignee":"reviewer","required":false}
+    ]);
+    page.ok(
+        json!({"method":"user_save_workflow","project":folder,"version":0,"workflow":workflow}),
+    )
+    .await;
+    let mut request = create(&sender, "Wait for assigned successor");
+    if let Request::CreateIssue { reviewer, .. } = &mut request {
+        *reviewer = Some(REVIEWER.into());
+    }
+    let issue = shown(node.rpc(request).await);
+    let number = u32::try_from(issue["number"].as_u64().unwrap()).unwrap();
+    node.stop().await;
+    fs::remove_file(&target_record_path).unwrap();
+
+    // The assignment remains, but this live-roster snapshot cannot resolve its recipient.
+    let project = session_bridge::project_store::project_dir(&node.data(), &folder).unwrap();
+    let mut store = IssueStore::open(&project).unwrap();
+    let saved = store.get(number).unwrap();
+    assert_eq!(saved.reviewer.as_deref(), Some(REVIEWER));
+    let book = store.playbook(number).unwrap();
+    let context = Context {
+        actor: Actor::Session {
+            id: sender.clone(),
+            name: DEV.into(),
+            roles: Vec::new(),
+        },
+        state: saved.state,
+        owner_session: Some(sender.clone()),
+        assignees: BTreeMap::from([(AssigneeField::Owner, sender.clone())]),
+        can_work: true,
+    };
+    store
+        .update_playbook(
+            number,
+            &Operation {
+                expected_version: book.version,
+                action: Action::SetRevision {
+                    revision: "returning-peer-source".into(),
+                },
+            },
+            &context,
+            "Persist unresolved successor",
+            10,
+        )
+        .unwrap();
+    let unresolved = store.handoffs(number).unwrap();
+    assert_eq!(unresolved.len(), 1);
+    assert_eq!(unresolved[0].state, "unresolved");
+    assert!(unresolved[0].target.is_empty());
+    assert_eq!(unresolved[0].sender, sender);
+    let saved_playbook = store.playbook(number).unwrap();
+    let saved_issue_version = store.get(number).unwrap().version();
+    drop(store);
+
+    node.start().await;
+    eventually("sender after restart", async || {
+        is_live(&node, &sender).await.then_some(())
+    })
+    .await;
+    assert!(!is_live(&node, &target).await);
+    let waiting = shown(
+        node.rpc(Request::ShowIssue {
+            sender: sender.clone(),
+            number,
+        })
+        .await,
+    );
+    assert_eq!(waiting["handoffs"][0]["state"], "unresolved");
+
+    // Restore the same peer record and PID: no new session or issue operation.
+    fs::write(&target_record_path, &target_record).unwrap();
+    eventually("same assigned peer returns", async || {
+        is_live(&node, &target).await.then_some(())
+    })
+    .await;
+    let receipt = eventually("resolved successor notice", async || {
+        let current = shown(
+            node.rpc(Request::ShowIssue {
+                sender: sender.clone(),
+                number,
+            })
+            .await,
+        );
+        assert_eq!(current["version"], saved_issue_version);
+        assert_eq!(
+            current["playbook"],
+            serde_json::to_value(&saved_playbook).unwrap()
+        );
+        let handoffs = current.get("handoffs")?.as_array().unwrap();
+        let sent: Vec<_> = handoffs.iter().filter(|h| h["state"] == "sent").collect();
+        if sent.is_empty() {
+            return None;
+        }
+        assert_eq!(
+            sent.len(),
+            1,
+            "returning peer receives one successor notice"
+        );
+        assert_eq!(sent[0]["sender"], sender);
+        assert_eq!(sent[0]["target"], target);
+        assert!(
+            handoffs
+                .iter()
+                .all(|h| h["state"] == "sent" || h["state"] == "superseded")
+        );
+        Some(sent[0]["message_id"].as_str().unwrap().to_owned())
+    })
+    .await;
+    async fn verify_receipt(node: &Node, sender: &str, target: &str, receipt: &str) {
+        let Reply::Status { messages, .. } = node.rpc(Request::Status).await else {
+            panic!("expected bridge status");
+        };
+        let sent: Vec<_> = messages
+            .iter()
+            .filter(|m| m.sender.to_string() == sender)
+            .collect();
+        assert_eq!(
+            sent.len(),
+            1,
+            "no broadcast or duplicate after peer recovery"
+        );
+        assert_eq!(sent[0].recipient.to_string(), target);
+        assert_eq!(sent[0].message_id.to_string(), receipt);
+    }
+    verify_receipt(&node, &sender, &target, &receipt).await;
+    node.stop().await;
+    node.start().await;
+    verify_receipt(&node, &sender, &target, &receipt).await;
+    node.stop().await;
 }

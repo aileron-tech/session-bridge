@@ -283,7 +283,18 @@
     return { width: round(total), height: round(height), nodes, edges: drawn };
   }
 
-  const api = { ANY_OPEN, ASSIGNEE_FIELDS, LABEL_CHAR, guardWords, ruleWords, withExampleRules, finals, expand, labelLines, layout };
+  // REQ-059: diagram and delivery fields share one serializable configuration.
+  function toConfiguration(draft) {
+    const ids = new Map(draft.states.filter((s) => s._key).map((s) => [s._key, s.id]));
+    const id = (value) => ids.get(value) ?? value;
+    return {
+      states: draft.states.map(({ _key, ...state }) => structuredClone(state)),
+      transitions: draft.transitions.map((t) => ({ ...structuredClone(t), from: id(t.from), to: id(t.to) })),
+      delivery: (draft.delivery ?? []).map((step) => ({ ...structuredClone(step), state: id(step.state) })),
+    };
+  }
+
+  const api = { toConfiguration, ANY_OPEN, ASSIGNEE_FIELDS, LABEL_CHAR, guardWords, ruleWords, withExampleRules, finals, expand, labelLines, layout };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Workflow = api;
 })(globalThis);
