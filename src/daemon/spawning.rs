@@ -40,6 +40,29 @@ pub(super) struct Pending {
 }
 pub(super) const CLAIM_WINDOW: Duration = Duration::from_secs(120);
 
+/// What a start was launched with, for its launch record (REQ-049).
+fn launch_record(
+    pending: &Pending,
+    now: u64,
+    client_pid: Option<u32>,
+) -> spawn::launch::LaunchRecord {
+    let (model, effort) = crate::protocol::Chosen::of(&pending.choice);
+    spawn::launch::LaunchRecord {
+        agent: pending.choice.agent(),
+        role: pending.role.clone(),
+        model,
+        effort,
+        by_user: pending.by_user,
+        flags: pending.flags.clone(),
+        cwd: pending.cwd.clone(),
+        name: pending.name.clone(),
+        prompt: pending.prompt.clone(),
+        last_seen: now,
+        client_pid,
+        closed_at: None,
+    }
+}
+
 /// A start as asked (REQ-028, REQ-045): see `Request::Spawn`.
 pub(super) struct Start {
     pub sender: Option<String>,
@@ -68,6 +91,29 @@ impl Control {
         Ok(sessions)
     }
 
+    /// The local sessions, discovered again first when `sender` is not
+    /// known yet (#82 B-8): a session started a moment ago, whose first
+    /// request comes before the next discovery round, is found. An unknown
+    /// sender is then refused by [`Self::caller`].
+    async fn sessions_for(&self, sender: Option<&str>) -> Result<Vec<Session>> {
+        if let Some(sender) = sender {
+            // The listing refreshes discovery unless it knows the sender;
+            // its own answer is not needed here.
+            let refreshed = self
+                .ask(|reply| Event::List {
+                    sender: Some(sender.to_owned()),
+                    project: None,
+                    reply,
+                })
+                .await?;
+            if let Err(e) = refreshed {
+                // An unknown sender stays unknown: caller() refuses it.
+                eprintln!("Discovery for {sender} found nothing: {e:#}");
+            }
+        }
+        self.local_sessions().await
+    }
+
     /// The caller and the session it is, if any.
     async fn caller(&self, sender: Option<&str>, sessions: &[Session]) -> Result<Option<Session>> {
         match sender {
@@ -91,7 +137,7 @@ impl Control {
             effort,
             note,
         } = start;
-        let sessions = self.local_sessions().await?;
+        let sessions = self.sessions_for(sender.as_deref()).await?;
         let caller = self.caller(sender.as_deref(), &sessions).await?;
         // The user's settings and words come only from the admin page: the
         // CLI and the control socket are open to any program of the account.
@@ -407,56 +453,56 @@ impl Control {
     }
 
     pub(super) async fn claim(&self, token: Uuid, pid: u32) -> Result<Reply> {
+        let settings = self.spawn_settings.lock().await.clone();
+        let app_server = self.app_server();
         // Held until the launch is recorded under its process, so a start in
         // between never finds its name free (REQ-028); pending, then names,
         // as spawn() takes them.
         let mut waiting = self.pending.lock().await;
-        let pending = waiting
+        let mut pending = waiting
             .remove(&token)
             .filter(|p| p.opened.elapsed() < CLAIM_WINDOW)
             .context("This launch is unknown or expired; start the session again")?;
         let now = super::now()?;
+        // A new Codex start on the app server gets its thread from the
+        // bridge (#82): the app server, not the client, holds the thread, so
+        // the session cannot be bound by its process. One decision with the
+        // --remote of its run arguments (B-2); unix only, where the app-server
+        // calls exist and the launch execs the agent.
+        let creates_thread = cfg!(unix)
+            && pending.resume.is_none()
+            && pending.choice.agent() == spawn::Agent::Codex
+            && spawn::runs_remote(&settings, pending.by_user, app_server);
         // A restart keeps its session id, name and record (REQ-049); a new
         // start is named, and recorded once its session is seen.
         if pending.resume.is_none() {
-            let (model, effort) = crate::protocol::Chosen::of(&pending.choice);
-            self.names
+            let mut names = self
+                .names
                 .lock()
-                .map_err(|_| anyhow::anyhow!("Session names are unavailable"))?
-                .pids
-                .insert(
+                .map_err(|_| anyhow::anyhow!("Session names are unavailable"))?;
+            if creates_thread {
+                // B-1: the name stays taken while its thread is made.
+                names.claimed.insert(pending.name.clone(), now);
+            } else {
+                names.pids.insert(
                     pid,
                     spawn::Launched {
                         name: pending.name.clone(),
                         claimed_at: now,
-                        record: Some(Box::new(spawn::launch::LaunchRecord {
-                            agent: pending.choice.agent(),
-                            role: pending.role.clone(),
-                            model,
-                            effort,
-                            by_user: pending.by_user,
-                            flags: pending.flags.clone(),
-                            cwd: pending.cwd.clone(),
-                            name: pending.name.clone(),
-                            prompt: pending.prompt.clone(),
-                            last_seen: now,
-                            client_pid: None,
-                            closed_at: None,
-                        })),
+                        record: Some(Box::new(launch_record(&pending, now, None))),
                     },
                 );
+            }
         }
         drop(waiting);
         if let Some(resume) = &pending.resume {
             self.reclaim_client(&resume.resume.session_id(), pid)?;
         }
-        let settings = self.spawn_settings.lock().await.clone();
-        let mut run_args = spawn::run_args(
-            &settings,
-            pending.by_user,
-            self.app_server(),
-            &pending.choice,
-        )?;
+        if creates_thread {
+            pending.resume = Some(self.create_thread(&pending, pid, now).await?);
+        }
+        let mut run_args =
+            spawn::run_args(&settings, pending.by_user, app_server, &pending.choice)?;
         run_args.extend(spawn::split_flags(&pending.flags)?);
         Ok(Reply::Launch {
             run_args,
@@ -468,9 +514,59 @@ impl Control {
         })
     }
 
-    /// A restart's new client takes over its record's client pid (#82).
-    /// Launch records never block the bridge: a failed write is logged and
-    /// the record kept in memory.
+    /// Creates and names the thread of a new Codex start on the app server,
+    /// outside every lock (B-1), and binds the start's name to it: in
+    /// `names.json` at once, and its launch record (with the client's pid,
+    /// unix only, B-2) from the next round. The name's reservation ends
+    /// either way; a failure binds nothing and fails the start (OQ-1).
+    async fn create_thread(
+        &self,
+        pending: &Pending,
+        pid: u32,
+        now: u64,
+    ) -> Result<spawn::launch::ResumeLaunch> {
+        let (model, effort) = crate::protocol::Chosen::of(&pending.choice);
+        let created = crate::codex_wake::create_thread(
+            &crate::codex_wake::control_socket(&self.codex_home),
+            &pending.cwd.to_string_lossy(),
+            model.as_ref().map(|m| m.value.as_str()),
+            effort.as_ref().map(|e| e.value.as_str()),
+            &pending.name,
+        )
+        .await;
+        let mut names = self
+            .names
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Session names are unavailable"))?;
+        let thread = match created {
+            Ok(thread) => thread,
+            Err(why) => {
+                names.claimed.remove(&pending.name);
+                anyhow::bail!(
+                    "The Codex app server did not create the session's thread: {why}. Start the session again."
+                );
+            }
+        };
+        let session_id = format!("codex:{thread}");
+        let mut next = names.clone();
+        next.sessions
+            .insert(session_id.clone(), pending.name.clone());
+        if let Err(e) = store::write_json(&self.data.join("names.json"), &next) {
+            names.claimed.remove(&pending.name);
+            return Err(e.context("Could not record the session's name; start the session again"));
+        }
+        // The client is the launch process itself: on unix the launch execs
+        // the agent (B-2), and only unix creates threads.
+        let client_pid = Some(pid);
+        next.bound_records
+            .push((session_id, launch_record(pending, now, client_pid)));
+        *names = next;
+        Ok(spawn::launch::ResumeLaunch {
+            resume: spawn::launch::Resume::Codex { thread },
+            prompt: Some(pending.prompt.clone()),
+        })
+    }
+
     fn reclaim_client(&self, session_id: &str, pid: u32) -> Result<()> {
         let mut launches = self
             .launches
@@ -493,7 +589,7 @@ impl Control {
     }
 
     pub(super) async fn close(&self, sender: Option<String>, session_id: String) -> Result<Reply> {
-        let sessions = self.local_sessions().await?;
+        let sessions = self.sessions_for(sender.as_deref()).await?;
         let caller = self.caller(sender.as_deref(), &sessions).await?;
         let target = sessions
             .iter()

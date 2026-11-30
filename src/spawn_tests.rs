@@ -1093,3 +1093,50 @@ fn a_claimed_launch_keeps_its_name_until_it_is_listed() {
     assert_eq!(taken, ["mono-hold-1"]);
     assert_eq!(next_name("mono", "hold", taken), "mono-hold-2");
 }
+
+/* REQ-028: #82 B-1: a name reserved at a Codex claim, and then bound to its
+new thread, stays taken until that session is listed: a start in between
+gets the next number. Listed under it, or never listed within the bind
+window, the reservation ends. */
+#[test]
+fn a_name_claimed_for_a_codex_thread_stays_taken_until_listed() {
+    let mut names = SessionNames::default();
+    names.claimed.insert("mono-dev-1".into(), 1_000);
+    names
+        .sessions
+        .insert("codex:thread".into(), "mono-dev-1".into());
+    let taken = taken_names(&[], std::iter::empty(), &names);
+    assert_eq!(taken, ["mono-dev-1"]);
+    assert_eq!(next_name("mono", "dev", taken), "mono-dev-2");
+    let mut listed = vec![session("codex:thread", 900, "session")];
+    names.apply(&mut listed, &BTreeMap::new(), 1_001);
+    assert_eq!(listed[0].name, "mono-dev-1");
+    assert!(names.claimed.is_empty(), "{:?}", names.claimed);
+    names.claimed.insert("mono-dev-2".into(), 1_000);
+    names.apply(&mut [], &BTreeMap::new(), 1_000 + BIND_WINDOW_SECS - 1);
+    assert_eq!(names.unbound().collect::<Vec<_>>(), ["mono-dev-2"]);
+    names.apply(&mut [], &BTreeMap::new(), 1_000 + BIND_WINDOW_SECS);
+    assert_eq!(names.unbound().count(), 0);
+}
+
+/* REQ-041: #82 B-2: one decision says whether a Codex start runs on the
+app server: run_args adds --remote exactly when runs_remote says so, and the
+claim creates a thread on the same answer. */
+#[test]
+fn one_decision_puts_a_codex_start_on_the_app_server() {
+    let mut settings = SpawnSettings::default();
+    for remote in [true, false] {
+        settings.codex.remote = remote;
+        for (by_user, app_server) in [(true, true), (false, true), (true, false), (false, false)] {
+            let args = plain_args(Agent::Codex, &settings, by_user, app_server).unwrap();
+            assert_eq!(
+                args.iter().any(|a| a == "--remote"),
+                runs_remote(&settings, by_user, app_server),
+                "remote {remote}, by user {by_user}, app server {app_server}"
+            );
+        }
+    }
+    assert!(runs_remote(&settings, false, true));
+    assert!(!runs_remote(&settings, true, true));
+    assert!(!runs_remote(&settings, false, false));
+}
