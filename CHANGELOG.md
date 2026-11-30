@@ -11,7 +11,8 @@ User-facing changes to session-bridge. Newest first. Each version lists
   release control execution; future-release assignments remain queued without
   occupying WIP, while upgrades retain assignment history and a recovery copy.
   Unresolved historical names remain readable and unassigned during upgrades.
-  Running clarification steps count toward the active work limit.
+  Assigned clarification work counts toward the active work limit, including
+  when an issue is created; explicit non-WIP queues remain exempt.
 
 - Configure project delivery workflows with editable SVG blocks and persisted
   issue playbooks. Independent checks keep moving after a failure; handoffs go

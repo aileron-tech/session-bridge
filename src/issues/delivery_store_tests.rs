@@ -135,6 +135,10 @@ fn configured(store: &mut IssueStore) -> Issue {
     let mut workflow = default_workflow();
     for state in &mut workflow.states {
         state.rules.clear();
+        // REQ-060: outbox fixtures explicitly use a non-WIP queue.
+        if state.start {
+            state.wip = false;
+        }
     }
     workflow.delivery.push(delivery::Step {
         id: "inspect".into(),
@@ -305,6 +309,10 @@ fn mixed_snapshot_wip_cannot_hide_an_older_active_issue() {
     let mut current = default_workflow();
     for state in &mut current.states {
         state.rules.clear();
+        // REQ-060: preserve the queue while changing only the active snapshot.
+        if state.start {
+            state.wip = false;
+        }
     }
     let changed = current
         .states
@@ -746,20 +754,23 @@ fn assignment_change_refuses_running_attempt_without_mutation() {
     assert_eq!(store.get(issue.number).unwrap(), previous);
 }
 
-/* REQ-060: queued start-stage assignments do not permit two running attempts
-for the same nonexempt actor in the active release. */
+/* REQ-060: active-release clarify assignment consumes WIP before a Start;
+creation and reassignment refuse atomically until the prior work is handed back. */
 #[test]
-fn defined_clarify_starts_enforce_running_attempt_wip_atomically() {
+fn defined_clarify_assignment_enforces_wip_before_second_start() {
     let dir = folder();
     let mut store = IssueStore::open(dir.path()).unwrap();
     let first = configured(&mut store);
+    let actor_id = first.assigned.clone().unwrap();
+    let roster = Roster::new([(actor_id.clone(), Some("clarify".into()))]);
     let mut workflow = store.playbook(first.number).unwrap().configuration;
-    workflow
+    let phase = workflow
         .states
         .iter_mut()
         .find(|state| state.id == first.state)
-        .unwrap()
-        .rules = vec![crate::workflow::AssignRule {
+        .unwrap();
+    phase.wip = true;
+    phase.rules = vec![crate::workflow::AssignRule {
         field: crate::workflow::AssigneeField::Assigned,
         roles: vec!["clarify".into()],
     }];
@@ -777,86 +788,102 @@ fn defined_clarify_starts_enforce_running_attempt_wip_atomically() {
                 },
             },
             &sender(&first),
-            "Adopt clarify phase",
+            "Adopt active clarify phase",
             4,
         )
         .unwrap();
-    let second = store
-        .create_in(
-            NewIssue {
-                title: "Second queued clarification".into(),
-                criteria: vec!["Clarify".into()],
-                assigned: first.assigned.clone(),
-                release: first.release.clone(),
-                ..NewIssue::default()
-            },
-            Who::User,
-            5,
-            &Roster::new([(first.assigned.clone().unwrap(), Some("clarify".into()))]),
-        )
-        .unwrap();
+    let new = || NewIssue {
+        title: "Second clarification".into(),
+        criteria: vec!["Clarify".into()],
+        assigned: Some(actor_id.clone()),
+        release: first.release.clone(),
+        ..NewIssue::default()
+    };
+    let before_all = store.all().unwrap();
+    assert!(
+        store.create_in(new(), Who::User, 5, &roster).is_err(),
+        "second active assignment must be refused at creation"
+    );
+    assert_eq!(store.all().unwrap(), before_all);
+    let mut queued = new();
+    queued.assigned = None;
+    let second = store.create_in(queued, Who::User, 6, &roster).unwrap();
     bind_source(&mut store, &first);
     bind_source(&mut store, &second);
-    let (start, actor) = claim(&store, &first, "clarify");
-    store
-        .update_playbook(
-            first.number,
-            &start,
-            &actor,
-            "Start first clarification",
-            11,
-        )
-        .unwrap();
-    let before = store.playbook(second.number).unwrap();
-    let before_issue = store.get(second.number).unwrap();
-    let before_handoffs = store.handoffs(second.number).unwrap();
-    let (start, actor) = claim(&store, &second, "clarify");
+    let before = store.get(second.number).unwrap();
     let error = store
-        .update_playbook(
+        .edit_in(
             second.number,
-            &start,
-            &actor,
-            "Concurrent clarification",
-            12,
+            fields::Edit {
+                assigned: Some(Some(actor_id.clone())),
+                note: "Assign busy clarifier".into(),
+                ..fields::Edit::default()
+            },
+            Who::User,
+            10,
+            &roster,
         )
         .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains(&format!("already holds issue #{}", first.number)),
-        "{error}"
-    );
-    assert_eq!(store.playbook(second.number).unwrap(), before);
-    assert_eq!(store.get(second.number).unwrap(), before_issue);
-    assert_eq!(store.handoffs(second.number).unwrap(), before_handoffs);
-    let first_book = store.playbook(first.number).unwrap();
+    assert!(error.to_string().contains("WIP 1"), "{error}");
+    assert_eq!(store.get(second.number).unwrap(), before);
+    let (start, actor) = claim(&store, &first, "clarify");
+    store
+        .update_playbook(first.number, &start, &actor, "Start first", 11)
+        .unwrap();
+    let book = store.playbook(first.number).unwrap();
     let delivery::Execution::Running {
         attempt_version, ..
-    } = first_book.steps[0].execution
+    } = book.steps[0].execution
     else {
-        panic!("first attempt must remain running");
+        panic!("running");
     };
     store
         .update_playbook(
             first.number,
             &Operation {
-                expected_version: first_book.version,
+                expected_version: book.version,
                 action: Action::Complete {
                     step: "inspect".into(),
                     attempt_version,
                     source_revision: "checked-source".into(),
                     result: delivery::Outcome::Pass,
-                    evidence: "Clarification complete".into(),
+                    evidence: "Done".into(),
                 },
             },
             &actor,
-            "Finish first clarification",
+            "Complete clarification",
+            12,
+        )
+        .unwrap();
+    store
+        .edit_in(
+            first.number,
+            fields::Edit {
+                assigned: Some(None),
+                note: "Hand back finished work".into(),
+                ..fields::Edit::default()
+            },
+            Who::User,
             13,
+            &roster,
+        )
+        .unwrap();
+    let second = store
+        .edit_in(
+            second.number,
+            fields::Edit {
+                assigned: Some(Some(actor_id)),
+                note: "Assign next clarification".into(),
+                ..fields::Edit::default()
+            },
+            Who::User,
+            14,
+            &roster,
         )
         .unwrap();
     let (start, actor) = claim(&store, &second, "clarify");
     store
-        .update_playbook(second.number, &start, &actor, "Start after completion", 14)
+        .update_playbook(second.number, &start, &actor, "Start next", 15)
         .unwrap();
     assert!(matches!(
         store.playbook(second.number).unwrap().steps[0].execution,

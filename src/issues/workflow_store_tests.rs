@@ -62,6 +62,10 @@ fn create_current(store: &mut IssueStore, mut new: NewIssue, at: u64) -> Issue {
     let mut book = store.playbook(issue.number).unwrap();
     for state in &mut book.configuration.states {
         state.rules.clear();
+        // REQ-060: the historical fixture explicitly queues start assignments.
+        if state.start {
+            state.wip = false;
+        }
     }
     // This is the explicit historical snapshot under test, not a public workflow save.
     let json = serde_json::to_string(&book).unwrap();

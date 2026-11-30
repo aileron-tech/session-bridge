@@ -87,13 +87,12 @@ pub fn responsible(_workflow: &Workflow, _state: &StateId) -> AssigneeField {
 }
 
 /// The session `issue` waits on now when that counts as work in progress
-/// (W-7, D-B6): the issue is work, open, not in the start state, its state
+/// (W-7, D-B6): the issue is work, open, its state
 /// counts (`wip`), and assigned names a session. This is stage eligibility;
 /// callers with project rows additionally apply active-release selection.
 pub fn active_holder<'a>(workflow: &Workflow, issue: &'a Issue) -> Option<&'a str> {
     let state = workflow.state(&issue.state)?;
-    let counts =
-        is_work(issue) && state.open && !state.start && state.wip && !workflow.is_final(&state.id);
+    let counts = is_work(issue) && state.open && state.wip && !workflow.is_final(&state.id);
     counts
         .then(|| issue.assignee(responsible(workflow, &issue.state)))
         .flatten()

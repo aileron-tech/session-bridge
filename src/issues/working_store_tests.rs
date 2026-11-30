@@ -41,6 +41,10 @@ fn ruleless() -> Workflow {
     let mut workflow = default_workflow();
     for state in &mut workflow.states {
         state.rules.clear();
+        // REQ-060: this custom workflow queues assignments until work starts.
+        if state.start {
+            state.wip = false;
+        }
     }
     workflow
 }

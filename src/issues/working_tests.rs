@@ -97,7 +97,7 @@ fn responsible_field_is_always_assigned() {
 /* REQ-060: active current assignments rank above queues; legacy provenance never counts as assignment. */
 #[test]
 fn picks_active_assignment_then_board_order() {
-    let workflow = default_workflow();
+    let workflow = queued_workflow();
     let mut historical = issue(1, REVIEW, 1, None);
     historical.owner = Some(REV.into());
     let issues = project(vec![
@@ -145,17 +145,17 @@ fn carries_the_project_goal() {
     assert_eq!(on.release_goal, None, "release goals are not implemented");
 }
 
-/* REQ-060: stage activity remains open/non-start/nonfinal/wip and uses only assigned. */
+/* REQ-060: stage activity remains open/nonfinal/wip and uses only assigned. */
 #[test]
 fn finds_the_active_issues() {
     let workflow = default_workflow();
-    for state in [IN_PROGRESS, FIX, REVIEW, QA] {
+    for state in [DEFINED, IN_PROGRESS, FIX, REVIEW, QA] {
         assert_eq!(
             active_holder(&workflow, &issue(1, state, 1, Some(DEV))),
             Some(DEV)
         );
     }
-    for state in [DEFINED, RELEASED, CLOSED] {
+    for state in [RELEASED, CLOSED] {
         assert_eq!(
             active_holder(&workflow, &issue(1, state, 1, Some(DEV))),
             None
@@ -179,7 +179,7 @@ fn finds_the_active_issues() {
 /* REQ-060: assigning or starting a second active-release issue is refused; existing holds/queues remain editable. */
 #[test]
 fn refuses_a_second_active_issue() {
-    let workflow = default_workflow();
+    let workflow = queued_workflow();
     let issues = project(vec![
         issue(1, REVIEW, 1, Some(REV)),
         issue(2, REVIEW, 2, None),
@@ -236,7 +236,7 @@ fn does_not_limit_root_or_the_project_manager() {
 /* REQ-060: existing excess remains visible, cannot grow, and does not prevent unrelated field edits. */
 #[test]
 fn keeps_an_existing_excess_from_growing() {
-    let workflow = default_workflow();
+    let workflow = queued_workflow();
     let issues = project(vec![
         issue(1, IN_PROGRESS, 1, Some(DEV)),
         issue(2, FIX, 2, Some(DEV)),
@@ -271,7 +271,7 @@ fn ranks_active_holds_above_queued_ones() {
         issue(5, DEFINED, 1, Some(DEV)),
         issue(9, IN_PROGRESS, 9, Some(DEV)),
     ];
-    let on = working_on(&default_workflow(), &issues, DEV, None).unwrap();
+    let on = working_on(&queued_workflow(), &issues, DEV, None).unwrap();
     assert_eq!((on.number, on.others, on.wip), (9, 1, 1));
     assert!(!is_work(&issues[0]) && is_work(&issues[1]));
 }
@@ -279,7 +279,7 @@ fn ranks_active_holds_above_queued_ones() {
 /* REQ-060: a verdict may return to its historical developer with visible excess, but cannot assign a fresh busy agent. */
 #[test]
 fn lets_a_returned_fix_exceed_the_limit_visibly() {
-    let workflow = default_workflow();
+    let workflow = queued_workflow();
     let working = issue(1, IN_PROGRESS, 1, Some(DEV));
     let mut reviewed = issue(2, REVIEW, 9, Some(REV));
     reviewed
@@ -595,4 +595,60 @@ fn unresolved_selection_stays_metadata_without_occupancy() {
         ),
         Err(IssueError::Release(_))
     ));
+}
+
+/* REQ-060: assigned active-release clarify work counts even in a start state;
+only unassigned, future-release and explicitly non-WIP queues are excluded. */
+#[test]
+fn assigned_default_clarification_counts_toward_wip() {
+    let mut workflow = default_workflow();
+    let actor = "codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let roster = Roster::new([(actor.into(), Some("clarify".into()))]);
+    let first = issue(1, DEFINED, 1, Some(actor));
+    let second = issue(2, DEFINED, 2, None);
+    let issues = project(vec![first.clone(), second.clone()]);
+    assert_eq!(active_holder(&workflow, &first), Some(actor));
+    assert_eq!(active_holder(&workflow, &second), None);
+    assert!(
+        check_wip(
+            &workflow,
+            &issues,
+            &second,
+            &with_assigned(&second, actor),
+            &roster
+        )
+        .is_err()
+    );
+    let mut future = first.clone();
+    future.release = Some(version("0.9.0"));
+    let issues = project(vec![future, second.clone()]);
+    assert!(
+        check_wip(
+            &workflow,
+            &issues,
+            &second,
+            &with_assigned(&second, actor),
+            &roster
+        )
+        .is_ok()
+    );
+    workflow
+        .states
+        .iter_mut()
+        .find(|state| state.start)
+        .unwrap()
+        .wip = false;
+    assert_eq!(active_holder(&workflow, &first), None);
+}
+
+/* REQ-060: queue-specific fixtures explicitly configure a non-WIP start state. */
+fn queued_workflow() -> crate::workflow::Workflow {
+    let mut workflow = default_workflow();
+    workflow
+        .states
+        .iter_mut()
+        .find(|state| state.start)
+        .unwrap()
+        .wip = false;
+    workflow
 }

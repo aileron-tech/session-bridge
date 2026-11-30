@@ -207,3 +207,29 @@ locked all-target workspace Clippy -D warnings and diff checks passed. Evidence
 and pre-edit impact summary: .wingbox/128-verification/start-wip/.
 This does not resolve the separate revision-scoped provenance or clean-home role
 provisioning acceptance items. The prepared clean-home service test is not included.
+
+
+## Issue #128 / Release #120: count assigned start phases and validate creation
+
+The refined default contract treats assigned clarify work as active before a
+playbook Start. An actual regression failed because active_holder excluded every
+start state; a second real-store regression showed creation never called wip_ok.
+The existing pure active-holder predicate now respects open/nonfinal/wip flags
+without a blanket start exclusion. Assigned issue creation calls the same
+transactional WIP guard used by edits, with existing per-issue pinned snapshots.
+Unassigned work, future-release queues and explicit wip:false queues remain exempt.
+
+Old tests that intentionally model queued assignments now configure wip:false
+explicitly. Their original source/failures are retained, and default start-state
+assertions are strengthened. The real-store regression rejects duplicate active
+creation/edit atomically, retains an unassigned queue, and starts the next issue
+after completion and handback. This supersedes the earlier fixture that allowed
+two active assigned start states before testing duplicate Start.
+
+Verification: 119 affected issue tests; issues 7, workflow 7 and working_on 1
+service tests; spawn 38 tests passed. An initial spawn_tests:: filter selected zero
+checks and is not counted; the actual binary's spawn:: tests then passed 38/38.
+Formatting, locked all-target workspace Clippy -D warnings and diff checks passed.
+Evidence: .wingbox/128-verification/assigned-start/. The uncommitted clean-home
+workflow test remains unrun pending #130 and was explicitly excluded. Revision-
+scoped provenance and independent whole-candidate acceptance remain open.

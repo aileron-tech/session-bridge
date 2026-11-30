@@ -193,6 +193,8 @@ async fn sessions_show_their_issue_and_hold_one_at_a_time() {
     // This project queues developer assignments at defined; other phase rules stay strict.
     let mut workflow = session_bridge::workflow::default_workflow();
     workflow.states[0].rules[0].roles = vec!["developer".into()];
+    // REQ-060: this scenario explicitly queues assigned work before implementation.
+    workflow.states[0].wip = false;
     page.ok(json!({"method":"user_save_workflow", "project":folder,
         "version":0, "workflow":workflow}))
         .await;

@@ -32,6 +32,9 @@ fn open_fixture(path: &Path) -> Result<IssueStore, StoreError> {
         for state in &mut workflow.states {
             state.rules.clear();
             state.release = false;
+            if state.start {
+                state.wip = false;
+            }
         }
         store
             .save_workflow(0, workflow, &BTreeMap::new(), 0, &|_| true)

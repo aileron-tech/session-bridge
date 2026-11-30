@@ -884,6 +884,11 @@ impl IssueStore {
             if to.is_some() {
                 release::check_link(&workflow, &issue, None, to.as_ref(), &mover, &note)?;
             }
+            if issue.kind == Kind::Issue && issue.assigned.is_some() {
+                let mut unassigned = issue.clone();
+                unassigned.assigned = None;
+                Self::wip_ok(db, &workflow, &unassigned, &issue, roster)?;
+            }
             Ok(issue)
         })
     }
