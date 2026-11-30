@@ -61,6 +61,11 @@ impl Round {
     pub fn read(&self, agent: &Provider) -> bool {
         self.part(agent).is_some_and(|p| p.sessions().is_some())
     }
+    /// Whether `agent`'s part was read this round, not kept from the last
+    /// one after a failed read: only such a part says what is gone.
+    pub fn scanned(&self, agent: &Provider) -> bool {
+        matches!(self.part(agent), Some(Part::Read(_)))
+    }
     /// Whether any agent's sessions are known this round.
     pub fn any_read(&self) -> bool {
         self.read(&Provider::Codex) || self.read(&Provider::Claude)

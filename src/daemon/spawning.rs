@@ -40,6 +40,29 @@ pub(super) struct Pending {
 }
 pub(super) const CLAIM_WINDOW: Duration = Duration::from_secs(120);
 
+/// What a start was launched with, for its launch record (REQ-049).
+fn launch_record(
+    pending: &Pending,
+    now: u64,
+    client_pid: Option<u32>,
+) -> spawn::launch::LaunchRecord {
+    let (model, effort) = crate::protocol::Chosen::of(&pending.choice);
+    spawn::launch::LaunchRecord {
+        agent: pending.choice.agent(),
+        role: pending.role.clone(),
+        model,
+        effort,
+        by_user: pending.by_user,
+        flags: pending.flags.clone(),
+        cwd: pending.cwd.clone(),
+        name: pending.name.clone(),
+        prompt: pending.prompt.clone(),
+        last_seen: now,
+        client_pid,
+        closed_at: None,
+    }
+}
+
 /// A start as asked (REQ-028, REQ-045): see `Request::Spawn`.
 pub(super) struct Start {
     pub sender: Option<String>,
@@ -68,6 +91,29 @@ impl Control {
         Ok(sessions)
     }
 
+    /// The local sessions, discovered again first when `sender` is not
+    /// known yet (#82 B-8): a session started a moment ago, whose first
+    /// request comes before the next discovery round, is found. An unknown
+    /// sender is then refused by [`Self::caller`].
+    async fn sessions_for(&self, sender: Option<&str>) -> Result<Vec<Session>> {
+        if let Some(sender) = sender {
+            // The listing refreshes discovery unless it knows the sender;
+            // its own answer is not needed here.
+            let refreshed = self
+                .ask(|reply| Event::List {
+                    sender: Some(sender.to_owned()),
+                    project: None,
+                    reply,
+                })
+                .await?;
+            if let Err(e) = refreshed {
+                // An unknown sender stays unknown: caller() refuses it.
+                eprintln!("Discovery for {sender} found nothing: {e:#}");
+            }
+        }
+        self.local_sessions().await
+    }
+
     /// The caller and the session it is, if any.
     async fn caller(&self, sender: Option<&str>, sessions: &[Session]) -> Result<Option<Session>> {
         match sender {
@@ -91,7 +137,7 @@ impl Control {
             effort,
             note,
         } = start;
-        let sessions = self.local_sessions().await?;
+        let sessions = self.sessions_for(sender.as_deref()).await?;
         let caller = self.caller(sender.as_deref(), &sessions).await?;
         // The user's settings and words come only from the admin page: the
         // CLI and the control socket are open to any program of the account.
@@ -407,51 +453,56 @@ impl Control {
     }
 
     pub(super) async fn claim(&self, token: Uuid, pid: u32) -> Result<Reply> {
+        let settings = self.spawn_settings.lock().await.clone();
+        let app_server = self.app_server();
         // Held until the launch is recorded under its process, so a start in
         // between never finds its name free (REQ-028); pending, then names,
         // as spawn() takes them.
         let mut waiting = self.pending.lock().await;
-        let pending = waiting
+        let mut pending = waiting
             .remove(&token)
             .filter(|p| p.opened.elapsed() < CLAIM_WINDOW)
             .context("This launch is unknown or expired; start the session again")?;
         let now = super::now()?;
+        // A new Codex start on the app server gets its thread from the
+        // bridge (#82): the app server, not the client, holds the thread, so
+        // the session cannot be bound by its process. One decision with the
+        // --remote of its run arguments (B-2); unix only, where the app-server
+        // calls exist and the launch execs the agent.
+        let creates_thread = cfg!(unix)
+            && pending.resume.is_none()
+            && pending.choice.agent() == spawn::Agent::Codex
+            && spawn::runs_remote(&settings, pending.by_user, app_server);
         // A restart keeps its session id, name and record (REQ-049); a new
         // start is named, and recorded once its session is seen.
         if pending.resume.is_none() {
-            let (model, effort) = crate::protocol::Chosen::of(&pending.choice);
-            self.names
+            let mut names = self
+                .names
                 .lock()
-                .map_err(|_| anyhow::anyhow!("Session names are unavailable"))?
-                .pids
-                .insert(
+                .map_err(|_| anyhow::anyhow!("Session names are unavailable"))?;
+            if creates_thread {
+                // B-1: the name stays taken while its thread is made.
+                names.claimed.insert(pending.name.clone(), now);
+            } else {
+                names.pids.insert(
                     pid,
                     spawn::Launched {
                         name: pending.name.clone(),
                         claimed_at: now,
-                        record: Some(Box::new(spawn::launch::LaunchRecord {
-                            agent: pending.choice.agent(),
-                            role: pending.role.clone(),
-                            model,
-                            effort,
-                            by_user: pending.by_user,
-                            flags: pending.flags.clone(),
-                            cwd: pending.cwd.clone(),
-                            name: pending.name.clone(),
-                            prompt: pending.prompt.clone(),
-                            last_seen: now,
-                        })),
+                        record: Some(Box::new(launch_record(&pending, now, None))),
                     },
                 );
+            }
         }
         drop(waiting);
-        let settings = self.spawn_settings.lock().await.clone();
-        let mut run_args = spawn::run_args(
-            &settings,
-            pending.by_user,
-            self.app_server(),
-            &pending.choice,
-        )?;
+        if let Some(resume) = &pending.resume {
+            self.reclaim_client(&resume.resume.session_id(), pid)?;
+        }
+        if creates_thread {
+            pending.resume = Some(self.create_thread(&pending, pid, now).await?);
+        }
+        let mut run_args =
+            spawn::run_args(&settings, pending.by_user, app_server, &pending.choice)?;
         run_args.extend(spawn::split_flags(&pending.flags)?);
         Ok(Reply::Launch {
             run_args,
@@ -463,8 +514,84 @@ impl Control {
         })
     }
 
+    /// Creates and names the thread of a new Codex start on the app server,
+    /// outside every lock (B-1), and binds the start's name to it: in
+    /// `names.json` at once, and its launch record (with the client's pid,
+    /// unix only, B-2) from the next round. The name's reservation ends
+    /// either way; a failure binds nothing and fails the start (OQ-1).
+    async fn create_thread(
+        &self,
+        pending: &Pending,
+        pid: u32,
+        now: u64,
+    ) -> Result<spawn::launch::ResumeLaunch> {
+        let (model, effort) = crate::protocol::Chosen::of(&pending.choice);
+        let created = crate::codex_wake::create_thread(
+            &crate::codex_wake::control_socket(&self.codex_home),
+            &pending.cwd.to_string_lossy(),
+            model.as_ref().map(|m| m.value.as_str()),
+            effort.as_ref().map(|e| e.value.as_str()),
+            &pending.name,
+        )
+        .await;
+        let mut names = self
+            .names
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Session names are unavailable"))?;
+        let thread = match created {
+            Ok(thread) => thread,
+            Err(why) => {
+                names.claim_failed(&pending.name, spawn::ClaimFailure::NoThread);
+                anyhow::bail!(
+                    "The Codex app server did not create the session's thread: {why}. Start the session again."
+                );
+            }
+        };
+        let session_id = format!("codex:{thread}");
+        let mut next = names.clone();
+        next.sessions
+            .insert(session_id.clone(), pending.name.clone());
+        if let Err(e) = store::write_json(&self.data.join("names.json"), &next) {
+            // The thread exists and will be listed under the name: keep it
+            // reserved until then, so no start in between takes it too.
+            names.claim_failed(&pending.name, spawn::ClaimFailure::ThreadMade);
+            return Err(e.context("Could not record the session's name; start the session again"));
+        }
+        // The client is the launch process itself: on unix the launch execs
+        // the agent (B-2), and only unix creates threads.
+        let client_pid = Some(pid);
+        next.bound_records
+            .push((session_id, launch_record(pending, now, client_pid)));
+        *names = next;
+        Ok(spawn::launch::ResumeLaunch {
+            resume: spawn::launch::Resume::Codex { thread },
+            prompt: Some(pending.prompt.clone()),
+        })
+    }
+
+    fn reclaim_client(&self, session_id: &str, pid: u32) -> Result<()> {
+        let mut launches = self
+            .launches
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Launch records are unavailable"))?;
+        let Some(record) = launches
+            .sessions
+            .get(session_id)
+            .and_then(|record| spawn::launch::reclaimed(record, pid))
+        else {
+            return Ok(());
+        };
+        let mut next = launches.clone();
+        next.sessions.insert(session_id.to_owned(), record);
+        if let Err(e) = store::write_json(&self.data.join(super::LAUNCHES), &next) {
+            eprintln!("Writing {} failed; kept in memory: {e:#}", super::LAUNCHES);
+        }
+        *launches = next;
+        Ok(())
+    }
+
     pub(super) async fn close(&self, sender: Option<String>, session_id: String) -> Result<Reply> {
-        let sessions = self.local_sessions().await?;
+        let sessions = self.sessions_for(sender.as_deref()).await?;
         let caller = self.caller(sender.as_deref(), &sessions).await?;
         let target = sessions
             .iter()
@@ -483,37 +610,98 @@ impl Control {
             },
             _ => Caller::User,
         };
-        // A session that really holds root is protected; one that only took
-        // a root session's name is not.
-        let target_root = {
+        // A session that really holds root is never closed (REQ-057); one
+        // that only took a root session's name is not protected.
+        let target_stop = {
             let names = self
                 .names
                 .lock()
                 .map_err(|_| anyhow::anyhow!("Session names are unavailable"))?;
-            spawn::holds_root(&book, &names, &target.session_id, &target.name)
+            spawn::stop::stoppable(&book, &names, target)
         };
-        spawn::may_close(
-            who,
-            &target.cwd.to_string_lossy(),
-            target_root.then_some(spawn::ROOT),
-        )?;
+        let proof = spawn::may_close(who, &target.cwd.to_string_lossy(), target_stop)?;
         // One process may carry several sessions (a shared Codex app server):
         // ending it would end them all.
         anyhow::ensure!(
-            target.pid > 1 && sessions.iter().filter(|s| s.pid == target.pid).count() == 1,
+            !spawn::stop::is_shared(&proof, &sessions),
             "{} shares its process with other sessions; close it in its terminal",
             target.name
         );
-        let line = process::command_line(target.pid).await?;
+        let line = process::command_line(proof.pid()).await?;
+        // The subcommand rule of is_client_of guards a client: its line holds
+        // its prompt, which may name the app server.
         anyhow::ensure!(
-            !line.contains("app-server"),
+            proof.is_client() || !line.contains("app-server"),
             "{} runs in the shared Codex app server; close it in its terminal",
             target.name
         );
-        process::terminate(target.pid).await?;
+        if proof.is_client() {
+            // Its own client (#82): only the resume of this thread, never a
+            // reused pid; the running turn stops first, or the app server
+            // would go on with it out of sight.
+            let thread = crate::domain::SessionId::parse(&target.session_id)?.id;
+            anyhow::ensure!(
+                spawn::launch::is_client_of(&line, &self.codex, &thread),
+                "{} has no Codex client of its own any more; close it in its terminal",
+                target.name
+            );
+            let socket = crate::codex_wake::control_socket(&self.codex_home);
+            match crate::codex_wake::interrupt(&socket, &thread).await {
+                Ok(crate::codex_wake::Interrupt::Interrupted(_))
+                | Ok(crate::codex_wake::Interrupt::NoActiveTurn) => {}
+                Ok(crate::codex_wake::Interrupt::Refused(why)) => anyhow::bail!(
+                    "Codex did not stop the running turn of {}: {why}; nothing was closed",
+                    target.name
+                ),
+                Err(e) => anyhow::bail!(
+                    "Codex did not stop the running turn of {}: {e:#}; nothing was closed",
+                    target.name
+                ),
+            }
+            // B-5: the app server keeps the thread loaded after its client
+            // ends, so the session leaves the list now, before the signal;
+            // delivery, wake and steer then treat it as ended.
+            self.mark_closed(&target.session_id, Some(super::now()?))?;
+            self.events
+                .send(Event::Closed {
+                    session_id: target.session_id.clone(),
+                })
+                .await?;
+        }
+        let client = proof.is_client();
+        if let Err(e) = process::terminate(proof).await {
+            if client {
+                // Not ended after all: listed again from the next round.
+                self.mark_closed(&target.session_id, None)?;
+            }
+            return Err(e);
+        }
         Ok(Reply::Closed {
             name: target.name.clone(),
         })
+    }
+
+    /// Marks the launch record of `session_id` as closed by the bridge at
+    /// `at`, or unmarks it (#82 B-5). A failed write is logged and kept in
+    /// memory, as for every launch record.
+    fn mark_closed(&self, session_id: &str, at: Option<u64>) -> Result<()> {
+        let mut launches = self
+            .launches
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Launch records are unavailable"))?;
+        let Some(record) = launches.sessions.get(session_id) else {
+            return Ok(());
+        };
+        let mut next = launches.clone();
+        next.sessions.insert(
+            session_id.to_owned(),
+            spawn::launch::marked_closed(record, at),
+        );
+        if let Err(e) = store::write_json(&self.data.join(super::LAUNCHES), &next) {
+            eprintln!("Writing {} failed; kept in memory: {e:#}", super::LAUNCHES);
+        }
+        *launches = next;
+        Ok(())
     }
 
     /// What a session the user starts with `role` would run (REQ-045): the
