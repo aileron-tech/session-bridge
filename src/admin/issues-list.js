@@ -79,27 +79,33 @@ function setIssuesView(view) {
 // the user's typing (a rebuild replaces the search box).
 function renderListBar(force = false) {
   const node = $("issues-filters");
-  const owners = [...new Set((board?.cards ?? []).map((c) => c.owner).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const owners = [...new Set([...(board?.cards ?? []).map((c) => c.assigned), ...(listReply?.rows ?? []).map((r) => r.assigned), ...sessions.filter((s) => !s.host && s.cwd === board?.project).map((s) => s.session_id), listOwner()].filter((v) => v && v !== "-"))].sort((a, b) => a.localeCompare(b));
+  const releases = [...new Set([...releaseCatalog.map((r) => r.version), ...(listReply?.rows ?? []).map((r) => r.release), boardRelease].filter((v) => v && v !== "-"))].sort();
   const requirements = [...new Set((board?.cards ?? []).flatMap((c) => c.requirements ?? []))].sort();
   if (listState.requirement && !requirements.includes(listState.requirement)) requirements.push(listState.requirement);
   const fields = [
     { key: "q", label: "Search", kind: "search" },
     { key: "state", label: "State", kind: "multi", options: boardStates().map((s) => ({ value: s.id, label: s.label })) },
-    { key: "owner", label: "Owner", kind: "select", any: "Every owner", options: [...owners.map((o) => ({ value: o, label: o })), { value: "-", label: "No owner" }] },
+    { key: "assigned", label: "Assigned", kind: "select", any: "Everyone", options: [...owners.map((o) => ({ value: o, label: assignedLabel(o) })), { value: "-", label: "Unassigned" }] },
+    { key: "release", label: "Release", kind: "select", any: "All releases", options: [...releases.map((v) => ({ value: v, label: v })), { value: "-", label: "No release" }] },
     { key: "requirement", label: "Requirement", kind: "select", any: "Any requirement", options: requirements.map((id) => ({ value: id, label: id })) },
   ];
-  const values = { q: listState.q, state: listState.states, owner: listOwner(), requirement: listState.requirement };
+  const values = { q: listState.q, state: listState.states, assigned: listOwner(), release: boardRelease || null, requirement: listState.requirement };
   const key = JSON.stringify([fields, values]);
-  if (!force && (key === shownListBar || node.contains(document.activeElement))) return;
+  const focused = node.contains(document.activeElement) ? document.activeElement : null;
+  if (!force && (key === shownListBar || (focused && focused.tagName !== "SELECT"))) return;
+  const focusedFilter = focused?.tagName === "SELECT" ? focused.closest("[data-qa]")?.dataset.qa : null;
   shownListBar = key;
   Views.filterBar(node, fields, values, (next) => {
     listState = { ...listState, q: next.q, states: next.state ?? [], requirement: next.requirement, page: 0 };
-    boardOwner = next.owner === "-" ? NO_OWNER : next.owner ?? "";
-    shownListBar = JSON.stringify([fields, { q: next.q, state: next.state ?? [], owner: next.owner, requirement: next.requirement }]);
+    boardOwner = next.assigned === "-" ? NO_OWNER : next.assigned ?? "";
+    boardRelease = next.release ?? "";
+    shownListBar = JSON.stringify([fields, { q: next.q, state: next.state ?? [], assigned: next.assigned, release: next.release, requirement: next.requirement }]);
     writeView("issues");
     refreshList();
     renderBoard(true);
   });
+  if (focusedFilter) node.querySelector(`[data-qa="${focusedFilter}"] select`)?.focus({ preventScroll: true });
 }
 
 /** Reads the shown page of rows again (the board's 5-second refresh calls it). */
@@ -110,18 +116,20 @@ async function refreshList() {
   const ask = ++listAsked;
   const request = { method: "issue_rows", project, state: listState.states, page: listState.page };
   if (listState.q) request.query = listState.q;
-  if (listOwner()) request.owner = listOwner();
+  if (listOwner()) request.assigned = listOwner();
+  if (boardRelease) request.release = boardRelease;
   if (listState.requirement) request.requirement = listState.requirement;
   if (listState.sort) request.sort = listState.sort;
   try {
     const reply = await call(request);
-    if (ask !== listAsked) return;
+    if (ask !== listAsked || project !== boardFolder()) return;
+    if (!Array.isArray(reply.rows) || !Number.isInteger(reply.total) || !Number.isInteger(reply.page) || !Number.isInteger(reply.pages)) throw new Error("Invalid issue list response");
     listReply = reply;
     // The bridge clamps a page past the end: Previous starts from that page.
     listState = { ...listState, page: reply.page };
     listProblem = "";
   } catch (error) {
-    if (ask !== listAsked) return;
+    if (ask !== listAsked || project !== boardFolder()) return;
     // A refused search (REQ-043's limits) says why; the last rows stay.
     listProblem = error.message;
   }
@@ -153,9 +161,7 @@ function listColumns(project) {
       },
     },
     { key: "state", label: "State", sortable: true, cell: (row) => element("span", "badge badge--state", stateLabel(row.state)) },
-    { key: "owner", label: "Owner", sortable: true, cell: chip("owner", "O") },
-    { key: "reviewer", label: "Reviewer", sortable: true, cell: chip("reviewer", "R") },
-    { key: "qa_owner", label: "QA owner", sortable: true, cell: chip("qa_owner", "QA") },
+    { key: "assigned", label: "Assigned", sortable: true, cell: chip("assigned", "assigned") },
     {
       key: "requirements", label: "Requirements", sortable: false,
       cell: (row) => {
@@ -182,7 +188,12 @@ function renderList() {
   const reply = listReply;
   const project = board?.project ?? boardFolder();
   $("issues-list-problem").textContent = listProblem;
-  if (!reply) return;
+  if (!reply) {
+    $("issues-table").replaceChildren();
+    $("issues-list-count").textContent = "";
+    $("issues-pager").hidden = true;
+    return;
+  }
   const total = reply.total;
   $("issues-list-count").textContent = `${total} ${total === 1 ? "issue" : "issues"}${listState.q ? ` matching "${listState.q}"` : ""}${reply.pages > 1 ? `, page ${reply.page + 1} of ${reply.pages}` : ""}`;
   $("issues-prev").disabled = reply.page <= 0;
@@ -196,9 +207,9 @@ function renderList() {
   const shown = JSON.stringify([
     project, reply.rows, listState.sort, reply.page,
     boardStates().map((s) => [s.id, s.label]),
-    reply.rows.map((row) => ["owner", "reviewer", "qa_owner"].map((field) => {
+    reply.rows.map((row) => ["assigned"].map((field) => {
       const session = row[field] ? boardSession(row[field]) : null;
-      return session ? session.waiting_for || "live" : null;
+      return row[field] ? [session?.session_id, session?.name, session?.waiting_for, assignedLabel(row[field])] : null;
     })),
     reply.rows.map((row) => Views.relative(row.updated).text),
   ]);

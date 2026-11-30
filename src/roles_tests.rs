@@ -100,7 +100,7 @@ fn keeps_the_builtin_root_role() {
     assert_eq!(assigned.role_of("mono-root-1"), Some("root"));
 }
 
-/* REQ-026: The preset roles researcher and reviewer are offered once,
+/* REQ-060: Pipeline roles are offered once. REQ-026: The preset roles researcher and reviewer are offered once,
 before root, with the user's texts; a role the user already has under that name
 keeps its text, and a preset the user deleted is not offered again. #28 AC-1,
 AC-3: no master preset; root's built-in prompt carries the coordination. */
@@ -108,7 +108,18 @@ AC-3: no master preset; root's built-in prompt carries the coordination. */
 fn offers_the_preset_roles_once() {
     let book = RoleBook::default().with_root().with_presets();
     let names: Vec<&str> = book.roles.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(names, ["researcher", "reviewer", "root"]);
+    assert_eq!(
+        names,
+        [
+            "clarify",
+            "developer",
+            "project-manager",
+            "qa",
+            "researcher",
+            "reviewer",
+            "root"
+        ]
+    );
     let root = &book.role("root").unwrap().prompt;
     assert!(root.starts_with(
         "You coordinate this project's sessions. With the session-bridge tools spawn_session"
@@ -118,14 +129,13 @@ fn offers_the_preset_roles_once() {
     assert!(root.contains("Report status and proposals to the user in the project's channel"));
     // #28 R-3: the kickoff is root's too.
     assert!(root.contains("On a kickoff, report the team's status and the queued work"));
-    // #28 R-3: root's team rules come with the role on every install.
+    /* REQ-028: Issue #124: root keeps issue ownership and useful coordination,
+    without mandatory resource preflights or fresh-session maintenance. */
     for rule in [
         "Every task has its own issue: name it in tasks, reports and commits (\"Issue: #N\"); no work without one.",
         "One issue at a time per session, with the project's and the release's goal in mind.",
-        "A fresh session per issue and stage; close the session that finished its stage.",
-        "check CPU load, free memory and free disk, and start one at a time",
-        "put the least urgent issues back in the queue and close their sessions",
-        "One release at a time, and one build at a time on the machine.",
+        "Reuse available sessions for authorized work; start another only when the task needs it.",
+        "Avoid overlapping heavy jobs; report their start and terminal results without waiting for procedural permission.",
     ] {
         assert!(root.contains(rule), "{rule}");
     }
@@ -199,7 +209,7 @@ fn keeps_an_offered_master_role_and_never_offers_it_again() {
     assert!(!upgraded.presets.contains("master"));
 }
 
-/* REQ-026: A bridge upgraded from a version without the reviewer preset
+/* REQ-060: Pipeline roles are offered on upgrade. REQ-026: A bridge upgraded from a version without the reviewer preset
 offers it once, keeping the presets offered before (a deleted one stays
 deleted); a role the user already named reviewer keeps its text and is not
 offered again after the user deletes it. */
@@ -212,7 +222,18 @@ fn offers_a_new_preset_once_on_upgrade() {
     .unwrap();
     let upgraded = before.with_root().with_presets();
     let names: Vec<&str> = upgraded.roles.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(names, ["master", "reviewer", "root"]);
+    assert_eq!(
+        names,
+        [
+            "clarify",
+            "developer",
+            "master",
+            "project-manager",
+            "qa",
+            "reviewer",
+            "root"
+        ]
+    );
     assert_eq!(upgraded.role("master").unwrap().prompt, "Lead.");
     assert_eq!(
         upgraded.role("reviewer").unwrap().prompt,
@@ -389,4 +410,13 @@ fn drops_stale_and_invalid_start_defaults_on_load() {
     book.roles = vec![role("reviewer"), role("broken")];
     let book = book.without_stale_defaults();
     assert_eq!(book.defaults.keys().collect::<Vec<_>>(), ["reviewer"]);
+}
+
+/* REQ-060: The root prompt follows the configured pipeline and its default phase roles. */
+#[test]
+fn root_coordinates_the_configured_pipeline() {
+    let root = crate::spawn::ROOT_PROMPT;
+    assert!(root.contains("Use the project's configured workflow and active release"));
+    assert!(root.contains("defined: clarify; in-progress and fix: developer; review: reviewer; qa: qa; released: project-manager"));
+    assert!(root.contains("one current assigned session and a release"));
 }

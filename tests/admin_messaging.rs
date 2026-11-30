@@ -907,10 +907,15 @@ async fn posts_without_a_mention_go_to_the_root_session() {
         reply["message"], "Mention @channel or a session (@name) to post in #mono",
         "{reply}"
     );
-    page.ok(json!({"method": "assign_role", "session_id": second_id, "role": "root"}))
-        .await;
-    // Assigning a role sends its instructions first (REQ-026).
-    let role = receive(&second).await.message.unwrap().content;
+    // Assigning a role sends its instructions first (REQ-026). Read while
+    // the assignment runs, as a live session does: the root role's frame is
+    // larger than a macOS socket buffer (8192 bytes), so its delivery waits
+    // for the reader.
+    let (_, frame) = tokio::join!(
+        page.ok(json!({"method": "assign_role", "session_id": second_id, "role": "root"})),
+        receive(&second)
+    );
+    let role = frame.message.unwrap().content;
     assert!(role.contains("Your role in this workspace: root"), "{role}");
     let posted = page.ok(post).await;
     assert_eq!(posted["receipts"].as_array().unwrap().len(), 1, "{posted}");
@@ -1228,4 +1233,75 @@ async fn roles_follow_their_files() {
         "{refused:?}"
     );
     a.stop().await;
+}
+
+/* REQ-060: strict assignment decoding preserves REQ-036 HTTP replay metadata;
+a repeated send delivers once and a changed body cannot reuse its client_id. */
+#[tokio::test]
+async fn strict_requests_preserve_admin_send_replay() {
+    let (_sockets, dir) = private_dir();
+    let target = inbox(&dir, "replay.sock");
+    let mut node = Node::new("replay", Some(&target.path));
+    node.start().await;
+    let page = AdminPage::open(&node).await;
+    let request = json!({"method":"user_send","session_id":node.session,
+        "message":"One delivery","client_id":Uuid::new_v4().to_string()});
+    let first = page.ok(request.clone()).await;
+    let _frame = receive(&target).await;
+    let second = page.ok(request.clone()).await;
+    assert_eq!(first, second);
+    let mut changed = request.clone();
+    changed["message"] = json!("Different body");
+    assert_eq!(page.call(changed).await.0, 409);
+    let mut forged = request;
+    forged["attached"] = json!([]);
+    assert_eq!(page.call(forged).await.0, 400);
+    assert!(
+        timeout(Duration::from_millis(150), target.listener.accept())
+            .await
+            .is_err()
+    );
+    node.stop().await;
+}
+
+/* REQ-060: the existing ChannelSend envelope also preserves REQ-036 replay
+metadata through strict command decoding, without duplicate native delivery. */
+#[tokio::test]
+async fn strict_requests_preserve_admin_channel_replay() {
+    let (_sockets, dir) = private_dir();
+    let target = inbox(&dir, "channel-replay.sock");
+    let mut node = Node::new("channel-replay", None);
+    add_session(
+        &node,
+        "replay-recipient",
+        &format!("/work/{PROJECT}"),
+        &target.path,
+    );
+    node.start().await;
+    let page = AdminPage::open(&node).await;
+    let request = json!({"method":"channel_send","project":PROJECT,
+        "message":"@replay-recipient One channel delivery","client_id":Uuid::new_v4().to_string()});
+    let first = page.ok(request.clone()).await;
+    assert_eq!(first["receipts"].as_array().unwrap().len(), 1);
+    let frame = receive(&target).await;
+    assert!(
+        frame
+            .message
+            .unwrap()
+            .content
+            .contains("One channel delivery")
+    );
+    assert_eq!(page.ok(request.clone()).await, first);
+    let mut changed = request.clone();
+    changed["message"] = json!("@replay-recipient Different channel body");
+    assert_eq!(page.call(changed).await.0, 409);
+    let mut forged = request;
+    forged["attached"] = json!([]);
+    assert_eq!(page.call(forged).await.0, 400);
+    assert!(
+        timeout(Duration::from_millis(150), target.listener.accept())
+            .await
+            .is_err()
+    );
+    node.stop().await;
 }

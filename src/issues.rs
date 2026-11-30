@@ -1,6 +1,7 @@
 //! Issues along the SDLC (REQ-043): their fields, history and moves, each
 //! move checked against the project's workflow (REQ-048). Pure: no I/O; the
 //! store (`issues::store`) applies a checked change in one transaction.
+pub mod authorship;
 pub mod board;
 pub mod fields;
 pub mod release;
@@ -60,6 +61,16 @@ pub struct Change {
     pub commit: String,
 }
 
+/// Immutable assignment provenance; a later current assignment never replaces it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StageAssignment {
+    pub state: StateId,
+    pub session: String,
+    pub role: Option<String>,
+    pub who: Who,
+    pub at: u64,
+}
+
 /// An issue as stored, with its history oldest first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Issue {
@@ -67,8 +78,18 @@ pub struct Issue {
     pub title: String,
     pub criteria: Vec<String>,
     pub state: StateId,
+    #[serde(default)]
+    pub assigned: Option<String>,
+    #[serde(default)]
+    pub assignment_history: Vec<StageAssignment>,
+    #[serde(default, skip_serializing)]
+    pub authorship: Vec<authorship::Event>,
+    /// Frozen pre-migration provenance, never current assignment inputs.
+    #[serde(default, skip_serializing)]
     pub owner: Option<String>,
+    #[serde(default, skip_serializing)]
     pub reviewer: Option<String>,
+    #[serde(default, skip_serializing)]
     pub qa_owner: Option<String>,
     pub next_step: String,
     pub blocker: String,
@@ -98,9 +119,22 @@ impl Issue {
     pub fn version(&self) -> usize {
         self.history.len()
     }
+    /// Append the exact current identity and acting role at a committed phase boundary.
+    pub fn record_assignment(&mut self, roster: &Roster, who: Who, at: u64) {
+        if let Some(session) = &self.assigned {
+            self.assignment_history.push(StageAssignment {
+                state: self.state.clone(),
+                session: session.clone(),
+                role: roster.role(session).map(str::to_owned),
+                who,
+                at,
+            });
+        }
+    }
     /// The session an assignee field names.
     pub fn assignee(&self, field: AssigneeField) -> Option<&str> {
         match field {
+            AssigneeField::Assigned => self.assigned.as_deref(),
             AssigneeField::Owner => self.owner.as_deref(),
             AssigneeField::Reviewer => self.reviewer.as_deref(),
             AssigneeField::QaOwner => self.qa_owner.as_deref(),
@@ -209,6 +243,10 @@ pub enum IssueError {
     },
     #[error("Move {from} -> {to}: reviewer must not be the owner")]
     OwnReview { from: StateId, to: StateId },
+    #[error(
+        "Current developer authorship is unresolved at issue history position {history_position}; assignment or a display-name match is not proof"
+    )]
+    UnknownAuthor { history_position: usize },
     #[error("Move {from} -> {to} needs role: one of {roles}")]
     Role {
         from: StateId,
@@ -277,10 +315,63 @@ pub fn check_move_in(
     context: &MoveContext,
 ) -> Result<(), IssueError> {
     check_guard(workflow, issue, mover, change)?;
-    for rule in workflow.rules(&change.to) {
-        check_rule(&change.to, rule, issue.assignee(rule.field), context.roster)?;
-    }
+    assignment_after_move(workflow, issue, mover, &change.to, context)?;
     Ok(())
+}
+
+/// Complete the current phase before choosing its one next assignment.
+fn assignment_after_move(
+    workflow: &Workflow,
+    issue: &Issue,
+    mover: &Mover,
+    to: &StateId,
+    context: &MoveContext,
+) -> Result<Option<String>, IssueError> {
+    let publishing = workflow.release_state() == Some(to);
+    let reopening = !workflow.is_open(&issue.state) && workflow.is_open(to);
+    if let Mover::Session { name, roles } = mover {
+        let cancellation = !workflow.is_open(to)
+            && !publishing
+            && roles
+                .iter()
+                .any(|role| role == "project-manager" || role == "root");
+        if !publishing && !reopening && !cancellation && issue.assigned.as_deref() != Some(name) {
+            return Err(IssueError::Assignee {
+                state: issue.state.clone(),
+                field: "assigned",
+                reason: "only the current assigned agent can complete this phase".into(),
+            });
+        }
+        let phase = if publishing { to } else { &issue.state };
+        if !cancellation {
+            for rule in workflow.rules(phase) {
+                if !rule.roles.is_empty() && !rule.roles.iter().any(|role| roles.contains(role)) {
+                    return Err(IssueError::Role {
+                        from: issue.state.clone(),
+                        to: to.clone(),
+                        roles: rule.roles.join(", "),
+                    });
+                }
+            }
+        }
+        if publishing {
+            for rule in workflow.rules(to) {
+                check_rule(to, rule, Some(name), context.roster)?;
+            }
+            return Ok(Some(name.clone()));
+        }
+    }
+    if reopening {
+        return Ok(None);
+    }
+    let Some(assigned) = issue.assigned.as_deref() else {
+        return Ok(None);
+    };
+    let fits = workflow
+        .rules(to)
+        .iter()
+        .all(|rule| check_rule(to, rule, Some(assigned), context.roster).is_ok());
+    Ok(fits.then(|| assigned.to_owned()))
 }
 
 /// [`check_move_in`] with no live session, for the tests of workflows
@@ -345,13 +436,18 @@ fn check_guard(
     if guard.criteria && issue.criteria.is_empty() {
         return need("acceptance criteria");
     }
-    if guard.owner && issue.owner.is_none() {
-        return need("owner");
+    if guard.owner && issue.assigned.is_none() {
+        return need("assigned");
     }
     if guard.not_owner
-        && let (Mover::Session { name, .. }, Some(owner)) = (mover, &issue.owner)
-        && name == owner
+        && let Mover::Session { name, .. } = mover
+        && !issue.independent_reviewer(name)
     {
+        if !issue.has_current_author() {
+            return Err(IssueError::UnknownAuthor {
+                history_position: issue.authorship_position(),
+            });
+        }
         return Err(IssueError::OwnReview {
             from: from.clone(),
             to: to.clone(),
@@ -402,6 +498,9 @@ pub fn apply_move_in(
 ) -> Result<Issue, IssueError> {
     check_move_in(workflow, issue, mover, &change, context)?;
     let mut next = issue.clone();
+    next.record_phase_author(workflow, mover, &change.to);
+    next.record_assignment(context.roster, mover.who(), at);
+    next.assigned = assignment_after_move(workflow, issue, mover, &change.to, context)?;
     next.history.push(Change {
         at,
         who: mover.who(),
@@ -414,6 +513,7 @@ pub fn apply_move_in(
         commit: change.commit,
     });
     next.state = change.to;
+    next.record_assignment(context.roster, mover.who(), at);
     next.updated_at = at;
     Ok(next)
 }
@@ -444,14 +544,17 @@ pub fn assign_and_move(
             live: &live,
         };
         let edit = fields::Edit {
-            owner: assign.owner.clone(),
-            reviewer: assign.reviewer.clone(),
-            qa_owner: assign.qa_owner.clone(),
+            assigned: assign.assigned.clone(),
             note: ASSIGNED_FOR_THE_MOVE.to_owned(),
             ..fields::Edit::default()
         };
         fields::edit(issue, edit, Who::User, at, &fields)?
     };
+    if let Some(Some(assigned)) = &assign.assigned {
+        for rule in workflow.rules(&change.to) {
+            check_rule(&change.to, rule, Some(assigned), context.roster)?;
+        }
+    }
     apply_move_in(workflow, &edited, &Mover::User, change, at, context)
 }
 
@@ -484,3 +587,7 @@ mod rules_tests;
 #[cfg(test)]
 #[path = "issues_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "issues/phase_tests.rs"]
+mod phase_tests;

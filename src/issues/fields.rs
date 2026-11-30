@@ -3,7 +3,7 @@
 //! changed. Pure.
 use super::{Change, ChangeKind, Issue, IssueError, Roster, StateId, Who};
 use crate::text::is_format;
-use crate::workflow::{AssigneeField, Workflow};
+use crate::workflow::Workflow;
 
 pub const TITLE_MAX: usize = 200;
 pub const CRITERIA_MAX: usize = 20;
@@ -19,9 +19,7 @@ pub const COMMIT_MAX: usize = 200;
 pub struct NewIssue {
     pub title: String,
     pub criteria: Vec<String>,
-    pub owner: Option<String>,
-    pub reviewer: Option<String>,
-    pub qa_owner: Option<String>,
+    pub assigned: Option<String>,
     pub next_step: String,
     pub blocker: String,
     pub waits_for: Option<u32>,
@@ -45,19 +43,7 @@ pub struct Assignees {
         deserialize_with = "given",
         skip_serializing_if = "Option::is_none"
     )]
-    pub owner: Option<Option<String>>,
-    #[serde(
-        default,
-        deserialize_with = "given",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub reviewer: Option<Option<String>>,
-    #[serde(
-        default,
-        deserialize_with = "given",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub qa_owner: Option<Option<String>>,
+    pub assigned: Option<Option<String>>,
 }
 impl Assignees {
     pub fn is_empty(&self) -> bool {
@@ -78,9 +64,7 @@ where
 pub struct Edit {
     pub title: Option<String>,
     pub criteria: Option<Vec<String>>,
-    pub owner: Option<Option<String>>,
-    pub reviewer: Option<Option<String>>,
-    pub qa_owner: Option<Option<String>>,
+    pub assigned: Option<Option<String>>,
     pub next_step: Option<String>,
     pub blocker: Option<String>,
     pub waits_for: Option<Option<u32>>,
@@ -256,13 +240,7 @@ pub fn create(
 ) -> Result<Issue, IssueError> {
     let title = check_title(&new.title)?;
     check_criteria(&new.criteria)?;
-    for (name, value) in [
-        ("owner", &new.owner),
-        ("reviewer", &new.reviewer),
-        ("qa owner", &new.qa_owner),
-    ] {
-        check_session(name, value, context)?;
-    }
+    check_session("assigned", &new.assigned, context)?;
     check_line("next step", &new.next_step, LINE_MAX)?;
     check_line("blocker", &new.blocker, LINE_MAX)?;
     check_waits_for(number, new.waits_for, context)?;
@@ -273,9 +251,12 @@ pub fn create(
         title,
         criteria: new.criteria,
         state: start.clone(),
-        owner: new.owner,
-        reviewer: new.reviewer,
-        qa_owner: new.qa_owner,
+        assigned: new.assigned,
+        assignment_history: Vec::new(),
+        authorship: Vec::new(),
+        owner: None,
+        reviewer: None,
+        qa_owner: None,
         next_step: new.next_step,
         blocker: new.blocker,
         waits_for: new.waits_for,
@@ -312,16 +293,15 @@ pub fn edit_in(
     workflow: &Workflow,
     roster: &Roster,
 ) -> Result<Issue, IssueError> {
-    let touched = [
-        (AssigneeField::Owner, change.owner.is_some()),
-        (AssigneeField::Reviewer, change.reviewer.is_some()),
-        (AssigneeField::QaOwner, change.qa_owner.is_some()),
-    ];
-    let next = edit(issue, change, who, at, context)?;
+    let touched = change.assigned.is_some();
+    let mut next = edit(issue, change, who.clone(), at, context)?;
     for rule in workflow.rules(&issue.state) {
-        if touched.contains(&(rule.field, true)) {
+        if touched && next.assigned.is_some() {
             super::check_rule(&issue.state, rule, next.assignee(rule.field), roster)?;
         }
+    }
+    if touched {
+        next.record_assignment(roster, who, at);
     }
     Ok(next)
 }
@@ -345,15 +325,9 @@ pub fn edit(
         check_criteria(&criteria)?;
         next.criteria = criteria;
     }
-    for (name, value, slot) in [
-        ("owner", edit.owner, &mut next.owner),
-        ("reviewer", edit.reviewer, &mut next.reviewer),
-        ("qa owner", edit.qa_owner, &mut next.qa_owner),
-    ] {
-        if let Some(value) = value {
-            check_session(name, &value, context)?;
-            *slot = value;
-        }
+    if let Some(value) = edit.assigned {
+        check_session("assigned", &value, context)?;
+        next.assigned = value;
     }
     if let Some(next_step) = edit.next_step {
         check_line("next step", &next_step, LINE_MAX)?;

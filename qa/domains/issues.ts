@@ -10,7 +10,8 @@ type Json = Record<string, any>;
 /** A live stand-in in a new project, and its issues. */
 async function project(ctx: Ctx) {
   const name = ctx.uid("dev");
-  const s = await ctx.bridge.addClaude(name, ctx.uid("isp"));
+  const projectName = ctx.uid("isp");
+  const s = await ctx.bridge.addClaude(name, projectName);
   const sender = s.session_id as string;
   const create = async (fields: Json) => {
     const reply = await ctx.bridge.rpc({ method: "create_issue", sender, criteria: ["It works"], ...fields });
@@ -21,7 +22,7 @@ async function project(ctx: Ctx) {
     const reply = await ctx.bridge.rpc({ method: "move_issue", sender, number, to, note: `to ${to}`, ...extra });
     ctx.expect(reply.result === "issue_shown", `move_issue: ${JSON.stringify(reply)}`);
   };
-  return { name, folder: s.cwd as string, create, move };
+  return { name, sender, projectName, folder: s.cwd as string, create, move };
 }
 
 async function openBoard(ctx: Ctx, folder: string) {
@@ -44,6 +45,109 @@ async function openCard(ctx: Ctx, n: number) {
 export const issues: Domain = {
   name: "issues",
   actions: {
+    /* REQ-060: Release and assigned filters survive navigation without crossing projects. */
+    pipeline: async (ctx) => {
+      const p = await ctx.step("a project and release", () => project(ctx));
+      await ctx.bridge.page({ method: "user_create_release", project: p.folder, version: "0.8.0", title: "Release 0.8.0" });
+      // REQ-060: use real clean-home default roles; assignment proves provisioning.
+      const assignment = await ctx.bridge.page({ method: "assign_role", session_id: p.sender, role: "project-manager" });
+      ctx.expect(assignment.result !== "error", `assign_role: ${JSON.stringify(assignment)}`);
+      const workerName = ctx.uid("clarify");
+      const worker = await ctx.bridge.addClaude(workerName, p.projectName);
+      const workerRole = await ctx.bridge.page({ method: "assign_role", session_id: worker.session_id, role: "clarify" });
+      ctx.expect(workerRole.result !== "error", `assign_role: ${JSON.stringify(workerRole)}`);
+      const developer = await ctx.bridge.addClaude(ctx.uid("developer"), p.projectName);
+      const developerRole = await ctx.bridge.page({ method: "assign_role", session_id: developer.session_id, role: "developer" });
+      ctx.expect(developerRole.result !== "error", `assign_role: ${JSON.stringify(developerRole)}`);
+      const assigned = await p.create({ title: "Assigned pipeline issue", assigned: worker.session_id, release: "0.8.0" });
+      const unassigned = await p.create({ title: "Unassigned pipeline issue" });
+      const linkedUnassigned = await p.create({ title: "Unassigned release issue", release: "0.8.0" });
+      await openBoard(ctx, p.folder);
+      await ctx.page.visible(card(unassigned));
+      await ctx.page.select('[data-qa="issues-release"]', "0.8.0");
+      await ctx.page.visible(card(assigned));
+      await ctx.page.hidden(card(unassigned));
+      await ctx.page.click('[data-qa="issues-switch"] [data-value="list"]');
+      await ctx.page.select('[data-qa="filter:release"] select', "0.8.0");
+      await ctx.eventually("release filters the list", async () => {
+        const rows = await ctx.page.evaluate(() => [...document.querySelectorAll('[data-qa="issues-table"] tbody tr')].map((r) => (r as HTMLElement).dataset.key));
+        return rows.includes(String(assigned)) && rows.includes(String(linkedUnassigned)) && !rows.includes(String(unassigned));
+      });
+      await ctx.page.select('[data-qa="filter:assigned"] select', "-");
+      await ctx.page.visible(`[data-qa="row:${linkedUnassigned}"]`);
+      await ctx.page.hidden(`[data-qa="row:${assigned}"]`);
+      await ctx.page.select('[data-qa="filter:assigned"] select', worker.session_id);
+      await ctx.page.textContains(`[data-qa="row:${assigned}"]`, workerName);
+      await ctx.step("assignee name and role changes redraw without losing focus", async () => {
+        const result = await ctx.page.evaluate((id: string) => window.eval(`(() => {
+          const session = sessions.find((s) => s.session_id === ${JSON.stringify(id)});
+          const chip = document.querySelector('[data-qa="issues-table"] [data-qa="assignee:assigned"]');
+          chip.focus();
+          session.name = 'renamed-assignee';
+          roleBook.assignments[session.name] = 'reviewer';
+          renderList();
+          const updated = document.querySelector('[data-qa="issues-table"] [data-qa="assignee:assigned"]');
+          return { text: updated.textContent, title: updated.title, focused: document.activeElement === updated };
+        })()`), worker.session_id);
+        ctx.expect(result.text.includes("renamed-assignee") && result.title.includes("reviewer") && result.focused, JSON.stringify(result));
+      });
+      const hash = await ctx.page.evaluate(() => location.hash);
+      ctx.expect(hash.includes("assigned=") && hash.includes("release=0.8.0"), `filters absent from ${hash}`);
+      await ctx.step("move uses the stable session ID and surfaces a stale version", async () => {
+        await ctx.eventually("developer roster and role", async () => (await ctx.page.evaluate(({ id, name }: { id: string; name: string }) => window.eval(`sessions.some((s) => s.session_id === ${JSON.stringify(id)}) && roleBook.assignments[${JSON.stringify(name)}] === 'developer'`), { id: developer.session_id, name: developer.name })) || null);
+        await ctx.page.click(`[data-qa="row:${assigned}"]`);
+        await ctx.page.click('[data-qa="issue-move:in-progress"]');
+        const selector = '[data-qa="issue-move-assign:assigned"] select';
+        await ctx.eventually("developer ID option", async () => (await ctx.page.evaluate(({ sel, id }: { sel: string; id: string }) => [...document.querySelectorAll<HTMLOptionElement>(`${sel} option`)].some((o) => o.value === id), { sel: selector, id: developer.session_id })) || null);
+        await ctx.page.select(selector, developer.session_id);
+        const changed = await ctx.bridge.rpc({ method: "update_issue", sender: p.sender, number: assigned, next_step: "Changed by another session" });
+        ctx.expect(changed.result === "issue_shown", `update_issue: ${JSON.stringify(changed)}`);
+        await ctx.page.click('[data-qa="issue-move-submit"]');
+        await ctx.page.textContains("#issue-move-problem", "Changed since you opened it");
+        await ctx.page.click('[data-qa="issue-detail-close"]');
+      });
+      await ctx.page.evaluate(() => location.reload());
+      await ctx.page.visible(`[data-qa="row:${assigned}"]`, 15_000);
+      ctx.expect((await ctx.page.evaluate(() => location.hash)).includes("release=0.8.0"), "release filter was not restored");
+      await ctx.step("phase move assigns the selected developer", async () => {
+        await ctx.page.click(`[data-qa="row:${assigned}"]`);
+        await ctx.page.click('[data-qa="issue-move:in-progress"]');
+        const selector = '[data-qa="issue-move-assign:assigned"] select';
+        await ctx.eventually("developer ID option after reload", async () => (await ctx.page.evaluate(({ sel, id }: { sel: string; id: string }) => [...document.querySelectorAll<HTMLOptionElement>(`${sel} option`)].some((o) => o.value === id), { sel: selector, id: developer.session_id })) || null);
+        await ctx.page.select(selector, developer.session_id);
+        await ctx.page.click('[data-qa="issue-move-submit"]');
+        await ctx.page.textContains("#issue-move-problem", "needs note");
+        await ctx.page.type("#issue-move-note", "Begin development");
+        await ctx.page.click('[data-qa="issue-move-submit"]');
+        await ctx.page.textContains("#issue-detail-state", "In progress");
+        await ctx.page.textContains('[data-qa="issue-detail"]', developer.name);
+        await ctx.page.click('[data-qa="issue-detail-close"]');
+        await ctx.page.select('[data-qa="filter:assigned"] select', developer.session_id);
+        await ctx.page.visible(`[data-qa="row:${assigned}"]`);
+      });
+      await ctx.step("future-release work stays visible and outside active WIP", async () => {
+        await ctx.page.evaluate(() => (document.querySelector('[data-qa="filter:assigned"] select') as HTMLSelectElement).focus());
+        const futureRelease = await ctx.bridge.page({ method: "user_create_release", project: p.folder, version: "0.9.0", title: "Future release" });
+        ctx.expect(futureRelease.result !== "error", `user_create_release: ${JSON.stringify(futureRelease)}`);
+        const future = await p.create({ title: "Future queued issue", assigned: worker.session_id, release: "0.9.0" });
+        await ctx.eventually("future release option", async () => (await ctx.page.evaluate(() => [...document.querySelectorAll<HTMLOptionElement>('[data-qa="filter:release"] select option')].some((o) => o.value === "0.9.0"))) || null);
+        ctx.expect(await ctx.page.evaluate(() => document.activeElement === document.querySelector('[data-qa="filter:assigned"] select')), "filter focus was lost while options updated");
+        await ctx.page.select('[data-qa="filter:release"] select', "0.9.0");
+        await ctx.page.select('[data-qa="filter:assigned"] select', worker.session_id);
+        await ctx.page.visible(`[data-qa="row:${future}"]`);
+        await ctx.eventually("future assignment does not count as WIP", async () => {
+          const session = (await ctx.bridge.sessions(p.folder)).find((s) => s.session_id === worker.session_id);
+          return session?.working_on?.number === future && session.working_on.wip === 0;
+        });
+      });
+      const other = await project(ctx);
+      await other.create({ title: "Other project only" });
+      await ctx.eventually("the other project option", async () => (await ctx.page.evaluate((f: string) => [...document.querySelectorAll<HTMLSelectElement>("#issues-project option")].some((o) => o.value === f), other.folder)) || null);
+      await ctx.page.select("#issues-project", other.folder);
+      await ctx.eventually("the other project board", async () => (await ctx.page.evaluate((f: string) => document.getElementById("issues-board")?.dataset.project === f, other.folder)) || null);
+      await ctx.eventually("the other project list", async () => (await ctx.page.text('[data-qa="issues-table"]')).includes("Other project only"));
+      ctx.expect(!(await ctx.page.text('[data-qa="issues-table"]')).includes("Assigned pipeline issue"), "previous project row leaked");
+    },
     /** A-1 AC-33..AC-40: the List: every issue with closed ones, a search
      * with snippets, filters, sorts both ways, the address keeps the view and
      * a reload restores it, a row opens its panel, a session's move shows

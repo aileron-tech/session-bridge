@@ -20,6 +20,7 @@ fn session(id: &str, name: &str, dir: &str, host: Option<&str>) -> Session {
         working_on: None,
         no_issue: false,
         pid: 1,
+        client_pid: None,
         socket: None,
     }
 }

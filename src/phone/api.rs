@@ -465,7 +465,7 @@ pub(super) async fn call(State(phone): State<Phone>, headers: HeaderMap, body: B
         let send_as_user = phone_allowed(&crate::phone::allow::user_send_probe());
         return secure(Json(crate::phone::allow::phone_info(send_as_user)).into_response());
     }
-    let request: Request = match serde_json::from_value(value.clone()) {
+    let request: Request = match crate::phone::replay::decode_request(&value) {
         Ok(request) => request,
         Err(e) => return error(StatusCode::BAD_REQUEST, e),
     };

@@ -91,19 +91,18 @@ on their assignments and talk to the root session, not to you.
    the files it owns and the acceptance criteria, using `send_message`. Owners
    are explicit, so two sessions do not edit the same file.
 5. **The team reports back.** Each session sends the root session its result:
-   the changed files, the tests it ran and what is still open. A good working
-   rule (root's instructions ask for it; the bridge does not enforce it): the
-   sessions do not commit; the root session reviews, runs the checks, and
-   commits.
+   the changed files, the tests it ran and what is still open. Authorized
+   owners complete their assigned work and affected verification without
+   another procedural go-ahead; the coordinator integrates their results.
 6. **The root session balances.** **Kickoff** asks every session for its
    status; **Rebalance** asks the root session to redistribute the work using the team
    table (role, state, usage and last message of each session). A schedule on
    the Cron tab can send either one on a timer.
 7. **You get the summary.** The root session answers you with what is done and
-   verified, who works on what, and the decisions that need you. Anything that
-   needs your permission (a release, an install, a push to a protected branch,
-   a choice between designs) comes back to you as a question; a session never
-   takes another session's message as your approval.
+   verified, who works on what, and any material scope or contract conflict.
+   Work you already requested proceeds without another procedural
+   confirmation; an action outside that authorization still needs your
+   decision. A session never takes another session's message as your approval.
 8. **Close finished sessions.** Close a session from its chat or the Projects
    tab when its work is done. It leaves Chats; the project stays on the
    Projects tab, ready for the next session.
@@ -410,10 +409,25 @@ A session's waiting list (**N waiting**) lets you remove a message that has
 not been read yet: from the bridge, or from a Codex session's own queue.
 
 A session's **Close session** button (local sessions only) ends its process
-after you confirm. A Codex session that runs inside a shared Codex app server
-is not closed this way; close it in its terminal. From a shell:
+after you confirm. For a Codex session the bridge started on your Codex app
+server, that is its own terminal client: a running turn is stopped first,
+the app server and its other sessions keep running, and the session leaves
+the list at once. A Codex session in the app server that the bridge did not
+start is not closed this way; close it in its terminal. A session that holds root
+has no Close button and is never closed by the bridge, on any path; the
+answer is `<name> holds root; the bridge does not close or restart it`. End
+it in its own terminal, or give root to another session and another role
+(or none) to this one, and then close it. From a shell:
 `session-bridge spawn <claude|codex> <role> [--project <name-or-path>]
 [--model <model>] [--effort <effort>]` and `session-bridge close <session_id>`.
+
+The built-in root prompt and common launch prompt tell sessions to continue
+already-authorized work without maintenance jobs, routine CPU/memory/disk
+preflights or fixed approval rounds. Heavy jobs still avoid actual overlap;
+the team reports start and terminal facts instead of waiting for procedural
+permission. Existing custom role files stay yours: edit their matching text
+on the Roles tab when needed. This changes instructions, not native Run
+approval flags or permissions.
 
 The built-in **root** role coordinates a project. A session with it gets two
 more MCP tools: `spawn_session(role, agent?, model?, effort?)` starts a session with any role
@@ -423,17 +437,14 @@ Only you assign root or start a root session; you can edit root's
 instructions on the Roles tab but not rename or delete it. Root's own project
 is its directory, not just a folder of the same name elsewhere. Root acts only
 through the session you gave it (or the session started as root): another
-session that takes the same name gets no root powers. Any program of your
-account can still run `session-bridge spawn` and `close`, and the control
+session that takes the same name gets no root powers and no protection from
+a close. Any program of your account can still run `session-bridge spawn`
+and `close` (a session that holds root is refused there too), and the control
 socket does not prove which session is calling (only a started session's
 claim is checked: it must come from its own launch process, on macOS and
 Linux), and whoever runs a launch chooses the `claude` or `codex` program it
 starts, so root is a convenience for coordinating agents, not a security
 boundary.
-
-Known issue: Codex sessions the bridge starts on the Codex app server keep
-Codex's own title and cannot be closed or restarted from the bridge yet;
-close them in their terminal (#82).
 
 The **Projects** tab shows this laptop's projects (directories with live
 sessions, and every existing, non-temporary directory the bridge knew a
@@ -489,40 +500,47 @@ role's default; a value that came from the old role's defaults is not kept.
 What a session was started with is kept in
 `~/.session-bridge/launches.json` for 30 days after it was last seen; a
 session started before restarts existed, or not by the bridge, says it has no
-launch record and cannot be restarted. Sessions sharing a process or running
-in the Codex app server, and a paired laptop's sessions, are restarted where
-they run. Only the admin page restarts sessions.
+launch record and cannot be restarted. A Codex session the bridge started on
+your Codex app server restarts in a new terminal client that continues the
+same conversation. Sessions sharing a process, Codex sessions in the app
+server that the bridge did not start, and a paired laptop's sessions are
+restarted where they run. A session that holds root is not restarted by the bridge: it has
+no Restart action, and a request answers `<name> holds root; the bridge does
+not close or restart it`. Only the admin page restarts sessions.
 
 ## Issues
 
 Sessions track their project's work as issues along the SDLC: `defined`,
 `in-progress`, `review`, `fix`, `qa`, `released`, `closed`. Five more tools
-come with the bridge: `create_issue`, `update_issue` (also to assign the
-owner, reviewer or QA owner, each a live session of the project),
+come with the bridge: `create_issue`, `update_issue` (the project manager assigns one `assigned` session,
+by live project name or provider session ID),
 `move_issue`, `list_issues` (rows and a Markdown table, or a ranked search
 with `query`) and `show_issue` (all fields and the history). A session works
 on the issues of its own working directory only; the history records which
 session made each change.
 
-Moves are checked: starting work needs acceptance criteria and an owner;
-`review -> qa` needs result `pass`, evidence and a reviewer other than the
-owner; going to `fix` needs result `not_pass`; `qa -> released` needs result
+Moves are checked: starting work needs acceptance criteria, an assigned agent and a release;
+`review -> qa` needs result `pass`, evidence and a reviewer independent of the
+recorded developers; going to `fix` needs result `not_pass`; `qa -> released` needs result
 `pass`, evidence and the commit; closing needs a reason. Recording
 `released` commits, pushes and publishes nothing.
 
 These are the default workflow. Each project can have its own: its states
 (an id, a label, whether it is open), one start state, at least one final
 state, and the moves between states, each with a guard naming what it
-needs: a result, evidence, a commit, acceptance criteria, an owner, a mover
-other than the owner, or one of some roles (the role a session acts in;
+needs: a result, evidence, a commit, acceptance criteria, a current assignee,
+independence from recorded developers, or one of some roles (the role a session acts in;
 root only for the session that holds it; the user is never refused by
-role). A state can also carry assignment rules: its owner, reviewer or QA
-owner must name a live session of the project acting in one of the listed
-roles (any live session when none is listed; root counts only for the
-session that holds it, and only where a rule lists root). Every move into
-the state checks them, the user's moves included, and while an issue is
-there an edit cannot clear that field or give it to a session the rule
-does not accept. A workflow save that moves issues out of a removed state
+role). A state can also carry assignment rules for the single `assigned` session.
+The defaults are clarify in `defined`, developer in `in-progress` and `fix`,
+reviewer in `review`, qa in `qa`, and project-manager in `released`.
+Project overrides use the same validator. Unassigned issues can remain queued;
+execution requires the exact assigned identity and its configured role.
+When the current agent completes a phase requiring a different role, the next
+phase is queued unassigned for the project manager to assign. The admin page
+can assign and move atomically. Reopened final issues likewise stay unassigned
+until the project manager links current work and assigns its next agent.
+A workflow save that moves issues out of a removed state
 checks no rules: it is your own change. One state can be marked `release`: the state REQ-052's
 releases put issues into (the default marks `released`; a workflow saved
 before this has none until you mark one). Only the admin page saves a workflow, after checking it (every
@@ -531,6 +549,122 @@ removing a state that holds issues needs a state to move them to, and each
 moved issue gets one `workflow` entry in its history. `show_issue` and the
 board list the moves an issue can make (`moves`, with what each needs), and
 `list_issues` lists the open states by default.
+
+### Install and configure teamwork
+
+The bridge binary does not install the teamwork skill. To install it manually,
+obtain a source checkout of the same release from
+`https://github.com/aileron-tech/session-bridge`, then copy the checkout's
+`skills/teamwork-configure` directory to `~/.codex/skills/teamwork-configure`.
+Identify the exact release tag matching your installed bridge version before
+running the commands below. Replace every `vX.Y.Z` with that exact tag. The
+clone fails if the tag is absent; it never falls back to the default branch.
+
+```sh
+git clone --branch vX.Y.Z --single-branch https://github.com/aileron-tech/session-bridge.git session-bridge-source && \
+  git -C session-bridge-source describe --tags --exact-match --match 'vX.Y.Z' HEAD && \
+  git -C session-bridge-source rev-parse HEAD
+```
+
+Verify the displayed tag and commit match your intended installed release.
+Then copy only if the checkout still points to that tag and the destination is
+absent:
+
+```sh
+test ! -e ~/.codex/skills/teamwork-configure && \
+  git -C session-bridge-source rev-parse --verify 'refs/tags/vX.Y.Z^{commit}' >/dev/null && \
+  test "$(git -C session-bridge-source rev-parse HEAD)" = "$(git -C session-bridge-source rev-parse 'refs/tags/vX.Y.Z^{commit}')" && \
+  mkdir -p ~/.codex/skills && \
+  cp -R session-bridge-source/skills/teamwork-configure ~/.codex/skills/
+```
+
+If the destination already exists, inspect it and preserve your own changes
+before replacing anything. Restart or refresh your Codex session to discover
+newly installed skills. In the skills picker, choose `teamwork-configure`, or
+invoke it as `$teamwork-configure`.
+
+The user-run helper requires Python 3 and `httpx`. One way to provide them on a
+clean machine is to create a dedicated environment, then install the package in
+that environment:
+
+```sh
+python3 -m venv ~/.local/share/session-bridge/teamwork-venv
+~/.local/share/session-bridge/teamwork-venv/bin/python -m pip install httpx
+```
+
+Use that environment's Python when running the helper. The skill resolves
+`scripts/helper.py` relative to its own selected `SKILL.md` and gives you the
+absolute helper path. The agent prepares a proposal for the selected project;
+it does not acquire an admin token or save the workflow on its own. You run the
+helper in your authorized local user context to export and check a proposal,
+or to apply it with a new backup file.
+
+An apply previews the proposed workflow using the bridge's validator, checks
+that its exported base version is still current, saves through the authenticated
+local admin service, and reads the workflow back. A stale version or invalid
+workflow is refused. The preview is not a per-issue snapshot lock; the service
+revalidates in the save transaction. If a save or readback fails, inspect the
+project before retrying because the save may already have completed.
+
+The helper uses the existing local admin authority. A process running as the
+same OS user cannot be cryptographically distinguished from that user by this
+helper; a peer message alone is not consent. Keep project-specific rules you
+want to retain in the proposal.
+
+Project cards open **Configure workflow**. Select a stage or arrow in the SVG
+editor to edit its properties; the tables provide the same controls by keyboard.
+Add delivery checks to a stage using its current assignee, and name any
+prerequisites in that stage. Save creates a project override; **Use default**
+previews the built-in workflow before an explicit save.
+
+Each issue snapshots its configured delivery plan. `show_issue` includes its
+playbook version, source revision, ready steps, audit events and handoff states.
+Use `update_issue` with a `playbook` operation and `expected_version` to bind a
+revision, start a ready check, report its result or record a blocker. Start
+carries the exact assigned session id, configuration version, source revision
+and generation; completion also carries the returned attempt version. Read the
+current issue after a conflict. A transport receipt never completes a check.
+Independent checks remain ready when another branch fails.
+
+Only the admin page releases approval holds, interrupts abandoned attempts,
+skips optional checks or adopts the selected configuration. Revision changes
+and adoption invalidate old evidence while preserving unresolved approval holds
+and history. Required checks guard forward moves and release. Configured issues
+keep their pinned workflow; incompatible state-removal mappings refuse until
+explicit adoption. Legacy empty plans keep the existing workflow-save behavior.
+
+Assignment and release inputs use `assigned` and `release`; obsolete `owner`,
+`reviewer` and `qa_owner` writes are refused. Release values remain version strings.
+The sole frozen release is active; otherwise the unique lowest-priority-number
+planning release is active. A tie or missing release refuses execution with a
+reason. Future-release assignments remain queued and do not consume active WIP
+or send execution handoffs.
+
+The assignment upgrade creates a private, uniquely named
+`issues-before-assigned-<uuid>.db` recovery copy in the project home before its
+atomic migration. It keeps old identities and immutable history as provenance.
+An ambiguous old display name stays unassigned until the project manager selects
+a live identity. Historical developer provenance remains separate: an unresolved
+current author name cannot prove review independence, and assignment alone does
+not establish authorship. New authenticated developer completion records a scoped
+attempt; review and QA retain that proof, while a new developer attempt or source
+revision requires new proof. Earlier unrelated attempts remain in the audit and
+do not permanently exclude their authors. Completed legacy verdicts stay intact.
+Schema 7 stores this internal append-only evidence separately from assignment
+history and creates the same recovery copy before upgrading existing databases.
+No public input can set authorship. To roll back, stop the bridge, retain the upgraded database for
+inspection, restore the logged recovery copy as `issues.db` in the same private
+project directory, and run the matching pre-upgrade binary. Do not restore a copy
+while a daemon has the database open. The recovery copy represents the moment
+before upgrade; later changes remain in the retained upgraded database.
+
+Playbooks live in the project's `issues.db`. Readable derived exports are in
+`<project-home>/issues/<number>/playbook.json` and `events.jsonl`; they are never
+imported as authority. An export failure is shown on the issue and a later read
+regenerates it. Pipeline handoffs are durable direct messages to the exact
+assigned next agent, never broadcasts. Missing targets are visible as unresolved
+handoffs. A send with uncertain delivery requires inspection and is not resent
+automatically.
 
 A release is an issue of kind `release` with a version (`create_issue`
 with `kind: "release"` and `version`, or on the admin page's Issues
@@ -692,6 +826,9 @@ The CLI derives sender identity from `CODEX_THREAD_ID`,
 `CLAUDE_CODE_SESSION_ID`, or its Claude ancestor. A human shell without an agent
 identity can list/status but cannot silently impersonate a sender.
 
+Never end a root session's process (no kill, no closing its terminal); the
+bridge refuses to close or restart it.
+
 ### Command reference
 
 | Command | Purpose |
@@ -706,7 +843,7 @@ identity can list/status but cannot silently impersonate a sender.
 | `session-bridge status` | Show the service state and recent messages |
 | `session-bridge send <session_id> <message> [--project <name-or-path>]` | Send from an agent's shell tool |
 | `session-bridge spawn <claude\|codex> <role> [--project <name-or-path>] [--model <model>] [--effort <effort>]` | Start a session with a role in a terminal |
-| `session-bridge close <session_id>` | End a local session's process |
+| `session-bridge close <session_id>` | End a local session's process (refused for a session that holds root) |
 | `session-bridge network on [--port <n>] [--name <host>]` / `network off` | Announce this laptop on the local network and accept paired bridges |
 | `session-bridge discover` | Bridges found on the network, paired or not |
 | `session-bridge pair <host>` | Pair with a discovered laptop; type the code it shows |

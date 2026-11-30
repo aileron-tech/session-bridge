@@ -123,7 +123,7 @@ pub struct ChannelSettings {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "method", rename_all = "snake_case")]
+#[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     Health,
     List {
@@ -476,11 +476,7 @@ pub enum Request {
         #[serde(default)]
         criteria: Vec<String>,
         #[serde(default)]
-        owner: Option<String>,
-        #[serde(default)]
-        reviewer: Option<String>,
-        #[serde(default)]
-        qa_owner: Option<String>,
+        assigned: Option<String>,
         #[serde(default)]
         next_step: String,
         #[serde(default)]
@@ -507,15 +503,13 @@ pub enum Request {
         sender: String,
         number: u32,
         #[serde(default)]
+        playbook: Option<crate::delivery::Operation>,
+        #[serde(default)]
         title: Option<String>,
         #[serde(default)]
         criteria: Option<Vec<String>>,
         #[serde(default)]
-        owner: Option<String>,
-        #[serde(default)]
-        reviewer: Option<String>,
-        #[serde(default)]
-        qa_owner: Option<String>,
+        assigned: Option<String>,
         #[serde(default)]
         next_step: Option<String>,
         #[serde(default)]
@@ -550,7 +544,7 @@ pub enum Request {
         #[serde(default)]
         state: Option<String>,
         #[serde(default)]
-        owner: Option<String>,
+        assigned: Option<String>,
         #[serde(default)]
         blocked: Option<bool>,
         #[serde(default)]
@@ -596,9 +590,9 @@ pub enum Request {
         /// Any of these state ids; none: every state.
         #[serde(default)]
         state: Vec<String>,
-        /// A session name, or "-" for issues without an owner.
+        /// A session name, or "-" for issues without an assigned.
         #[serde(default)]
-        owner: Option<String>,
+        assigned: Option<String>,
         /// Issues that link this requirement id.
         #[serde(default)]
         requirement: Option<String>,
@@ -641,6 +635,13 @@ pub enum Request {
         #[serde(default)]
         criteria: Vec<String>,
         #[serde(default)]
+        note: String,
+    },
+    /// Authenticated admin playbook operations; never available to agent callers.
+    UserUpdatePlaybook {
+        project: std::path::PathBuf,
+        number: u32,
+        operation: crate::delivery::Operation,
         note: String,
     },
     /// A project's issue workflow with its version (REQ-048); admin page.
@@ -1059,6 +1060,7 @@ pub enum Reply {
     /// (0 while REQ-043's default applies), `counts` the issues per state.
     Workflow {
         workflow: crate::workflow::Workflow,
+        default_workflow: crate::workflow::Workflow,
         version: u64,
         default: bool,
         counts: std::collections::BTreeMap<crate::workflow::StateId, usize>,
@@ -1259,4 +1261,34 @@ pub struct RoleFile {
     /// used in place of a root.md that is not loaded.
     #[serde(default)]
     pub version: Option<String>,
+}
+
+#[cfg(test)]
+mod assignment_contract_tests {
+    use super::Request;
+
+    /* REQ-060: current assignment input accepts assigned and rejects obsolete
+    competing fields, including mixed writes, at the actual wire boundary. */
+    #[test]
+    fn issue_assignment_wire_rejects_legacy_fields() {
+        for base in [
+            serde_json::json!({"method":"create_issue", "sender":"codex:test", "title":"Task", "assigned":"developer1"}),
+            serde_json::json!({"method":"update_issue", "sender":"codex:test", "number":1, "assigned":"developer1"}),
+            serde_json::json!({"method":"list_issues", "sender":"codex:test", "assigned":"developer1"}),
+            serde_json::json!({"method":"issue_rows", "project":"/project", "assigned":"developer1"}),
+        ] {
+            assert!(serde_json::from_value::<Request>(base.clone()).is_ok());
+            for obsolete in ["owner", "reviewer", "qa_owner"] {
+                let mut mixed = base.clone();
+                mixed[obsolete] = serde_json::json!("other");
+                assert!(serde_json::from_value::<Request>(mixed).is_err());
+            }
+        }
+        let create = serde_json::json!({"method":"create_issue", "sender":"codex:test", "title":"Task", "assigned":"developer1", "release":"0.8.0"});
+        let parsed: Request = serde_json::from_value(create).unwrap();
+        let roundtrip = serde_json::to_value(parsed).unwrap();
+        assert_eq!(roundtrip["assigned"], "developer1");
+        assert_eq!(roundtrip["release"], "0.8.0");
+        assert!(roundtrip.get("owner").is_none());
+    }
 }

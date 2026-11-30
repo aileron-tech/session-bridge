@@ -26,11 +26,63 @@ fn folder() -> tempfile::TempDir {
     crate::platform::ensure_private_dir(dir.path()).unwrap();
     dir
 }
+/* REQ-060: current-schema fixtures keep release administration separate from workflow assertions. */
+fn seed_release(store: &mut IssueStore) {
+    if store.get(0).is_ok() {
+        return;
+    }
+    let card = fields::create(
+        0,
+        NewIssue {
+            title: "Fixture release".into(),
+            kind: Kind::Release,
+            version: Some(Version::parse("1.0").unwrap()),
+            ..NewIssue::default()
+        },
+        &ReleaseState::Planning.id(),
+        Who::User,
+        0,
+        &fields::Context {
+            exists: &|_| false,
+            live: &|_| true,
+        },
+    )
+    .unwrap();
+    IssueStore::write(&store.db, &card, None).unwrap();
+}
+/* REQ-060: these workflow-store cases use explicit ruleless pinned stages, retaining their original edge guards. */
+fn create_current(store: &mut IssueStore, mut new: NewIssue, at: u64) -> Issue {
+    seed_release(store);
+    new.release = Some(Version::parse("1.0").unwrap());
+    let roster = Roster::new([
+        ("mono-developer-1".into(), Some("clarify".into())),
+        ("mono-reviewer-1".into(), Some("clarify".into())),
+    ]);
+    let issue = store.create_in(new, Who::User, at, &roster).unwrap();
+    let mut book = store.playbook(issue.number).unwrap();
+    for state in &mut book.configuration.states {
+        state.rules.clear();
+        // REQ-060: the historical fixture explicitly queues start assignments.
+        if state.start {
+            state.wip = false;
+        }
+    }
+    // This is the explicit historical snapshot under test, not a public workflow save.
+    let json = serde_json::to_string(&book).unwrap();
+    store
+        .db
+        .execute(
+            "UPDATE playbooks SET json=?2 WHERE number=?1",
+            params![issue.number, json],
+        )
+        .unwrap();
+    issue
+}
 fn new_issue(title: &str, requirements: &[&str], waits_for: Option<u32>) -> NewIssue {
     NewIssue {
         title: title.into(),
         criteria: vec!["It works".into()],
-        owner: Some("mono-developer-1".into()),
+        assigned: Some("mono-developer-1".into()),
         requirements: requirements.iter().map(|r| (*r).to_owned()).collect(),
         waits_for,
         note: format!("{title} noted"),
@@ -93,7 +145,10 @@ fn v1_store(dir: &Path) -> IssueStore {
         db,
         fail_before_commit: false,
     };
-    let default = default_workflow();
+    let mut default = default_workflow();
+    for state in &mut default.states {
+        state.rules.clear();
+    }
     let start = st(DEFINED);
     let context_exists = |n: u32| n <= 3;
     let context = fields::Context {
@@ -112,7 +167,7 @@ fn v1_store(dir: &Path) -> IssueStore {
         let number = u32::try_from(n + 1).unwrap();
         let issue = fields::create(number, new, &start, dev(), 10 + n as u64, &context).unwrap();
         let tx = store.db.transaction().unwrap();
-        IssueStore::write(&tx, &issue, None).unwrap();
+        IssueStore::write_legacy(&tx, &issue, None).unwrap();
         tx.commit().unwrap();
         issues.push(issue);
     }
@@ -126,7 +181,7 @@ fn v1_store(dir: &Path) -> IssueStore {
         let before = issues[i].clone();
         let next = apply_move(&default, &before, &mover, change, 20 + at as u64).unwrap();
         let tx = store.db.transaction().unwrap();
-        IssueStore::write(&tx, &next, Some(&before)).unwrap();
+        IssueStore::write_legacy(&tx, &next, Some(&before)).unwrap();
         tx.commit().unwrap();
         issues[i] = next;
     }
@@ -152,6 +207,7 @@ fn custom() -> Workflow {
         guard,
     };
     Workflow {
+        delivery: Vec::new(),
         states: vec![
             state("todo", "To do", true, true),
             state("doing", "Doing", false, true),
@@ -198,6 +254,7 @@ schema 2 with every issue, history row, link, search entry and sequence
 byte-equal; search still finds the same issues; history stays append-only
 and the search triggers still work; the default workflow applies. */
 #[test]
+/* REQ-059: v5 initializes delivery without changing historical issue rows. */
 fn migrates_a_v1_database_unchanged() {
     let dir = folder();
     let v1 = v1_store(dir.path());
@@ -221,7 +278,11 @@ fn migrates_a_v1_database_unchanged() {
     drop(v1);
 
     let mut store = IssueStore::open(dir.path()).unwrap();
-    assert_eq!(user_version(&store.db), 4, "v2, v3, then the goal table");
+    assert_eq!(
+        user_version(&store.db),
+        7,
+        "workflow, releases, goal, delivery, assignment and authorship state"
+    );
     assert_eq!(dump(&store.db), before);
     let found: Vec<u32> = store
         .search("quokka wombat started", &board::Filter::default(), 20)
@@ -244,10 +305,16 @@ fn migrates_a_v1_database_unchanged() {
     // Owned by another session: the developer already works on #2, and a
     // session works on one issue at a time (REQ-043 A-2 W-8).
     let numbat = NewIssue {
-        owner: Some("mono-reviewer-1".into()),
+        assigned: Some("mono-reviewer-1".into()),
         ..new_issue("Numbat notes", &["REQ-045"], Some(2))
     };
-    let fourth = store.create(numbat, dev(), 40, &live).unwrap();
+    for number in [1, 2, 3] {
+        assert!(
+            store.get(number).unwrap().assigned.is_none(),
+            "legacy names are not rebound"
+        );
+    }
+    let fourth = create_current(&mut store, numbat, 40);
     assert_eq!(fourth.number, 4);
     store
         .move_issue(4, go(IN_PROGRESS, "aardvark seen"), Mover::User, 41, None)
@@ -274,7 +341,7 @@ fn migrates_a_v1_database_unchanged() {
     );
     drop(store);
     let again = IssueStore::open(dir.path()).unwrap();
-    assert_eq!(user_version(&again.db), 4);
+    assert_eq!(user_version(&again.db), 7);
     assert_eq!(again.get(4).unwrap().history.len(), 2);
 }
 
@@ -361,9 +428,7 @@ fn saves_a_workflow_once_per_version() {
     store
         .save_workflow(2, custom(), &BTreeMap::new(), 8, &any_role)
         .unwrap();
-    let created = store
-        .create(new_issue("Fresh", &[], None), dev(), 9, &live)
-        .unwrap();
+    let created = create_current(&mut store, new_issue("Fresh", &[], None), 9);
     assert_eq!(created.state, st("todo"));
 }
 
@@ -376,9 +441,7 @@ fn removing_states_moves_their_issues_in_one_transaction() {
     let dir = folder();
     let mut store = IssueStore::open(dir.path()).unwrap();
     for title in ["One", "Two", "Three"] {
-        store
-            .create(new_issue(title, &[], None), dev(), 1, &live)
-            .unwrap();
+        create_current(&mut store, new_issue(title, &[], None), 1);
     }
     store
         .move_issue(2, go(IN_PROGRESS, "start"), Mover::User, 2, None)
@@ -471,10 +534,10 @@ fn moves_follow_the_saved_workflow() {
     // A-2 W-8).
     for (title, owner) in [("One", "mono-developer-1"), ("Two", "mono-reviewer-1")] {
         let new = NewIssue {
-            owner: Some(owner.into()),
+            assigned: Some(owner.into()),
             ..new_issue(title, &[], None)
         };
-        store.create(new, dev(), 2, &live).unwrap();
+        create_current(&mut store, new, 2);
     }
     let session =
         |roles: &[&str]| Mover::new(dev(), roles.iter().map(|r| (*r).to_owned()).collect());
@@ -484,8 +547,10 @@ fn moves_follow_the_saved_workflow() {
     assert_eq!(refused.to_string(), "Move todo -> review is not allowed");
     for (to, note) in [("doing", "start"), (REVIEW, "ready")] {
         for number in [1, 2] {
+            let assigned = store.get(number).unwrap().assigned.unwrap();
+            let actor = Mover::new(Who::Session(assigned), Vec::new());
             store
-                .move_issue(number, go(to, note), session(&[]), 3, None)
+                .move_issue(number, go(to, note), actor, 3, None)
                 .unwrap();
         }
     }

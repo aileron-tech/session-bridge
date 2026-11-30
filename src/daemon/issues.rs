@@ -14,7 +14,7 @@ use crate::{
         board::{self, Filter},
         fields::{Edit, NewIssue},
         release::{self, Kind, ReleaseState, Version},
-        rows::{self, OwnerFilter, RowFilter, RowsPage},
+        rows::{self, AssignedFilter, RowFilter, RowsPage},
         store::SavedWorkflow,
         store::{FILE, IssueStore, Refusal},
         view::{
@@ -59,7 +59,7 @@ fn open_slot(
 fn caller<'a>(live: &'a [Session], sender: &str) -> Result<&'a Session> {
     let id = SessionId::parse(sender).context("Unknown sender")?;
     anyhow::ensure!(
-        id.provider != Provider::User,
+        matches!(id.provider, Provider::Codex | Provider::Claude),
         "Issues are written by sessions; the user moves cards on the admin page"
     );
     live.iter()
@@ -75,6 +75,42 @@ fn project_sessions<'a>(
         .filter(|s| s.host.is_none() && !s.is_subagent())
         .filter(move |s| project_store::spell(&s.cwd).is_ok_and(|cwd| cwd == folder))
 }
+/// Resolve the existing public selector once; persist the exact native identity.
+fn assigned_session(
+    value: Option<String>,
+    live: &[Session],
+    folder: &Path,
+) -> Result<Option<String>> {
+    let Some(value) = value.filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let matches: Vec<_> = project_sessions(live, folder)
+        .filter(|s| s.session_id == value || s.name == value)
+        .collect();
+    anyhow::ensure!(
+        matches.len() == 1,
+        "assigned must name exactly one live project session"
+    );
+    Ok(Some(matches[0].session_id.clone()))
+}
+
+fn assigned_filter(
+    value: Option<String>,
+    live: &[Session],
+    folder: &Path,
+) -> Result<Option<String>> {
+    match value {
+        Some(value) if value == "-" => Ok(Some(value)),
+        Some(value) if SessionId::parse(&value).is_ok_and(|id| id.provider != Provider::User) => {
+            Ok(Some(value))
+        }
+        Some(value) if value.is_empty() => {
+            anyhow::bail!("assigned filter needs a session selector or -")
+        }
+        value => assigned_session(value, live, folder),
+    }
+}
+
 /// A state of `workflow` by its id.
 fn state(workflow: &Workflow, text: &str) -> Result<StateId> {
     StateId::parse(text)
@@ -106,9 +142,6 @@ fn given_version(text: Option<String>) -> Result<Option<Version>> {
         .map(|t| Version::parse(&t))
         .transpose()?)
 }
-fn session_field(value: Option<String>) -> Option<Option<String>> {
-    value.map(|v| (!v.is_empty()).then_some(v))
-}
 /// A requirement's text as a title: its first line, at most 120 characters.
 fn first_line(text: &str) -> String {
     let line = text.lines().next().unwrap_or("").trim();
@@ -122,15 +155,122 @@ fn refusal(e: Refusal) -> anyhow::Error {
     anyhow::anyhow!("{e}")
 }
 fn view(store: &IssueStore, issue: crate::issues::Issue) -> Result<IssueView> {
-    let workflow = store.workflow().map_err(refusal)?;
+    let workflow = store.workflow_for_issue(issue.number).map_err(refusal)?;
     let all = store.all().map_err(refusal)?;
-    let state_of = |n: u32| board::state_of(&all, n);
-    let blocked = board::is_blocked(&workflow, &issue, &state_of);
-    let release_status = release::status(&workflow, &issue, &all);
+    let snapshots = store.workflow_snapshots().map_err(refusal)?;
+    let workflow_for = |i: &crate::issues::Issue| snapshots.get(&i.number).unwrap_or(&workflow);
+    let blocked = board::is_blocked_with(&issue, &all, &workflow_for);
+    let books = delivery_books(store, &all)?;
+    let release_status = release::status_with(&workflow, &issue, &all, &workflow_for, &|i| {
+        delivery_ready(&books, i)
+    });
+    let playbook = if issue.kind == Kind::Issue {
+        Some(Box::new(store.playbook(issue.number).map_err(refusal)?))
+    } else {
+        None
+    };
+    let ready_steps = playbook
+        .as_ref()
+        .map_or_else(Vec::new, |p| crate::delivery::ready_steps(p, &issue.state));
+    let export_warning = if playbook.is_some() {
+        store.export_playbook(issue.number).err().map(|e| {
+            format!(
+                "Playbook is committed; export failed: {e}. Read the issue again to regenerate."
+            )
+        })
+    } else {
+        None
+    };
+    let handoffs = if playbook.is_some() {
+        store.handoffs(issue.number).map_err(refusal)?
+    } else {
+        Vec::new()
+    };
     Ok(IssueView {
+        handoffs,
+        playbook,
+        ready_steps,
+        export_warning,
         release_status,
         ..IssueView::new(&workflow, issue, blocked)
     })
+}
+
+fn delivery_books(
+    store: &IssueStore,
+    issues: &[crate::issues::Issue],
+) -> Result<BTreeMap<u32, crate::delivery::Playbook>> {
+    issues
+        .iter()
+        .filter(|i| i.kind == Kind::Issue)
+        .map(|i| Ok((i.number, store.playbook(i.number).map_err(refusal)?)))
+        .collect()
+}
+fn delivery_ready(
+    books: &BTreeMap<u32, crate::delivery::Playbook>,
+    issue: &crate::issues::Issue,
+) -> bool {
+    books.get(&issue.number).is_some_and(|book| {
+        book.configuration
+            .release_state()
+            .is_some_and(|to| crate::delivery::check_move(book, &issue.state, to).is_ok())
+    })
+}
+fn release_rows(
+    store: &IssueStore,
+    workflow: &Workflow,
+    issues: &[crate::issues::Issue],
+    include_final: bool,
+) -> Result<Vec<ReleaseRow>> {
+    let books = delivery_books(store, issues)?;
+    Ok(ReleaseRow::all_with(
+        workflow,
+        issues,
+        include_final,
+        &|i| {
+            books
+                .get(&i.number)
+                .map(|b| &b.configuration)
+                .unwrap_or(workflow)
+        },
+        &|i| delivery_ready(&books, i),
+    ))
+}
+
+pub(super) fn delivery_context(
+    issue: &crate::issues::Issue,
+    actor: crate::delivery::Actor,
+    live: &[Session],
+    folder: &Path,
+) -> crate::delivery::Context {
+    use crate::workflow::AssigneeField;
+    let resolve = |name: &str| {
+        let matching: Vec<_> = project_sessions(live, folder)
+            .filter(|s| s.session_id == name)
+            .collect();
+        (matching.len() == 1).then(|| matching[0].session_id.clone())
+    };
+    let assignees = [AssigneeField::Assigned]
+        .into_iter()
+        .filter_map(|field| {
+            issue
+                .assignee(field)
+                .and_then(resolve)
+                .map(|id| (field, id))
+        })
+        .collect();
+    crate::delivery::Context {
+        actor,
+        state: issue.state.clone(),
+        owner_session: issue
+            .assignment_history
+            .iter()
+            .rev()
+            .find(|entry| entry.role.as_deref() == Some("developer"))
+            .map(|entry| entry.session.clone()),
+        assignees,
+        can_work: true,
+    }
 }
 
 impl Control {
@@ -180,9 +320,7 @@ impl Control {
                 sender,
                 title,
                 criteria,
-                owner,
-                reviewer,
-                qa_owner,
+                assigned,
                 next_step,
                 blocker,
                 waits_for,
@@ -196,13 +334,15 @@ impl Control {
                 let session = caller(&live, &sender)?;
                 let folder = project_store::spell(&session.cwd)?;
                 let roster = self.roster(&live, &folder).await?;
-                let who = Who::Session(session.name.clone());
+                let who = Who::Session(session.session_id.clone());
+                anyhow::ensure!(
+                    assigned.as_ref().is_none_or(|value| !value.is_empty()),
+                    "assigned must name a live session when supplied"
+                );
                 let new = NewIssue {
                     title,
                     criteria,
-                    owner,
-                    reviewer,
-                    qa_owner,
+                    assigned: assigned_session(assigned, &live, &folder)?,
                     next_step,
                     blocker,
                     waits_for,
@@ -229,12 +369,11 @@ impl Control {
             }
             Request::UpdateIssue {
                 sender,
+                playbook,
                 number,
                 title,
                 criteria,
-                owner,
-                reviewer,
-                qa_owner,
+                assigned,
                 next_step,
                 blocker,
                 waits_for,
@@ -246,13 +385,42 @@ impl Control {
                 let session = caller(&live, &sender)?;
                 let folder = project_store::spell(&session.cwd)?;
                 let roster = self.roster(&live, &folder).await?;
-                let who = Who::Session(session.name.clone());
+                let who = Who::Session(session.session_id.clone());
+                if let Some(operation) = playbook {
+                    anyhow::ensure!(
+                        title.is_none()
+                            && criteria.is_none()
+                            && assigned.is_none()
+                            && next_step.is_none()
+                            && blocker.is_none()
+                            && waits_for.is_none()
+                            && requirements.is_none()
+                            && priority.is_none()
+                            && release.is_none(),
+                        "A playbook operation cannot be combined with issue field edits"
+                    );
+                    let roles = {
+                        let book = self.roles.lock().await;
+                        self.acting_role(&book, session)?
+                            .map(str::to_owned)
+                            .into_iter()
+                            .collect()
+                    };
+                    let actor = crate::delivery::Actor::Session {
+                        id: sender,
+                        name: session.name.clone(),
+                        roles,
+                    };
+                    return self
+                        .update_delivery(&folder, number, operation, actor, note, &live)
+                        .await;
+                }
                 let edit = Edit {
                     title,
                     criteria,
-                    owner: session_field(owner),
-                    reviewer: session_field(reviewer),
-                    qa_owner: session_field(qa_owner),
+                    assigned: assigned
+                        .map(|v| assigned_session(Some(v), &live, &folder))
+                        .transpose()?,
                     next_step,
                     blocker,
                     waits_for: waits_for.map(|n| (n != 0).then_some(n)),
@@ -264,8 +432,20 @@ impl Control {
                 let at = now()?;
                 let shown = self
                     .with_store(&folder, false, |store| {
+                        let context_for = |next: &crate::issues::Issue| {
+                            delivery_context(
+                                next,
+                                crate::delivery::Actor::Session {
+                                    id: sender.clone(),
+                                    name: session.name.clone(),
+                                    roles: Vec::new(),
+                                },
+                                &live,
+                                &folder,
+                            )
+                        };
                         let issue = store
-                            .edit_in(number, edit, who, at, &roster)
+                            .edit_in_with_delivery(number, edit, who, at, &roster, &context_for)
                             .map_err(refusal)?;
                         view(store, issue)
                     })
@@ -284,7 +464,12 @@ impl Control {
             } => {
                 let session = caller(&live, &sender)?;
                 let folder = project_store::spell(&session.cwd)?;
-                let workflow = self.workflow_of(&folder).await?;
+                let workflow = self
+                    .with_store(&folder, false, |store| {
+                        store.workflow_for_issue(number).map_err(refusal)
+                    })
+                    .await?
+                    .with_context(|| format!("Issue #{number} not found"))?;
                 let change = Move {
                     to: move_target(&workflow, &to)?,
                     note,
@@ -294,20 +479,31 @@ impl Control {
                 };
                 // A role guard sees the role the session acts in; root only
                 // when the session itself holds it (REQ-028).
-                let roles = {
+                let roles: Vec<String> = {
                     let book = self.roles.lock().await;
                     self.acting_role(&book, session)?
                         .map(str::to_owned)
                         .into_iter()
                         .collect()
                 };
-                let mover = Mover::new(Who::Session(session.name.clone()), roles);
+                let mover = Mover::new(Who::Session(session.session_id.clone()), roles.clone());
                 let roster = self.roster(&live, &folder).await?;
                 let at = now()?;
                 let shown = self
                     .with_store(&folder, false, |store| {
+                        let before = store.get(number).map_err(refusal)?;
+                        let context = delivery_context(
+                            &before,
+                            crate::delivery::Actor::Session {
+                                id: sender.clone(),
+                                name: session.name.clone(),
+                                roles,
+                            },
+                            &live,
+                            &folder,
+                        );
                         let issue = store
-                            .move_issue_in(number, change, mover, at, None, &roster)
+                            .move_issue_with_delivery(number, change, mover, at, &roster, &context)
                             .map_err(refusal)?;
                         view(store, issue)
                     })
@@ -318,7 +514,7 @@ impl Control {
             Request::ListIssues {
                 sender,
                 state: wanted,
-                owner,
+                assigned,
                 blocked,
                 include_closed,
                 query,
@@ -339,10 +535,11 @@ impl Control {
                                 .find(|s| s.as_str() == text)
                                 .map(ReleaseState::id)
                                 .with_context(|| format!("Unknown release state {text}")),
-                            _ => state(&workflow, text),
+                            _ => StateId::parse(text)
+                                .with_context(|| format!("Invalid state id {text}")),
                         })
                         .transpose()?,
-                    owner,
+                    assigned: assigned_filter(assigned, &live, &folder)?,
                     blocked,
                     include_closed,
                     kind,
@@ -356,7 +553,7 @@ impl Control {
                 let (rows, releases) = self
                     .with_store(&folder, false, |store| {
                         let releases = if kind.is_none() {
-                            ReleaseRow::all(&workflow, &store.all().map_err(refusal)?, false)
+                            release_rows(store, &workflow, &store.all().map_err(refusal)?, false)?
                         } else {
                             Vec::new()
                         };
@@ -369,11 +566,14 @@ impl Control {
                                 .collect::<Vec<_>>(),
                             None => {
                                 let all = store.all().map_err(refusal)?;
-                                board::list(&workflow, &all, &filter)
-                                    .into_iter()
-                                    .take(limit)
-                                    .map(|(i, blocked)| IssueRow::new(i, blocked, None))
-                                    .collect()
+                                let snapshots = store.workflow_snapshots().map_err(refusal)?;
+                                board::list_with(&all, &filter, &|i| {
+                                    snapshots.get(&i.number).unwrap_or(&workflow)
+                                })
+                                .into_iter()
+                                .take(limit)
+                                .map(|(i, blocked)| IssueRow::new(i, blocked, None))
+                                .collect()
                             }
                         };
                         Ok((rows, releases))
@@ -407,7 +607,7 @@ impl Control {
                 project,
                 query,
                 state: states,
-                owner,
+                assigned,
                 requirement,
                 release,
                 sort,
@@ -418,9 +618,13 @@ impl Control {
                 let filter = RowFilter {
                     states: states
                         .iter()
-                        .map(|text| state(&workflow, text))
+                        .map(|text| {
+                            StateId::parse(text).with_context(|| format!("Invalid state id {text}"))
+                        })
                         .collect::<Result<_>>()?,
-                    owner: owner.as_deref().map(OwnerFilter::parse),
+                    assigned: assigned_filter(assigned, &live, &folder)?
+                        .as_deref()
+                        .map(AssignedFilter::parse),
                     requirement,
                     release: release.map(|r| (r != "-").then_some(r)),
                 };
@@ -438,9 +642,19 @@ impl Control {
                             .map(|q| store.ranked(q))
                             .transpose()
                             .map_err(refusal)?;
-                        let state_of = |n: u32| board::state_of(&all, n);
-                        let blocked =
-                            |i: &crate::issues::Issue| board::is_blocked(&workflow, i, &state_of);
+                        let snapshots = store.workflow_snapshots().map_err(refusal)?;
+                        for id in &filter.states {
+                            anyhow::ensure!(
+                                workflow.state(id).is_some()
+                                    || snapshots.values().any(|pinned| pinned.state(id).is_some()),
+                                "Unknown state {id}"
+                            );
+                        }
+                        let blocked = |i: &crate::issues::Issue| {
+                            board::is_blocked_with(i, &all, &|other| {
+                                snapshots.get(&other.number).unwrap_or(&workflow)
+                            })
+                        };
                         Ok(rows::select(
                             &workflow,
                             &all,
@@ -451,13 +665,18 @@ impl Control {
                             &blocked,
                         ))
                     })
-                    .await?
-                    .unwrap_or(RowsPage {
-                        rows: Vec::new(),
-                        total: 0,
-                        page: 0,
-                        pages: 1,
-                    });
+                    .await?;
+                if found.is_none() {
+                    for id in &filter.states {
+                        state(&workflow, id.as_str())?;
+                    }
+                }
+                let found = found.unwrap_or(RowsPage {
+                    rows: Vec::new(),
+                    total: 0,
+                    page: 0,
+                    pages: 1,
+                });
                 Ok(Reply::IssueRows {
                     rows: found.rows,
                     total: found.total,
@@ -524,7 +743,12 @@ impl Control {
                     "{} no longer exists; its issues are read-only",
                     folder.display()
                 );
-                let workflow = self.workflow_of(&folder).await?;
+                let workflow = self
+                    .with_store(&folder, false, |store| {
+                        store.workflow_for_issue(number).map_err(refusal)
+                    })
+                    .await?
+                    .with_context(|| format!("Issue #{number} not found"))?;
                 let change = Move {
                     to: move_target(&workflow, &to)?,
                     note,
@@ -532,12 +756,26 @@ impl Control {
                     evidence,
                     commit,
                 };
+                let assign = crate::issues::fields::Assignees {
+                    assigned: assign
+                        .assigned
+                        .map(|value| assigned_session(value, &live, &folder))
+                        .transpose()?,
+                };
                 // The rules bind the user's moves too (REQ-048 A-1, D-11).
                 let roster = self.roster(&live, &folder).await?;
                 let at = now()?;
                 let moved = self
                     .with_store(&folder, false, |store| {
-                        match store.user_move_in(number, change, at, version, &assign, &roster) {
+                        let resolve = |next: &crate::issues::Issue| {
+                            delivery_context(next, crate::delivery::Actor::Admin, &live, &folder)
+                        };
+                        let context = crate::issues::store::UserMoveContext {
+                            assign: &assign,
+                            roster: &roster,
+                            delivery: Some(&resolve),
+                        };
+                        match store.user_move_in_context(number, change, at, version, context) {
                             Ok(issue) => Ok(Ok(view(store, issue)?)),
                             Err(conflict @ Refusal::Conflict { .. }) => {
                                 Ok(Err(conflict.to_string()))
@@ -604,6 +842,24 @@ impl Control {
                     },
                 )
             }
+            Request::UserUpdatePlaybook {
+                project,
+                number,
+                operation,
+                note,
+            } => {
+                let folder = project_store::spell(&project)?;
+                anyhow::ensure!(folder.is_dir(), "Project no longer exists");
+                self.update_delivery(
+                    &folder,
+                    number,
+                    operation,
+                    crate::delivery::Actor::Admin,
+                    note,
+                    &live,
+                )
+                .await
+            }
             Request::UserSaveWorkflow {
                 project,
                 version,
@@ -664,6 +920,30 @@ impl Control {
         }
     }
 
+    async fn update_delivery(
+        &self,
+        folder: &Path,
+        number: u32,
+        operation: crate::delivery::Operation,
+        actor: crate::delivery::Actor,
+        note: String,
+        live: &[Session],
+    ) -> Result<Reply> {
+        let at = now()?;
+        let shown = self
+            .with_store(folder, false, |store| {
+                let issue = store.get(number).map_err(refusal)?;
+                let context = delivery_context(&issue, actor, live, folder);
+                let next = store
+                    .update_playbook(number, &operation, &context, &note, at)
+                    .map_err(refusal)?;
+                view(store, next)
+            })
+            .await?
+            .with_context(|| format!("Issue #{number} not found"))?;
+        Ok(Reply::IssueShown { issue: shown })
+    }
+
     /// The live parent sessions of `folder`, each with the role it acts in,
     /// as assignment rules see them (REQ-048 A-1): root only for the session
     /// that holds it.
@@ -672,7 +952,7 @@ impl Control {
         let sessions = project_sessions(live, folder)
             .map(|s| {
                 Ok((
-                    s.name.clone(),
+                    s.session_id.clone(),
                     self.acting_role(&book, s)?.map(str::to_owned),
                 ))
             })
@@ -731,6 +1011,7 @@ impl Control {
                         store.workflow().map_err(refusal)?,
                         store.all().map_err(refusal)?,
                         store.goal().map_err(refusal)?,
+                        store.workflow_snapshots().map_err(refusal)?,
                     ))
                 })
                 .await;
@@ -738,7 +1019,9 @@ impl Control {
                 Ok(found) => {
                     read.insert(
                         folder.clone(),
-                        found.unwrap_or_else(|| (default_workflow(), Vec::new(), None)),
+                        found.unwrap_or_else(|| {
+                            (default_workflow(), Vec::new(), None, BTreeMap::new())
+                        }),
                     );
                 }
                 Err(e) => eprintln!("Working-on of {} is not shown: {e:#}", folder.display()),
@@ -746,10 +1029,14 @@ impl Control {
         }
         let book = self.roles.lock().await;
         for (session, folder) in sessions.iter_mut().zip(&folders) {
-            let Some((workflow, all, goal)) = folder.as_ref().and_then(|f| read.get(f)) else {
+            let Some((workflow, all, goal, snapshots)) = folder.as_ref().and_then(|f| read.get(f))
+            else {
                 continue;
             };
-            session.working_on = working::working_on(workflow, all, &session.name, goal.as_deref());
+            session.working_on =
+                working::working_on_with(all, &session.session_id, goal.as_deref(), &|i| {
+                    snapshots.get(&i.number).unwrap_or(workflow)
+                });
             let live_here = session.host.is_none() && session.pid != 0;
             let coordinates = match self.acting_role(&book, session) {
                 Ok(role) => working::is_exempt(role),
@@ -862,23 +1149,53 @@ impl Control {
         let folder = project_store::spell(project)?;
         let projects = self.board_projects(&folder);
         let read_only = !folder.is_dir();
+        let live = self.live.borrow().clone();
         let roster = if read_only {
             Roster::default()
         } else {
-            let live = self.live.borrow().clone();
             self.roster(&live, &folder).await?
         };
-        let (workflow, all, goal) = self
+        let displayed_roster = project_sessions(&live, &folder)
+            .filter(|session| roster.is_live(&session.session_id))
+            .map(|session| RosterEntry {
+                name: session.name.clone(),
+                role: roster.role(&session.session_id).map(str::to_owned),
+            })
+            .collect();
+        let (workflow, all, goal, snapshots, releases) = self
             .with_store(&folder, false, |store| {
                 Ok((
                     store.workflow().map_err(refusal)?,
                     store.all().map_err(refusal)?,
                     store.goal().map_err(refusal)?,
+                    store.workflow_snapshots().map_err(refusal)?,
+                    release_rows(
+                        store,
+                        &store.workflow().map_err(refusal)?,
+                        &store.all().map_err(refusal)?,
+                        include_closed,
+                    )?,
                 ))
             })
             .await?
-            .unwrap_or_else(|| (default_workflow(), Vec::new(), None));
-        let state_of = |n: u32| board::state_of(&all, n);
+            .unwrap_or_else(|| {
+                (
+                    default_workflow(),
+                    Vec::new(),
+                    None,
+                    BTreeMap::new(),
+                    Vec::new(),
+                )
+            });
+        let workflow_for = |i: &crate::issues::Issue| snapshots.get(&i.number).unwrap_or(&workflow);
+        let mut states = StateView::all(&workflow);
+        for snapshot in snapshots.values() {
+            for state in StateView::all(snapshot) {
+                if !states.iter().any(|s| s.id == state.id) {
+                    states.push(state);
+                }
+            }
+        }
         let filter = Filter {
             include_closed,
             ..Filter::default()
@@ -893,9 +1210,9 @@ impl Control {
                     .as_ref()
                     .is_none_or(|r| i.release.as_ref() == Some(r))
             })
-            .map(|i| (i, board::is_blocked(&workflow, i, &state_of)))
-            .filter(|(i, _)| filter.include_closed || !workflow.is_final(&i.state))
-            .map(|(i, blocked)| Card::new(&workflow, i, blocked, read_only))
+            .map(|i| (i, board::is_blocked_with(i, &all, &workflow_for)))
+            .filter(|(i, _)| filter.include_closed || !workflow_for(i).is_final(&i.state))
+            .map(|(i, blocked)| Card::new(workflow_for(i), i, blocked, read_only))
             .collect();
         cards.sort_by_key(|c| (c.priority, c.number));
         Ok(Reply::IssueBoard {
@@ -905,12 +1222,12 @@ impl Control {
                 revision: all.iter().map(|i| i.version()).sum(),
                 closed_count: all
                     .iter()
-                    .filter(|i| i.kind == Kind::Issue && workflow.is_final(&i.state))
+                    .filter(|i| i.kind == Kind::Issue && workflow_for(i).is_final(&i.state))
                     .count(),
                 cards,
-                states: StateView::all(&workflow),
-                roster: RosterEntry::all(&roster),
-                releases: ReleaseRow::all(&workflow, &all, include_closed),
+                states,
+                roster: displayed_roster,
+                releases,
                 goal,
             },
         })
@@ -975,6 +1292,7 @@ fn workflow_reply(
         );
     }
     Reply::Workflow {
+        default_workflow: default_workflow(),
         workflow: saved.workflow,
         version: saved.version,
         default: saved.default,
@@ -987,6 +1305,54 @@ fn workflow_reply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /* REQ-060: names resolve exactly once to stable IDs; query filters use
+    the same identity and never bind an ambiguous reused display name. */
+    #[test]
+    fn assigned_selectors_and_filters_resolve_exact_project_identity() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = project_store::spell(folder.path()).unwrap();
+        let id = "codex:00000000-0000-4000-8000-000000000001";
+        let session: Session = serde_json::from_value(serde_json::json!({
+            "session_id":id,"agent":"codex","project":"fixture","cwd":path,
+            "name":"developer1","status":"open","kind":"session"
+        }))
+        .unwrap();
+        let live = vec![session.clone()];
+        assert_eq!(
+            assigned_session(Some("developer1".into()), &live, &path)
+                .unwrap()
+                .as_deref(),
+            Some(id)
+        );
+        assert_eq!(
+            assigned_filter(Some("developer1".into()), &live, &path)
+                .unwrap()
+                .as_deref(),
+            Some(id)
+        );
+        assert_eq!(
+            assigned_filter(Some(id.into()), &[], &path)
+                .unwrap()
+                .as_deref(),
+            Some(id)
+        );
+        assert!(assigned_session(Some(id.into()), &[], &path).is_err());
+        let mut reused = session.clone();
+        reused.session_id = "codex:00000000-0000-4000-8000-000000000002".into();
+        assert!(assigned_session(Some("developer1".into()), &[session, reused], &path).is_err());
+        assert_eq!(
+            assigned_filter(Some("-".into()), &[], &path)
+                .unwrap()
+                .as_deref(),
+            Some("-")
+        );
+        assert!(assigned_filter(Some(String::new()), &[], &path).is_err());
+        assert_eq!(
+            assigned_session(Some(String::new()), &[], &path).unwrap(),
+            None
+        );
+    }
 
     /* REQ-043: a database locked by another program when the bridge first
     opens it refuses that call as locked and is opened on the next call; a

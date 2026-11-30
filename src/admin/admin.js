@@ -1099,7 +1099,10 @@ function renderSessionActions(known) {
   const local = party?.session && !party.session.host && party.session.agent !== "user";
   $("spawn-open").hidden = !project;
   if (!project) $("spawn-form").hidden = true;
-  $("close-session").hidden = !local;
+  // REQ-057: nothing closes the session that holds root. holdsRoot, like
+  // setRestartButton, comes from restart.js, loaded after this file: both
+  // are deferred, and renders start on DOMContentLoaded, after both ran.
+  $("close-session").hidden = !local || holdsRoot(party.session);
   // REQ-049: offered from the session's view (restart.js).
   setRestartButton($("restart-session"), local ? party.session : null, () => $("composer-hint"));
   const chat = selected?.kind === "dm" || selected?.kind === "channel";
@@ -1741,7 +1744,8 @@ function viewState(tab) {
   const state = Views.emptyState(tab);
   if (tab === "issues") {
     state.project = boardFolder();
-    state.filters.owner = boardOwner === NO_OWNER ? "-" : boardOwner || null;
+    state.filters.assigned = boardOwner === NO_OWNER ? "-" : boardOwner || null;
+    state.filters.release = boardRelease || null;
     state.sel = openCard ? `#${openCard.number}` : issueMissing;
     // A-1: the List's view, query, filters and sort (issues-list.js).
     listViewState(state);
@@ -1827,7 +1831,8 @@ function applyView(state, how) {
   const project = state.project ?? boardFolder();
   if (state.tab === "issues") {
     if (project && project !== boardFolder()) chooseBoardFolder(project);
-    boardOwner = state.filters.owner === "-" ? NO_OWNER : state.filters.owner ?? "";
+    boardOwner = state.filters.assigned === "-" ? NO_OWNER : state.filters.assigned ?? "";
+    boardRelease = state.filters.release ?? "";
     $("issues-owner").dataset.key = "";
     applyListView(state);
     if ($("tab-issues").hidden) showTab("issues", "none");
@@ -1944,6 +1949,11 @@ function renderProjects() {
     masterSelect.addEventListener("change", () => setMaster(project.project, masterSelect.value || null));
     masterBox.append(masterSelect);
     head.append(masterBox);
+    const configure = element("button", "button button--quiet button--small", "Configure workflow");
+    configure.type = "button";
+    configure.dataset.qa = "project-workflow";
+    configure.addEventListener("click", () => { openProjectWorkflow(project.dir).catch(showError); });
+    head.append(configure);
     // Twin folders share the channel of their name, and so one master.
     const twins = projectViews.filter((p) => p.project === project.project && p.dir !== project.dir);
     if (twins.length) {
@@ -1968,11 +1978,18 @@ function renderProjects() {
       if (s.name === project.master) name.append(badge(masterWord.toLowerCase(), "master"));
       row.append(name, cell(s.agent), cell(s.status));
       const actions = document.createElement("td");
-      const close = element("button", "button button--danger schedule__action", "Close");
-      close.type = "button";
-      close.dataset.qa = "project-close";
-      close.addEventListener("click", () => closeFromProjects(s));
-      actions.append(restartRowButton(s), close);
+      if (holdsRoot(s)) {
+        // REQ-057: no Close or Restart for the session that holds root.
+        const held = element("span", "project__held", "Holds root: the bridge does not close or restart it");
+        held.dataset.qa = "project-holds-root";
+        actions.append(held);
+      } else {
+        const close = element("button", "button button--danger schedule__action", "Close");
+        close.type = "button";
+        close.dataset.qa = "project-close";
+        close.addEventListener("click", () => closeFromProjects(s));
+        actions.append(restartRowButton(s), close);
+      }
       row.append(actions);
       body.append(row);
     }
@@ -3381,6 +3398,8 @@ document.addEventListener("DOMContentLoaded", () => {
 const BOARD_KEY = "session-bridge-board-project";
 let board = null;
 let boardBusy = false;
+let boardRevision = 0;
+let releaseCatalog = [];
 let shownBoard = "";
 let closedOpen = false;
 // The card whose dialog is open: { folder, number, view }.
@@ -3401,7 +3420,20 @@ function boardFolder() {
   return chosenBoard ?? projectViews[0]?.dir ?? null;
 }
 function chooseBoardFolder(folder) {
+  if (folder !== boardFolder()) {
+    boardRevision++;
+    listAsked++;
+    board = null;
+    listReply = null;
+    shownBoard = "";
+    shownListTable = "";
+    $("issues-board")?.replaceChildren();
+    releaseCatalog = [];
+    boardOwner = "";
+    boardRelease = "";
+  }
   chosenBoard = folder;
+  if (typeof renderList === "function" && $("issues-table")) renderList();
   try {
     localStorage.setItem(BOARD_KEY, folder);
   } catch {
@@ -3451,15 +3483,25 @@ function renderProjectPicker(select, projects, onChange) {
 async function refreshIssues(force = false) {
   if (boardBusy || $("tab-issues").hidden) return;
   boardBusy = true;
+  const startedRevision = boardRevision;
+  let requestProject = boardFolder();
   try {
     if (!boardFolder()) projectViews = (await call({ method: "projects" })).projects;
     const folder = boardFolder();
+    requestProject = folder;
     if (!folder) {
       board = null;
       renderBoard();
       return;
     }
-    board = await call({ method: "issues", project: folder, include_closed: closedOpen });
+    const revision = boardRevision;
+    const reply = await call({ method: "issues", project: folder, include_closed: closedOpen });
+    if (revision !== boardRevision || folder !== boardFolder()) return;
+    board = reply;
+    const catalog = closedOpen ? reply : await call({ method: "issues", project: folder, include_closed: true });
+    if (revision !== boardRevision || folder !== boardFolder()) return;
+    if (catalog.releases !== undefined && !Array.isArray(catalog.releases)) throw new Error("Invalid release catalog response");
+    releaseCatalog = catalog.releases ?? [];
     renderBoard(force);
     restorePendingScroll();
     syncClosedLink();
@@ -3474,9 +3516,10 @@ async function refreshIssues(force = false) {
       await loadIssue(openCard.folder, openCard.number);
     }
   } catch (error) {
-    showError(error);
+    if (startedRevision === boardRevision && requestProject === boardFolder()) showError(error);
   } finally {
     boardBusy = false;
+    if (startedRevision !== boardRevision) refreshIssues(true);
   }
 }
 
@@ -3504,31 +3547,44 @@ function reqChip(folder, id) {
 // its chat. A name no live session in the board's folder holds is marked
 // ended and opens nothing: an ended session's conversation is not shown
 // (REQ-038, renderChat).
-const ASSIGNED = [["owner", "O"], ["reviewer", "R"], ["qa_owner", "QA"]];
-const ASSIGNED_ROLE = { O: "Owner", R: "Reviewer", QA: "QA owner" };
-let boardOwner = ""; // "" everyone, NO_OWNER, or a session name
+let boardOwner = ""; // "" everyone, NO_OWNER, or a session ID
+let boardRelease = "";
 const NO_OWNER = ":none";
 
 // The live session `name` in the board's folder, if any: by folder only, so
 // a twin project's session of the same name is not taken for it.
-function boardSession(name) {
-  return sessions.find((s) => s.name === name && !s.host && s.cwd === board?.project) ?? null;
+function boardSession(id) {
+  return Views.assignedSession(sessions, board?.project, id);
 }
 
-function assigneeChip(role, name) {
-  const session = boardSession(name);
+function sessionRole(session) {
+  if (!session || sessions.filter((s) => s.name === session.name).length !== 1) return null;
+  return roleBook.assignments[session.name] ?? null;
+}
+
+function assignedLabel(id) {
+  const session = boardSession(id);
+  if (!session) return `${id} (unavailable)`;
+  const role = sessionRole(session);
+  return `${session.name} (${role || "role unknown"})`;
+}
+
+function assigneeChip(_role, assigned) {
+  const session = boardSession(assigned);
+  const name = session?.name ?? assigned;
+  const role = sessionRole(session);
   const state = !session ? "ended" : session.waiting_for ? "asking" : "live";
-  const said = { live: "live", asking: `waiting for your answer: ${session?.waiting_for}`, ended: "ended" }[state];
+  const said = { live: "live", asking: `waiting for your answer: ${session?.waiting_for}`, ended: "unavailable" }[state];
   const chip = element(session ? "button" : "span", `assignee assignee--${state}`);
-  chip.dataset.qa = `assignee:${role}`;
+  chip.dataset.qa = "assignee:assigned";
   chip.dataset.state = state;
-  chip.title = `${ASSIGNED_ROLE[role]} ${name}, ${said}${session ? ": open the chat" : ""}`;
+  chip.title = `Assigned ${name}, ${role || "role unknown"}, ${said}${session ? ": open the chat" : ""}`;
   // The project's prefix is the same on every chip of the board: dropped.
   const project = board?.projects?.find((p) => p.folder === board.project)?.name;
   const short = project && name.startsWith(`${project}-`) && name.length > project.length + 1 ? name.slice(project.length + 1) : name;
-  const letter = element("span", "assignee__role", role);
+  const letter = element("span", "assignee__role", role || "?");
   letter.setAttribute("aria-hidden", "true");
-  chip.append(letter, element("span", "visually-hidden", `${ASSIGNED_ROLE[role]} `), element("span", "assignee__name", short), element("span", "visually-hidden", `${short === name ? "" : ` (${name})`}, ${said}`));
+  chip.append(letter, element("span", "visually-hidden", "Assigned "), element("span", "assignee__name", short), element("span", "visually-hidden", `${short === name ? "" : ` (${name})`}, ${role || "role unknown"}, ${said}`));
   if (session) {
     chip.type = "button";
     chip.addEventListener("click", () => {
@@ -3542,13 +3598,12 @@ function assigneeChip(role, name) {
 function issueCard(card) {
   const meta = [];
   if (card.blocked) meta.push(badge(blockerText(card), "blocked"));
-  const assigned = ASSIGNED.filter(([field]) => card[field]);
-  if (!card.owner) meta.push(element("span", "issue__owner", "no owner"));
+  if (!card.assigned) meta.push(element("span", "issue__owner", "unassigned"));
   // Together, wrapping only when the lane is too narrow; the full name is
   // in the tooltip and read out.
-  if (assigned.length) {
+  if (card.assigned) {
     const li = element("li", "issue__assignees");
-    li.append(...assigned.map(([field, role]) => assigneeChip(role, card[field])));
+    li.append(assigneeChip(null, card.assigned));
     meta.push(li);
   }
   for (const id of card.requirements) meta.push(reqChip(board.project, id));
@@ -3567,9 +3622,9 @@ function issueCard(card) {
 
 function renderBoard(force = false) {
   // The chips follow the sessions' live states (#19).
-  const names = new Set((board?.cards ?? []).flatMap((c) => ASSIGNED.map(([field]) => c[field]).filter(Boolean)));
+  const names = new Set((board?.cards ?? []).map((c) => c.assigned).filter(Boolean));
   const live = [...names].map((name) => { const s = boardSession(name); return [name, s?.session_id, s?.waiting_for]; });
-  const key = JSON.stringify([board, closedOpen, boardOwner, live]);
+  const key = JSON.stringify([board, closedOpen, boardOwner, boardRelease, live, roleBook.assignments]);
   if (!force && key === shownBoard) return;
   shownBoard = key;
   const projects = board?.projects ?? [];
@@ -3621,7 +3676,7 @@ function renderBoard(force = false) {
 }
 
 function ownerMatches(card) {
-  return !boardOwner || (boardOwner === NO_OWNER ? !card.owner : card.owner === boardOwner);
+  return Views.issueMatches(card, boardOwner === NO_OWNER ? "-" : boardOwner, boardRelease);
 }
 
 // The owner filter under the project picker (#19): everyone, each owner of
@@ -3629,13 +3684,16 @@ function ownerMatches(card) {
 // everyone.
 function renderOwnerFilter() {
   const select = $("issues-owner");
-  const owners = [...new Set((board?.cards ?? []).map((c) => c.owner).filter(Boolean))].sort((a, b) => a.localeCompare(b));
-  if (boardOwner && boardOwner !== NO_OWNER && !owners.includes(boardOwner)) boardOwner = "";
-  const key = JSON.stringify([owners, boardOwner]);
+  const owners = [...new Set([...(board?.cards ?? []).map((c) => c.assigned), ...sessions.filter((s) => !s.host && s.cwd === board?.project).map((s) => s.session_id), boardOwner === NO_OWNER ? null : boardOwner].filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const key = JSON.stringify([owners, boardOwner, releaseCatalog, boardRelease, sessions, roleBook.assignments]);
   if (select.dataset.key === key) return;
   select.dataset.key = key;
-  select.replaceChildren(new Option("Every owner", ""), ...owners.map((o) => new Option(o, o)), new Option("No owner", NO_OWNER));
+  select.replaceChildren(new Option("Everyone", ""), ...owners.map((o) => new Option(assignedLabel(o), o)), new Option("Unassigned", NO_OWNER));
   select.value = boardOwner;
+  const releases = [...new Set([...releaseCatalog.map((r) => r.version), boardRelease].filter((r) => r && r !== "-"))].sort();
+  const releaseSelect = $("issues-release");
+  releaseSelect.replaceChildren(new Option("All releases", ""), ...releases.map((r) => new Option(r, r)), new Option("No release", "-"));
+  releaseSelect.value = boardRelease;
 }
 
 function renderIssuesNav() {
@@ -3658,6 +3716,7 @@ function renderIssuesNav() {
   });
   // The List (A-1) has its own filter bar, owner included.
   $("issues-owner").closest("label").hidden = issuesView === "list";
+  $("issues-release").closest("label").hidden = issuesView === "list";
   const workflowItem = { key: "workflow", label: "Workflow", sub: wfReply ? (wfReply.default ? "default" : `version ${wfReply.version}`) : "states and moves", pane: "workflow", open: () => refreshWorkflow(true) };
   if (issuesView === "list") {
     renderNav("issues", [
@@ -3801,9 +3860,8 @@ function renderIssueDialog() {
     dd.append(value);
     facts.append(dd);
   };
-  fact("Owner", view.owner ?? "none");
-  fact("Reviewer", view.reviewer ?? "none");
-  fact("QA owner", view.qa_owner ?? "none");
+  fact("Assigned", view.assigned ? assigneeChip(null, view.assigned) : "unassigned");
+  fact("Release", view.release ?? "none");
   fact("Next step", view.next_step || "none");
   fact("Priority", String(view.priority));
   body.push(facts);
@@ -3839,12 +3897,129 @@ function renderIssueDialog() {
   Views.detail($("issue-detail"), {
     title: view.title,
     badges: [state],
-    sections: [{ nodes: body }, { heading: "Requirements", nodes: [linked] }, { heading: "Acceptance criteria", nodes: [criteria] }, { heading: "History", nodes: [changes] }],
+    sections: [{ nodes: body }, ...(view.playbook ? [{ heading: "Delivery playbook", nodes: [renderPlaybook(view, missing)] }] : []), { heading: "Requirements", nodes: [linked] }, { heading: "Acceptance criteria", nodes: [criteria] }, { heading: "History", nodes: [changes] }],
     actions: [moveForm()],
     onBack: Views.openedByLink() ? () => history.back() : null,
     onClose: issueClosed,
   });
   renderMoveForm();
+}
+
+// REQ-059: persisted evidence is shown independently of message delivery.
+function renderPlaybook(view, readOnly) {
+  const book = view.playbook;
+  const panel = element("div", "playbook");
+  panel.dataset.qa = "issue-playbook";
+  panel.append(element("p", null, `Configuration ${book.configuration_version}; playbook ${book.version}; source ${book.source_revision ?? "not set"}.`));
+  if (view.export_warning) panel.append(element("p", "field__problem", view.export_warning));
+  const steps = element("ol", "playbook__steps");
+  for (const step of book.steps) {
+    const definition = book.configuration.delivery.find((item) => item.id === step.id);
+    const ready = view.ready_steps?.includes(step.id);
+    const item = element("li", "playbook__step");
+    item.append(element("strong", null, definition?.label ?? step.id), `: ${step.execution.state}${ready ? " (ready)" : ""}`);
+    if (definition) item.append(element("span", "playbook__detail", `Stage ${definition.state}; target ${definition.assignee}: ${view[definition.assignee] ?? "unassigned"}${definition.required ? "; required" : "; optional"}`));
+    if (step.approval_hold) item.append(element("span", "playbook__detail", `Approval hold: ${step.approval_hold}`));
+    if (step.execution.actor) item.append(element("span", "playbook__detail", `Running attempt ${step.execution.attempt_version}, agent ${step.execution.actor}`));
+    if (step.execution.evidence || step.execution.reason) item.append(element("span", "playbook__detail", step.execution.evidence ?? step.execution.reason));
+    steps.append(item);
+  }
+  panel.append(steps);
+  if (view.handoffs?.length) {
+    panel.append(element("h4", "wf__subtitle", "Targeted handoffs"));
+    const handoffs = element("ol", "playbook__steps");
+    for (const handoff of view.handoffs) {
+      const labels = {
+        unresolved: "Missing assigned agent",
+        pending: "Waiting to send",
+        dispatching: "Sending; delivery not yet confirmed",
+        superseded: "Superseded; will not send",
+        sent: "Submitted; not work completion",
+        uncertain: "Inspect delivery; do not resend",
+      };
+      const item = element("li", "playbook__handoff");
+      item.dataset.qa = `playbook-handoff:${handoff.id}`;
+      item.append(element("strong", null, handoff.step), `: ${labels[handoff.state] ?? handoff.state}`);
+      item.append(element("span", "playbook__detail", `Target: ${handoff.target || "Missing assigned agent"}; sender: ${handoff.sender}`));
+      item.append(element("span", "playbook__detail", `Generation ${handoff.generation}; configuration ${handoff.configuration_version}; source ${handoff.source_revision}`));
+      if (handoff.message_id) item.append(element("span", "playbook__detail", `Message: ${handoff.message_id}`));
+      handoffs.append(item);
+    }
+    panel.append(handoffs);
+  }
+  const events = element("details", "playbook__events");
+  events.append(element("summary", null, `Execution history (${book.events.length})`));
+  const history = element("ol", "playbook__history");
+  for (const event of book.events) history.append(element("li", null, `v${event.version}: ${event.actor} - ${event.action}: ${event.note}`));
+  events.append(history);
+  panel.append(events);
+  if (!readOnly) panel.append(playbookRecoveryForm(view));
+  return panel;
+}
+
+function playbookRecoveryForm(view) {
+  const book = view.playbook;
+  const folder = openCard.folder;
+  const form = element("form", "playbook__form");
+  form.setAttribute("aria-label", "Update delivery playbook");
+  const action = document.createElement("select");
+  action.name = "action";
+  action.append(new Option("Set source revision", "set_revision"), new Option("Release approval hold", "release_hold"), new Option("Interrupt running attempt", "interrupt"), new Option("Retry failed or blocked step", "retry"), new Option("Skip optional step", "skip"), new Option("Adopt current project workflow", "adopt"));
+  const step = document.createElement("select");
+  step.name = "step";
+  step.append(...book.steps.map((item) => new Option(item.id, item.id)));
+  const stepField = workflowField("Step", step);
+  const revision = document.createElement("input");
+  revision.name = "revision";
+  revision.maxLength = 200;
+  revision.value = book.source_revision ?? "";
+  const revisionField = workflowField("Source revision", revision);
+  const note = document.createElement("textarea");
+  note.name = "note";
+  note.required = true;
+  note.maxLength = 4000;
+  note.rows = 2;
+  const status = element("p", "field__problem");
+  status.setAttribute("role", "status");
+  const submit = element("button", "button button--small", "Apply update");
+  submit.type = "submit";
+  const showFields = () => {
+    stepField.hidden = ["set_revision", "adopt"].includes(action.value);
+    revisionField.hidden = action.value !== "set_revision";
+    revision.required = !revisionField.hidden;
+  };
+  action.addEventListener("change", showFields);
+  form.append(element("p", "schedule-form__hint", "Source changes and workflow adoption reset execution evidence but preserve approval holds. Interrupt records a stopped attempt; it does not stop the agent process."), workflowField("Action", action), stepField, revisionField, workflowField("Reason / note (required)", note), status, submit);
+  showFields();
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!form.reportValidity()) return;
+    submit.disabled = true;
+    status.textContent = "";
+    try {
+      const operation = { expected_version: book.version, action: action.value };
+      if (action.value === "set_revision") operation.revision = revision.value;
+      else if (action.value === "adopt") {
+        const latest = await call({ method: "workflow", project: folder });
+        operation.configuration_version = latest.version;
+      } else {
+        operation.step = step.value;
+        if (["interrupt", "retry", "skip"].includes(action.value)) operation.reason = note.value;
+        if (action.value === "interrupt") {
+          const running = book.steps.find((item) => item.id === step.value)?.execution;
+          if (running?.state !== "running") throw new Error("Choose a running step to interrupt.");
+          operation.attempt_version = running.attempt_version;
+        }
+      }
+      await call({ method: "user_update_playbook", project: folder, number: view.number, operation, note: note.value });
+      if (openCard?.folder === folder && openCard.number === view.number) await loadIssue(folder, view.number);
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  return form;
 }
 
 // The Move menu (AC-23): only the allowed moves, each with what its guard
@@ -3916,12 +4091,12 @@ function renderMoveAssign(move) {
   const box = $("issue-move-assign");
   const rules = move.rules ?? [];
   box.hidden = rules.length === 0;
-  const roster = board?.roster ?? [];
+  const roster = sessions.filter((session) => !session.host && session.cwd === openCard.folder);
   // A redraw (the issue or the roster changed) keeps a choice still offered.
   const chosen = Object.fromEntries([...box.querySelectorAll("select")].map((s) => [s.dataset.field, s.value]));
   box.replaceChildren(...rules.map((rule) => {
     const current = openCard.view[rule.field] ?? "";
-    const fits = (s) => !rule.roles.length || rule.roles.includes(s.role);
+    const fits = (s) => !rule.roles.length || rule.roles.includes(sessionRole(s));
     const label = element("label", "schedule-form__field issue-move__assignee");
     label.dataset.qa = `issue-move-assign:${rule.field}`;
     const needs = rule.roles.length ? `holding ${rule.roles.join(" or ")}` : "any live session";
@@ -3929,12 +4104,11 @@ function renderMoveAssign(move) {
     const select = document.createElement("select");
     select.dataset.field = rule.field;
     select.dataset.current = current;
-    const options = roster.filter(fits).map((s) => new Option(`${s.name}${s.role ? ` (${s.role})` : ""}`, s.name));
-    if (current && !roster.some((s) => s.name === current && fits(s))) {
-      const live = roster.find((s) => s.name === current);
-      options.unshift(new Option(`${current} (${live ? (live.role ? `holds ${live.role}` : "no role") : "not live"})`, current));
+    const options = roster.filter(fits).map((s) => new Option(assignedLabel(s.session_id), s.session_id));
+    if (current && !roster.some((s) => s.session_id === current && fits(s))) {
+      options.unshift(new Option(`${assignedLabel(current)} (does not meet role)`, current));
     }
-    if (!current) options.unshift(new Option(options.length ? "Choose a session" : "No live session holds the role", ""));
+    options.unshift(new Option("Unassigned", ""));
     select.replaceChildren(...options);
     select.value = options.some((o) => o.value === chosen[rule.field]) ? chosen[rule.field] : current;
     label.append(select);
@@ -3945,7 +4119,7 @@ function renderMoveAssign(move) {
 function moveAssignments() {
   const assign = {};
   for (const select of $("issue-move-assign").querySelectorAll("select")) {
-    if (select.value && select.value !== select.dataset.current) assign[select.dataset.field] = select.value;
+    if (select.value !== select.dataset.current) assign[select.dataset.field] = select.value || null;
   }
   return assign;
 }
@@ -4033,6 +4207,7 @@ async function refreshWorkflow(force = false) {
     wfReply = await call({ method: "workflow", project: folder });
     $("wf-problem").textContent = "";
     renderWorkflowPane(force);
+    renderIssuesNav();
   } catch (error) {
     $("wf-problem").textContent = `The workflow could not be read: ${error.message}`;
   } finally {
@@ -4052,7 +4227,7 @@ function svgNode(name, attributes = {}, text) {
 // node (AC-11).
 function drawWorkflow(workflow, problems = { states: new Set(), transitions: new Set() }) {
   const drawn = Workflow.layout(workflow);
-  const svg = svgNode("svg", { xmlns: SVG_NS, viewBox: `0 0 ${drawn.width} ${drawn.height}`, width: drawn.width, height: drawn.height, role: "img", "aria-labelledby": "wf-svg-title wf-svg-desc", class: "wf-svg" });
+  const svg = svgNode("svg", { xmlns: SVG_NS, viewBox: `0 0 ${drawn.width} ${drawn.height}`, width: drawn.width, height: drawn.height, role: wfDraft ? "group" : "img", "aria-labelledby": "wf-svg-title wf-svg-desc", class: "wf-svg" });
   svg.append(
     svgNode("title", { id: "wf-svg-title" }, "Issue workflow"),
     svgNode("desc", { id: "wf-svg-desc" }, `${workflow.states.length} states and ${workflow.transitions.length} transitions; the list of moves names each.`),
@@ -4068,6 +4243,7 @@ function drawWorkflow(workflow, problems = { states: new Set(), transitions: new
     const kind = `wf-edge${e.back ? " wf-edge--back" : ""}${e.any ? " wf-edge--any" : ""}${problems.transitions.has(e.index) ? " wf-edge--error" : ""}`;
     const path = svgNode("path", { d: e.d, class: kind, "marker-end": "url(#wf-arrow)", "data-transition": e.index });
     path.append(svgNode("title", {}, `${e.from === Workflow.ANY_OPEN ? "any open state" : stateLabel(e.from)} to ${stateLabel(e.to)}${e.label ? `: ${e.label}` : ""}`));
+    if (wfDraft) makeWorkflowSelectable(path, { kind: "transition", index: e.index }, `Edit transition from ${e.from} to ${e.to}`);
     edges.append(path);
     if (e.label) labels.append(svgNode("text", { x: e.lx, y: e.ly, class: "wf-label", "text-anchor": "middle" }, e.label));
   }
@@ -4088,10 +4264,167 @@ function drawWorkflow(workflow, problems = { states: new Set(), transitions: new
     const text = svgNode("text", { x: n.x + n.w / 2, y: n.y + n.h / 2, class: "wf-node__label", "text-anchor": "middle", "dominant-baseline": "middle" });
     label.forEach((line, k) => text.append(svgNode("tspan", { x: n.x + n.w / 2, dy: k === 0 ? (label.length > 1 ? "-0.6em" : 0) : "1.2em" }, line)));
     group.append(text);
+    if (wfDraft && !n.pseudo) makeWorkflowSelectable(group, { kind: "state", index: workflow.states.findIndex((s) => s.id === n.id) }, `Edit stage ${n.label}`);
     nodes.append(group);
   }
   svg.append(edges, nodes, labels);
   return svg;
+}
+
+// REQ-059: SVG selection and native controls edit the same draft.
+function makeWorkflowSelectable(node, selection, label) {
+  node.setAttribute("role", "button");
+  node.setAttribute("tabindex", "0");
+  node.setAttribute("aria-label", label);
+  const selected = wfSelection?.kind === selection.kind && wfSelection.index === selection.index;
+  node.setAttribute("aria-pressed", String(selected));
+  node.classList.toggle("wf-selected", selected);
+  const choose = () => {
+    wfSelection = selection;
+    for (const item of $("wf-graph").querySelectorAll('[role="button"]')) {
+      item.setAttribute("aria-pressed", String(item === node));
+      item.classList.toggle("wf-selected", item === node);
+    }
+    renderWorkflowInspector();
+  };
+  node.addEventListener("click", choose);
+  node.addEventListener("keydown", (event) => {
+    if (!event.isComposing && ["Enter", " "].includes(event.key)) {
+      event.preventDefault();
+      choose();
+      $("wf-inspector").querySelector("input,select,button")?.focus();
+    }
+  });
+}
+
+function workflowField(label, control) {
+  const wrap = element("label", "wf-property");
+  if (control.type === "checkbox") wrap.append(control, ` ${label}`);
+  else wrap.append(element("span", "wf-property__label", label), control);
+  return wrap;
+}
+
+function workflowText(value, onChange, maxLength = 100) {
+  const input = document.createElement("input");
+  input.value = value ?? "";
+  input.maxLength = maxLength;
+  input.addEventListener("change", () => { onChange(input.value); changed(); });
+  return input;
+}
+
+function workflowFlag(value, onChange) {
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.checked = !!value;
+  input.addEventListener("change", () => { onChange(input.checked); changed(true); });
+  return input;
+}
+
+function renderWorkflowInspector() {
+  const panel = $("wf-inspector");
+  panel.hidden = !wfDraft;
+  panel.replaceChildren(element("h4", "wf__subtitle", "Properties"));
+  if (!wfDraft || !wfSelection) {
+    panel.append(element("p", "schedule-form__hint", "Select a stage block or an arrow. The tables below provide the same controls."));
+    return;
+  }
+  const selection = wfSelection;
+  if (selection.kind === "state") {
+    const state = wfDraft.states[selection.index];
+    if (!state) { wfSelection = null; renderWorkflowInspector(); return; }
+    panel.append(element("p", "wf-inspector__name", `Stage: ${state.id || "new"}`));
+    panel.append(workflowField("Label", workflowText(state.label, (value) => {
+      state.label = value;
+      renderDraftRows();
+    }, 40)));
+    panel.append(workflowField("Open", workflowFlag(state.open, (value) => { state.open = value; })));
+    panel.append(workflowField("Counts as work in progress", workflowFlag(state.wip !== false, (value) => { state.wip = value; })));
+    panel.append(workflowField("Release stage", workflowFlag(state.release, (value) => {
+      for (const item of wfDraft.states) item.release = item === state && value;
+    })));
+    panel.append(stateRules(state));
+    const to = document.createElement("select");
+    stateOptions(to, endpoint(wfDraft.states.find((item) => item !== state) ?? state), false);
+    const connect = element("button", "button button--small", "Connect stage");
+    connect.type = "button";
+    connect.addEventListener("click", () => {
+      wfDraft.transitions.push({ from: endpoint(state), to: to.value, guard: blankGuard() });
+      wfSelection = { kind: "transition", index: wfDraft.transitions.length - 1 };
+      changed(true);
+    });
+    panel.append(workflowField("Connect to", to), connect);
+    const add = element("button", "button button--quiet button--small", "Add delivery step here");
+    add.type = "button";
+    add.addEventListener("click", () => addDeliveryStep(endpoint(state)));
+    panel.append(add);
+  } else {
+    const transition = wfDraft.transitions[selection.index];
+    if (!transition) { wfSelection = null; renderWorkflowInspector(); return; }
+    const guard = transition.guard ?? (transition.guard = blankGuard());
+    panel.append(element("p", "wf-inspector__name", `Transition ${selection.index + 1}`));
+    for (const key of ["from", "to"]) {
+      const select = document.createElement("select");
+      stateOptions(select, transition[key], key === "from");
+      select.addEventListener("change", () => { transition[key] = select.value; changed(true); });
+      panel.append(workflowField(key === "from" ? "From" : "To", select));
+    }
+    const result = document.createElement("select");
+    result.append(new Option("No result required", ""), new Option("PASS", "pass"), new Option("NOT PASS", "not_pass"));
+    result.value = guard.result ?? "";
+    result.addEventListener("change", () => { guard.result = result.value || null; changed(true); });
+    panel.append(workflowField("Required result", result));
+    const note = document.createElement("select");
+    note.append(new Option("Note", "note"), new Option("Reason", "reason"));
+    note.value = guard.note_label ?? "note";
+    note.addEventListener("change", () => { guard.note_label = note.value; changed(true); });
+    panel.append(workflowField("Ask for", note));
+    panel.append(workflowField("Allowed roles (comma separated)", workflowText((guard.roles ?? []).join(", "), (value) => {
+      guard.roles = value.split(",").map((part) => part.trim()).filter(Boolean);
+      renderDraftRows();
+    }, 4000)));
+    for (const [key, label] of GUARD_FLAGS) panel.append(workflowField(label, workflowFlag(guard[key], (value) => { guard[key] = value; })));
+    const remove = element("button", "button button--danger button--small", "Remove connection");
+    remove.type = "button";
+    remove.addEventListener("click", () => { wfDraft.transitions.splice(selection.index, 1); wfSelection = null; changed(true); });
+    panel.append(remove);
+  }
+}
+
+function addDeliveryStep(state) {
+  let number = wfDraft.delivery.length + 1;
+  while (wfDraft.delivery.some((step) => step.id === `step-${number}`)) number++;
+  wfDraft.delivery.push({ id: `step-${number}`, label: "New check", state: state ?? endpoint(wfDraft.states.find((s) => s.open && !s.release && !s.start) ?? wfDraft.states[0] ?? { id: "" }), roles: [], depends_on: [], required: true, independent_of_owner: false, assignee: "owner" });
+  changed(true);
+  $("wf-delivery").querySelector("fieldset:last-child input")?.focus();
+}
+
+function renderDeliverySteps() {
+  $("wf-delivery").replaceChildren(...(wfDraft.delivery ?? []).map((step, index) => {
+    const box = element("fieldset", "wf-delivery__step");
+    box.dataset.qa = `wf-delivery:${index}`;
+    box.append(element("legend", null, `Step ${index + 1}`));
+    for (const [key, label, limit] of [["id", "Id", 32], ["label", "Label", 100]]) {
+      box.append(workflowField(label, workflowText(step[key], (value) => { step[key] = value; }, limit)));
+    }
+    const state = document.createElement("select");
+    stateOptions(state, step.state, false);
+    state.addEventListener("change", () => { step.state = state.value; changed(); });
+    const assignee = document.createElement("select");
+    assignee.append(...Workflow.ASSIGNEE_FIELDS.map(([value, label]) => new Option(label, value)));
+    assignee.value = step.assignee;
+    assignee.addEventListener("change", () => { step.assignee = assignee.value; changed(); });
+    box.append(workflowField("Stage", state), workflowField("Target agent assignment", assignee));
+    for (const [key, label] of [["roles", "Allowed roles (comma separated; empty allows any role)"], ["depends_on", "Prerequisite step ids (comma separated, same stage)"]]) {
+      box.append(workflowField(label, workflowText((step[key] ?? []).join(", "), (value) => { step[key] = value.split(",").map((part) => part.trim()).filter(Boolean); }, 4000)));
+    }
+    box.append(workflowField("Required for acceptance", workflowFlag(step.required !== false, (value) => { step.required = value; })));
+    box.append(workflowField("Must be independent of the issue owner", workflowFlag(step.independent_of_owner, (value) => { step.independent_of_owner = value; })));
+    const remove = element("button", "button button--quiet button--small", "Remove step");
+    remove.type = "button";
+    remove.addEventListener("click", () => { wfDraft.delivery.splice(index, 1); changed(true); });
+    box.append(remove);
+    return box;
+  }));
 }
 
 // The same moves as text: "Review to QA: PASS, evidence, not owner".
@@ -4115,6 +4448,19 @@ function workflowList(workflow) {
   })];
 }
 
+async function openProjectWorkflow(folder) {
+  if (wfDraft && board?.project !== folder) {
+    showError(new Error("Save or cancel the current workflow edits before switching projects."));
+    return;
+  }
+  chooseBoardFolder(folder);
+  board = await call({ method: "issues", project: folder, include_closed: closedOpen });
+  navSelection.issues = "workflow";
+  showTab("issues");
+  renderIssuesNav();
+  await refreshWorkflow(true);
+}
+
 function renderWorkflowPane(force = false) {
   if (!wfReply) return;
   const key = JSON.stringify([wfReply, board?.project]);
@@ -4124,6 +4470,7 @@ function renderWorkflowPane(force = false) {
   $("wf-title").textContent = project ? `Workflow of ${boardLabel(project, board.projects)}` : "Workflow";
   $("wf-version").textContent = wfReply.default ? "the default (REQ-043's steps)" : `version ${wfReply.version}`;
   $("wf-edit").hidden = !!project?.missing || !!wfDraft;
+  $("wf-default").hidden = !!project?.missing || !wfReply.default_workflow;
   // While editing, the graph and the list show the draft (renderDraft).
   if (wfDraft) return;
   // A stored workflow that no longer validates (the bridge logs it too):
@@ -4154,6 +4501,7 @@ let wfMoves = {};
 let wfTimer = null;
 let wfAsked = 0;
 let wfNewKeys = 0;
+let wfSelection = null;
 
 // A new state's transitions point at its draft-local key, not at its id,
 // so typing an id that passes through an existing one ("fix" on the way to
@@ -4163,17 +4511,7 @@ function endpoint(state) {
 }
 // The draft as the bridge and the graph take it: keys replaced by ids.
 function draftOut() {
-  const ids = new Map(wfDraft.states.filter((s) => s._key).map((s) => [s._key, s.id]));
-  const id = (end) => (ids.has(end) ? ids.get(end) : end);
-  return {
-    states: wfDraft.states.map(({ id, label, start, open, rules, release }) => ({
-      id, label, start, open,
-      // A-1: omitted when empty, as the bridge writes them.
-      ...(rules?.length ? { rules: rules.map((r) => ({ field: r.field, roles: [...r.roles] })) } : {}),
-      ...(release ? { release: true } : {}),
-    })),
-    transitions: wfDraft.transitions.map((t) => ({ from: id(t.from), to: id(t.to), guard: t.guard })),
-  };
+  return Workflow.toConfiguration(wfDraft);
 }
 const GUARD_FLAGS = [["criteria", "criteria"], ["owner", "owner"], ["not_owner", "not owner"], ["evidence", "evidence"], ["commit", "commit"]];
 
@@ -4184,6 +4522,8 @@ function blankGuard() {
 function startEditing() {
   if (!wfReply) return;
   wfDraft = JSON.parse(JSON.stringify(wfReply.workflow));
+  wfDraft.delivery ??= [];
+  wfSelection = null;
   wfBase = { version: wfReply.version, ids: new Set(wfReply.workflow.states.map((s) => s.id)) };
   wfMoves = {};
   wfCheck = { errors: [], warnings: [], moving: {} };
@@ -4193,13 +4533,15 @@ function startEditing() {
   $("wf-example-note").textContent = "";
   renderDraft();
   checkDraft();
-  $("wf-editor-title").scrollIntoView({ block: "nearest" });
-  $("wf-states").querySelector("input")?.focus();
+  $("wf-graph").scrollIntoView({ block: "nearest" });
+  $("wf-graph").querySelector('[role="button"]')?.focus();
 }
 
 function stopEditing() {
   wfDraft = null;
   wfBase = null;
+  wfSelection = null;
+  $("wf-inspector").hidden = true;
   $("wf-editor").hidden = true;
   renderWorkflowPane(true);
   $("wf-edit").focus();
@@ -4207,7 +4549,10 @@ function stopEditing() {
 
 // A change to the draft: redraw, then ask the bridge (debounced).
 function changed(redrawRows = false) {
-  if (redrawRows) renderDraftRows();
+  if (redrawRows) {
+    renderDraftRows();
+    renderWorkflowInspector();
+  }
   renderDraftGraph();
   clearTimeout(wfTimer);
   wfTimer = setTimeout(checkDraft, 300);
@@ -4219,7 +4564,7 @@ async function checkDraft() {
   try {
     const reply = await call({ method: "workflow_check", project: board.project, workflow: draftOut(), moves: wfMoves });
     if (ask !== wfAsked || !wfDraft) return;
-    wfCheck = { errors: reply.errors ?? [], warnings: reply.warnings ?? [], moving: reply.moving ?? {} };
+    wfCheck = { errors: reply.errors ?? [], warnings: reply.warnings ?? [], moving: reply.moving ?? {}, issue_versions: reply.issue_versions };
   } catch (error) {
     if (ask !== wfAsked) return;
     wfCheck = { errors: [{ text: error.message }], warnings: [], moving: {} };
@@ -4244,6 +4589,7 @@ function renderDraft() {
   renderDraftRows();
   renderDraftGraph();
   renderChecks();
+  renderWorkflowInspector();
 }
 
 function stateOptions(select, value, withAny) {
@@ -4326,6 +4672,7 @@ function renderDraftRows() {
       const end = endpoint(state);
       wfDraft.states.splice(index, 1);
       wfDraft.transitions = wfDraft.transitions.filter((t) => t.from !== end && t.to !== end);
+      wfSelection = null;
       changed(true);
     });
     const problem = element("span", "wf-row__problem");
@@ -4409,6 +4756,7 @@ function renderDraftRows() {
     row.append(cellWith(from), cellWith(to, problem), cellWith(note), cellWith(result), cellWith(needs), cellWith(roles), cellWith(remove));
     return row;
   }));
+  renderDeliverySteps();
 }
 
 // The roles a rule may name: the role book's, and the built-in root.
@@ -4571,7 +4919,7 @@ async function saveWorkflow(event) {
     return;
   }
   try {
-    wfReply = await call({ method: "user_save_workflow", project: board.project, version: wfBase.version, workflow: draftOut(), moves: wfMoves });
+    wfReply = await call({ method: "user_save_workflow", project: board.project, version: wfBase.version, workflow: draftOut(), moves: wfMoves, ...(wfCheck.issue_versions ? { issue_versions: wfCheck.issue_versions } : {}) });
     $("issues-note").textContent = `Workflow saved (version ${wfReply.version}).`;
     stopEditing();
     refreshIssues(true);
@@ -4616,6 +4964,17 @@ function saveWorkflowSvg() {
 document.addEventListener("DOMContentLoaded", () => {
   $("wf-save-svg").addEventListener("click", saveWorkflowSvg);
   $("wf-edit").addEventListener("click", startEditing);
+  $("wf-default").addEventListener("click", () => {
+    if (!wfReply?.default_workflow) return;
+    if (!wfDraft) startEditing();
+    wfDraft = structuredClone(wfReply.default_workflow);
+    wfDraft.delivery ??= [];
+    wfSelection = null;
+    wfMoves = {};
+    renderDraft();
+    checkDraft();
+    $("wf-save-problem").textContent = "Default workflow loaded as a draft. Save to use it for this project.";
+  });
   $("wf-cancel").addEventListener("click", stopEditing);
   $("wf-editor").addEventListener("submit", saveWorkflow);
   $("wf-example-rules").addEventListener("click", useExampleRules);
@@ -4624,6 +4983,7 @@ document.addEventListener("DOMContentLoaded", () => {
     changed(true);
     $("wf-states").querySelector("tr:last-child input")?.focus();
   });
+  $("wf-add-delivery").addEventListener("click", () => addDeliveryStep());
   $("wf-add-transition").addEventListener("click", () => {
     const first = wfDraft.states[0] ? endpoint(wfDraft.states[0]) : "";
     wfDraft.transitions.push({ from: first, to: first, guard: blankGuard() });
@@ -4632,6 +4992,11 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   $("issues-owner").addEventListener("change", (event) => {
     boardOwner = event.target.value;
+    renderBoard(true);
+    writeView("issues");
+  });
+  $("issues-release").addEventListener("change", (event) => {
+    boardRelease = event.target.value;
     renderBoard(true);
     writeView("issues");
   });
