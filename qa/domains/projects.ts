@@ -3,8 +3,10 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Ctx, Domain } from "../framework/context";
+import { openConversation } from "./chats";
 
 const card = (project: string) => `article.project[data-project="${project}"]`;
+const sessionRow = (id: string) => `tr[data-qa="project-session:${id}"]`;
 
 async function openProject(ctx: Ctx, project: string) {
   await ctx.open("projects");
@@ -95,6 +97,60 @@ export const projects: Domain = {
         await ctx.bridge.waitGone(go);
         await ctx.page.waitFor((sel: string, name: string) => !document.querySelector(sel)?.textContent?.includes(name), { args: [card(project), go], timeout: 15_000, message: "row removed" });
         await ctx.page.textContains(card(project), stay);
+      });
+    },
+
+    /** REQ-057: AC-3: the session that holds root has no Close and no
+     * Restart, in its Projects row (which says why) and in its conversation
+     * header; a session without root keeps both, and both come back once root
+     * is given away. Any page console error (holdsRoot is restart.js's) fails
+     * the run. */
+    root: async (ctx) => {
+      const project = ctx.uid("pr");
+      const [boss, mate] = [ctx.uid("boss"), ctx.uid("mate")];
+      const ids = await ctx.step("a session given root and one without", async () => {
+        const b = await ctx.bridge.addClaude(boss, project);
+        const m = await ctx.bridge.addClaude(mate, project);
+        await ctx.pageOk({ method: "assign_role", session_id: b.session_id, role: "root" });
+        return { boss: b.session_id as string, mate: m.session_id as string };
+      });
+      const offers = (id: string) => ctx.page.evaluate((sel: string) => {
+        const row = document.querySelector(sel);
+        const restart = row?.querySelector('[data-qa="project-restart"]') as HTMLElement | null;
+        return row ? { close: !!row.querySelector('[data-qa="project-close"]'), restart: !!restart && !restart.hidden, held: row.querySelector('[data-qa="project-holds-root"]')?.textContent ?? null } : null;
+      }, sessionRow(id));
+      await ctx.step("root's row offers neither and says why", async () => {
+        await openProject(ctx, project);
+        const v = await ctx.eventually("root's row marked", async () => {
+          const o = await offers(ids.boss);
+          return o?.held ? o : null;
+        });
+        ctx.expect(!v.close && !v.restart, `root's row: ${JSON.stringify(v)}`);
+        ctx.expect(v.held === "Holds root: the bridge does not close or restart it", `text: ${v.held}`);
+      });
+      await ctx.step("the other row keeps Close and Restart", async () => {
+        const v = await offers(ids.mate);
+        ctx.expect(!!v && v.close && v.restart && v.held === null, `other row: ${JSON.stringify(v)}`);
+      });
+      await ctx.step("root's conversation header offers neither; the other's keeps Close", async () => {
+        await openConversation(ctx, boss);
+        await ctx.page.hidden("#close-session");
+        await ctx.page.hidden('[data-qa="restart-session"]');
+        await openConversation(ctx, mate);
+        await ctx.page.visible("#close-session");
+        await ctx.page.visible('[data-qa="restart-session"]');
+      });
+      await ctx.step("root given away: its row and header offer Close and Restart again", async () => {
+        await ctx.pageOk({ method: "assign_role", session_id: ids.boss, role: "reviewer" });
+        await openProject(ctx, project);
+        const v = await ctx.eventually("the former root's row unmarked", async () => {
+          const o = await offers(ids.boss);
+          return o && o.held === null ? o : null;
+        });
+        ctx.expect(v.close && v.restart, `former root's row: ${JSON.stringify(v)}`);
+        await openConversation(ctx, boss);
+        await ctx.page.visible("#close-session");
+        await ctx.page.visible('[data-qa="restart-session"]');
       });
     },
 

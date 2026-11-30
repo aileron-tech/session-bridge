@@ -479,6 +479,211 @@ async fn a_refused_steer_leaves_the_post_queued() {
     assert_eq!(names, ["initialize", "initialized", "thread/turns/list"]);
 }
 
+/// The rollout path the stand-in app server reported for each thread id.
+static ROLLOUTS: std::sync::Mutex<std::collections::BTreeMap<String, PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// Where the stand-in app server reported the rollout of `thread`.
+fn stand_in_rollout(thread: &str) -> PathBuf {
+    ROLLOUTS.lock().unwrap()[thread].clone()
+}
+/// Creates a thread with a new id, its rollout path in the thread's
+/// directory; writes the rollout only when the thread is named, as Codex
+/// 0.172.0 does.
+fn creating(request: &Value) -> Result<Value, &'static str> {
+    match request["method"].as_str() {
+        Some("thread/start") => {
+            let id = Uuid::new_v4().to_string();
+            let cwd = Path::new(request["params"]["cwd"].as_str().unwrap());
+            let path = cwd.join(format!("rollout-{id}.jsonl"));
+            ROLLOUTS.lock().unwrap().insert(id.clone(), path.clone());
+            Ok(json!({"thread": {"id": id, "path": path, "name": null}}))
+        }
+        Some("thread/name/set") => {
+            let thread = request["params"]["threadId"].as_str().unwrap();
+            fs::write(stand_in_rollout(thread), "{\"type\":\"session_meta\"}\n").unwrap();
+            Ok(json!({}))
+        }
+        _ => Ok(json!({})),
+    }
+}
+/// As [`creating`], but naming the thread writes no rollout.
+fn creating_without_rollout(request: &Value) -> Result<Value, &'static str> {
+    match request["method"].as_str() {
+        Some("thread/name/set") => Ok(json!({})),
+        _ => creating(request),
+    }
+}
+
+/* REQ-028: The bridge creates a thread (directory, model and effort, never
+approvals or sandbox, REQ-034) and names it over one connection, and gets its
+id only once the rollout exists; a thread named without a rollout is an
+error, not an id. */
+#[tokio::test]
+async fn creates_and_names_a_thread_only_with_its_rollout() {
+    use session_bridge::codex_wake::{ThreadFailure, create_thread};
+    let dir = tempfile::Builder::new()
+        .prefix("sb-wk-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let socket = dir.path().join("control.sock");
+    let mut requests = app_server(&socket, creating);
+    let cwd = dir.path().to_str().unwrap();
+    let id = create_thread(&socket, cwd, Some("gpt-x"), Some("high"), "mono-dev-1")
+        .await
+        .unwrap();
+    let rollout = stand_in_rollout(&id.to_string());
+    assert_eq!(rollout, dir.path().join(format!("rollout-{id}.jsonl")));
+    assert!(rollout.exists());
+    let seen = methods(&mut requests);
+    let names: Vec<&str> = seen.iter().map(|r| r["method"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        [
+            "initialize",
+            "initialized",
+            "thread/start",
+            "thread/name/set"
+        ]
+    );
+    assert_eq!(
+        seen[2]["params"],
+        json!({"cwd": cwd, "model": "gpt-x", "config": {"model_reasoning_effort": "high"}})
+    );
+    assert_eq!(
+        seen[3]["params"],
+        json!({"threadId": id.to_string(), "name": "mono-dev-1"})
+    );
+
+    let bare = dir.path().join("bare.sock");
+    let mut bare_requests = app_server(&bare, creating_without_rollout);
+    let failed = create_thread(&bare, cwd, None, None, "mono-dev-2").await;
+    let seen = methods(&mut bare_requests);
+    let names: Vec<&str> = seen.iter().map(|r| r["method"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        [
+            "initialize",
+            "initialized",
+            "thread/start",
+            "thread/name/set"
+        ]
+    );
+    assert_eq!(seen[2]["params"], json!({"cwd": cwd}));
+    let named = seen[3]["params"]["threadId"].as_str().unwrap();
+    assert!(!stand_in_rollout(named).exists());
+    assert_eq!(
+        failed,
+        Err(ThreadFailure::NoRollout(stand_in_rollout(named)))
+    );
+}
+
+/* REQ-028: A refused thread/start, a missing app server and one that never
+answers (within the 5 s limit) each fail the creation with their reason;
+nothing is named. */
+#[tokio::test]
+async fn a_failed_thread_creation_names_nothing() {
+    use session_bridge::codex_wake::{ThreadFailure, create_thread};
+    let dir = tempfile::Builder::new()
+        .prefix("sb-wk-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let refusing = dir.path().join("refusing.sock");
+    let mut refused_requests = app_server(&refusing, |r| match r["method"].as_str() {
+        Some("thread/start") => Err("not logged in"),
+        _ => Ok(json!({})),
+    });
+    assert_eq!(
+        create_thread(&refusing, "/w", None, None, "n").await,
+        Err(ThreadFailure::Refused {
+            step: "thread/start",
+            why: "not logged in".into()
+        })
+    );
+    assert!(
+        !methods(&mut refused_requests)
+            .iter()
+            .any(|r| r["method"] == "thread/name/set")
+    );
+    let missing = create_thread(&dir.path().join("none.sock"), "/w", None, None, "n").await;
+    assert!(
+        matches!(missing, Err(ThreadFailure::Unreachable(_))),
+        "{missing:?}"
+    );
+    let hanging = dir.path().join("hanging.sock");
+    let mut hung_requests = app_server(&hanging, |r| match r["method"].as_str() {
+        Some("thread/start") => Err(HANG),
+        _ => Ok(json!({})),
+    });
+    let asked = std::time::Instant::now();
+    assert_eq!(
+        create_thread(&hanging, "/w", None, None, "n").await,
+        Err(ThreadFailure::TimedOut)
+    );
+    assert!(asked.elapsed() < Duration::from_secs(7));
+    assert!(
+        !methods(&mut hung_requests)
+            .iter()
+            .any(|r| r["method"] == "thread/name/set")
+    );
+}
+
+/* REQ-028: Stopping a thread's running turn names the turn
+`thread/turns/list` reported; with no running turn nothing is interrupted. */
+#[tokio::test]
+async fn interrupts_the_running_turn() {
+    use session_bridge::codex_wake::{Interrupt, interrupt};
+    let dir = tempfile::Builder::new()
+        .prefix("sb-wk-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let socket = dir.path().join("control.sock");
+    let mut requests = app_server(&socket, |r| running_turn(r, Ok(json!({}))));
+    let thread = Uuid::new_v4();
+    assert_eq!(
+        interrupt(&socket, &thread).await.unwrap(),
+        Interrupt::Interrupted("t-run".into())
+    );
+    let seen = methods(&mut requests);
+    let names: Vec<&str> = seen.iter().map(|r| r["method"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        [
+            "initialize",
+            "initialized",
+            "thread/turns/list",
+            "turn/interrupt"
+        ]
+    );
+    assert_eq!(
+        seen[3]["params"],
+        json!({"threadId": thread.to_string(), "turnId": "t-run"})
+    );
+
+    let idle_socket = dir.path().join("idle.sock");
+    let mut idle = app_server(&idle_socket, |r| match r["method"].as_str() {
+        Some("thread/turns/list") => Ok(json!({"data": [{"id": "t-old", "status": "completed"}]})),
+        _ => Ok(json!({})),
+    });
+    assert_eq!(
+        interrupt(&idle_socket, &thread).await.unwrap(),
+        Interrupt::NoActiveTurn
+    );
+    assert!(
+        !methods(&mut idle)
+            .iter()
+            .any(|r| r["method"] == "turn/interrupt")
+    );
+    let refusing = dir.path().join("refusing.sock");
+    let _refused = app_server(&refusing, |r| match r["method"].as_str() {
+        Some("turn/interrupt") => Err("turn already ended"),
+        _ => running_turn(r, Ok(json!({}))),
+    });
+    assert_eq!(
+        interrupt(&refusing, &thread).await.unwrap(),
+        Interrupt::Refused("turn already ended".into())
+    );
+}
+
 /* REQ-015: The 30 s sweep asks Codex to start the user's post by its queued
 id and never an agent's post; while a turn runs, a post younger than two
 minutes is not handed to that turn. */
@@ -1394,4 +1599,440 @@ async fn a_failing_codex_probe_keeps_claude_and_refuses_no_codex_message() {
     assert!(!listed(&page, &codex).await, "Codex was not read");
     assert!(listed(&page, &late).await);
     s.node.stop().await;
+}
+
+/// Sleeps under the arguments it was given, as a Codex client of the app
+/// server does: it holds no rollout.
+const CLIENT: &str = "#!/bin/sh\nwhile :; do sleep 1; done\n";
+/// As npm's `node .../codex` shim: starts the real client as its child
+/// (whose pid it writes to `$SB_SHIM_CHILD`) and waits for it.
+const SHIM: &str = "#!/bin/sh\nsleep 1000 &\necho $! > \"$SB_SHIM_CHILD\"\nwait\n";
+
+/// A process whose `ps` arguments are `/bin/sh <dir>/<kind>/codex resume
+/// --remote unix:// <thread> go`: a Codex client resuming `thread`, leading
+/// its own job group as a terminal's job does.
+fn client_as(dir: &Path, kind: &str, text: &str, thread: &Uuid) -> tokio::process::Command {
+    let mut command = in_callers_group(dir, kind, text, thread);
+    command.process_group(0);
+    command
+}
+/// As [`client_as`], but in this test's own process group, as a client
+/// started by a non-interactive parent is.
+fn in_callers_group(dir: &Path, kind: &str, text: &str, thread: &Uuid) -> tokio::process::Command {
+    let script = dir.join(kind).join("codex");
+    if !script.exists() {
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        fs::write(&script, text).unwrap();
+    }
+    let mut command = tokio::process::Command::new("/bin/sh");
+    command
+        .arg(&script)
+        .args(["resume", "--remote", "unix://"])
+        .arg(thread.to_string())
+        .arg("go")
+        .kill_on_drop(true);
+    command
+}
+fn client_of(dir: &Path, thread: &Uuid) -> Child {
+    client_as(dir, "client", CLIENT, thread).spawn().unwrap()
+}
+/// A shim client of `thread` (leading its own group when `leads`) and the
+/// pid of the child it started.
+fn shim_client_of(dir: &Path, thread: &Uuid, leads: bool) -> (Child, u32) {
+    let file = dir.join(format!("shim-child-{thread}"));
+    let mut command = if leads {
+        client_as(dir, "shim", SHIM, thread)
+    } else {
+        in_callers_group(dir, "shim", SHIM, thread)
+    };
+    let shim = command.env("SB_SHIM_CHILD", &file).spawn().unwrap();
+    let child = common_wait(|| fs::read_to_string(&file).ok()?.trim().parse().ok());
+    (shim, child)
+}
+/// `found()` once it gives a value, within 5 s.
+fn common_wait<T>(found: impl Fn() -> Option<T>) -> T {
+    let started = std::time::Instant::now();
+    loop {
+        if let Some(value) = found() {
+            return value;
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "not in time");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A process named as the Codex app server (`codex-app-server`) holding
+/// the rollout of a new thread in `codex_home`, as the app server holds
+/// its threads; the thread's id and the holder.
+fn app_server_thread(dir: &Path, codex_home: &Path) -> (Uuid, Child) {
+    let thread = Uuid::new_v4();
+    let rollout = codex_home
+        .join("sessions")
+        .join(format!("rollout-{thread}.jsonl"));
+    fs::write(
+        &rollout,
+        format!("{}\n", json!({"type": "session_meta", "payload": {"id": thread, "cwd": "/work/mono", "source": "vscode"}})),
+    )
+    .unwrap();
+    let script = dir.join("codex-app-server");
+    if !script.exists() {
+        fs::write(&script, HOLD).unwrap();
+    }
+    let ready = dir.join(format!("held-{thread}"));
+    let holder = tokio::process::Command::new("/bin/sh")
+        .arg(&script)
+        .arg(&rollout)
+        .arg(&ready)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    while !ready.exists() {
+        assert!(started.elapsed() < Duration::from_secs(5), "not held");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    (thread, holder)
+}
+
+/// The thread whose running turn the stand-in app server will not stop.
+static REFUSE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// A launch record for `thread` naming `client` as its client pid.
+fn client_record(name: &str, client: u32) -> Value {
+    json!({"agent": "codex", "role": "qa", "by_user": false, "flags": "",
+        "cwd": "/work/mono", "name": name, "prompt": "go", "client_pid": client,
+        // Seen now: records not seen for 30 days are dropped.
+        "last_seen": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()})
+}
+
+/* REQ-028: #82 S5 (B-4, B-6, B-7 and root's notes): closing a Codex session
+of the app server ends its own client, a shim with the child it started,
+after Codex stopped the running turn; the app server and the other sessions'
+clients keep running. A session whose client ended after it was listed is
+refused by the app-server rule once a round saw it end, one whose recorded
+pid is another thread's client is refused, a refused interrupt signals
+nothing, and a session that holds root is refused first; nothing is
+signalled in each. A client that does not lead its own group is ended
+alone, never with its group (this test's). The client pids come from
+launches.json at the bridge's start and again after a restart of the
+bridge. */
+#[tokio::test]
+async fn close_ends_only_a_sessions_own_codex_client() {
+    let mut node = Node::new("cl", None);
+    let codex_home = node.home.path().join(".codex");
+    let tools = node.home.path().join("tools");
+    fs::create_dir_all(codex_home.join("sessions")).unwrap();
+    fs::create_dir_all(&tools).unwrap();
+    fs::write(tools.join("codex"), CODEX).unwrap();
+    fs::set_permissions(tools.join("codex"), fs::Permissions::from_mode(0o755)).unwrap();
+    node.env.push((
+        "SESSION_BRIDGE_CODEX_BIN".into(),
+        tools.join("codex").display().to_string(),
+    ));
+    let mut requests = app_server(
+        &session_bridge::codex_wake::control_socket(&codex_home),
+        |r| match (r["method"].as_str(), r["params"]["threadId"].as_str()) {
+            (Some("thread/turns/list"), _) => {
+                Ok(json!({"data": [{"id": "t-run", "status": "inProgress"}], "nextCursor": null}))
+            }
+            // Codex will not stop the turn of the thread in REFUSE.
+            (Some("turn/interrupt"), Some(t)) if REFUSE.lock().unwrap().as_deref() == Some(t) => {
+                Err("turn is not interruptible")
+            }
+            _ => Ok(json!({})),
+        },
+    );
+    let (own, mut own_server) = app_server_thread(&tools, &codex_home);
+    let (ended, _ended_server) = app_server_thread(&tools, &codex_home);
+    let (borrowed, _borrowed_server) = app_server_thread(&tools, &codex_home);
+    let (stuck, _stuck_server) = app_server_thread(&tools, &codex_home);
+    let (boss, _boss_server) = app_server_thread(&tools, &codex_home);
+    let (plain, _plain_server) = app_server_thread(&tools, &codex_home);
+    *REFUSE.lock().unwrap() = Some(stuck.to_string());
+    let (mut own_client, own_child) = shim_client_of(&tools, &own, true);
+    let mut elsewhere = client_of(&tools, &Uuid::new_v4());
+    let mut stuck_client = client_of(&tools, &stuck);
+    let mut boss_client = client_of(&tools, &boss);
+    let (mut plain_client, plain_child) = shim_client_of(&tools, &plain, false);
+    let mut gone = client_of(&tools, &ended);
+    let gone_pid = gone.id().unwrap();
+    let pid = |c: &Child| c.id().unwrap();
+    fs::create_dir_all(node.data()).unwrap();
+    fs::set_permissions(node.data(), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        node.data().join("launches.json"),
+        json!({"sessions": {
+            format!("codex:{own}"): client_record("own", pid(&own_client)),
+            format!("codex:{ended}"): client_record("ended", gone_pid),
+            format!("codex:{borrowed}"): client_record("borrowed", pid(&elsewhere)),
+            format!("codex:{stuck}"): client_record("stuck", pid(&stuck_client)),
+            format!("codex:{boss}"): client_record("boss", pid(&boss_client)),
+            format!("codex:{plain}"): client_record("plain", pid(&plain_client)),
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    node.start().await;
+    let page = AdminPage::open(&node).await;
+    for thread in [own, ended, borrowed, stuck, boss, plain] {
+        wait_for_session(&page, &format!("codex:{thread}")).await;
+    }
+    let close = async |thread: &Uuid| {
+        page.call(json!({"method": "close", "session_id": format!("codex:{thread}")}))
+            .await
+            .1
+    };
+    // Not yet reaped: a zombie still answers kill(pid, 0).
+    let running = |c: &mut Child| c.try_wait().unwrap().is_none();
+    methods(&mut requests);
+
+    // The client ends after the session was listed with it: from the next
+    // round on the session has none, and the app server's pid is refused.
+    gone.kill().await.unwrap();
+    gone.wait().await.unwrap();
+    common::eventually("the ended client is no longer the session's", async || {
+        close(&ended).await["message"]
+            .as_str()?
+            .ends_with("runs in the shared Codex app server; close it in its terminal")
+            .then_some(())
+    })
+    .await;
+    let refused = close(&borrowed).await;
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .ends_with("has no Codex client of its own any more; close it in its terminal"),
+        "{refused}"
+    );
+    assert!(
+        running(&mut elsewhere),
+        "another thread's client is never ended"
+    );
+    let refused = close(&stuck).await;
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("turn is not interruptible; nothing was closed"),
+        "{refused}"
+    );
+    assert!(running(&mut stuck_client));
+    page.ok(
+        json!({"method": "assign_role", "session_id": format!("codex:{boss}"), "role": "root"}),
+    )
+    .await;
+    let refused = close(&boss).await;
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .ends_with("holds root; the bridge does not close or restart it"),
+        "{refused}"
+    );
+    assert!(running(&mut boss_client));
+    let asked: Vec<Value> = methods(&mut requests)
+        .into_iter()
+        .filter(|r| r["method"] == "turn/interrupt")
+        .collect();
+    assert_eq!(asked.len(), 1, "only the stuck thread was asked: {asked:?}");
+    assert_eq!(asked[0]["params"]["threadId"], stuck.to_string());
+
+    // The control: a client that does not lead its own group (started by a
+    // non-interactive parent, here in this test's group) gets the single
+    // SIGTERM only, never its group's; its child may outlive it.
+    page.ok(json!({"method": "close", "session_id": format!("codex:{plain}")}))
+        .await;
+    common::eventually("the plain shim ended", async || {
+        (!running(&mut plain_client)).then_some(())
+    })
+    .await;
+    // SAFETY: ends the child this test's shim left behind.
+    unsafe { libc::kill(plain_child as i32, libc::SIGKILL) };
+    methods(&mut requests);
+
+    // After a restart of the bridge the client pid is read again.
+    node.stop().await;
+    node.start().await;
+    let page = AdminPage::open(&node).await;
+    wait_for_session(&page, &format!("codex:{own}")).await;
+    page.ok(json!({"method": "close", "session_id": format!("codex:{own}")}))
+        .await;
+    common::eventually("the own client and its child ended", async || {
+        (!running(&mut own_client) && !session_bridge::discovery::is_alive(own_child)).then_some(())
+    })
+    .await;
+    let asked: Vec<Value> = methods(&mut requests)
+        .into_iter()
+        .filter(|r| r["method"] == "turn/interrupt")
+        .collect();
+    assert_eq!(
+        asked
+            .iter()
+            .map(|r| r["params"].clone())
+            .collect::<Vec<_>>(),
+        [json!({"threadId": own.to_string(), "turnId": "t-run"})]
+    );
+    for (who, process) in [
+        ("the app server", &mut own_server),
+        ("another thread's client", &mut elsewhere),
+        ("the stuck client", &mut stuck_client),
+        ("the root client", &mut boss_client),
+    ] {
+        assert!(running(process), "{who} keeps running");
+    }
+    node.stop().await;
+}
+
+/// Stand-in terminal: <title> <command...>, run in the background; a
+/// *-hold-* session is only recorded, so its launch never claims.
+const TERMINAL: &str = "#!/bin/sh\ntitle=$1; shift\ncase \"$title\" in *-hold-*) printf '%s\\n' \"$@\" >\"$SB_TEST_LOGS/held\"; exit 0;; esac\n\"$@\" >\"$SB_TEST_LOGS/$title.log\" 2>&1 </dev/null &\n";
+/// Stand-in Codex for a restart's new client: answers `codex queue`, and
+/// otherwise stays alive under its arguments (`resume ... <thread>`).
+const RESUMING: &str = "#!/bin/sh\nif [ \"$1\" = queue ]; then echo \"Queued message q-1 for thread $3.\"; exit 0; fi\nwhile :; do sleep 1; done\n";
+
+/* REQ-049: #82 S6 (B-4): the user restarts a Codex session of the app
+server: the preview names its own client's pid, the restart ends that
+client (not the app server), and the session is back once a new client
+resumed the same thread and claimed it. A restart whose new client never
+claims ends as "did not come back": the app server's pid never counts as
+back. */
+#[tokio::test]
+async fn restart_ends_a_codex_client_and_waits_for_the_new_one() {
+    let mut node = Node::new("rt", None);
+    let codex_home = node.home.path().join(".codex");
+    let tools = node.home.path().join("tools");
+    let logs = node.home.path().join("logs");
+    for dir in [codex_home.join("sessions"), tools.clone(), logs.clone()] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let script = |name: &str, text: &str| {
+        let path = tools.join(name);
+        fs::write(&path, text).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path.display().to_string()
+    };
+    node.env.extend([
+        ("SESSION_BRIDGE_CODEX_BIN".into(), script("codex", RESUMING)),
+        (
+            "SESSION_BRIDGE_TERMINAL".into(),
+            script("terminal", TERMINAL),
+        ),
+        ("SB_TEST_LOGS".into(), logs.display().to_string()),
+        ("SESSION_BRIDGE_TEST_RESTART_WINDOW_SECS".into(), "8".into()),
+    ]);
+    let _requests = app_server(
+        &session_bridge::codex_wake::control_socket(&codex_home),
+        agreeing,
+    );
+    let (back, mut back_server) = app_server_thread(&tools, &codex_home);
+    let (lost, mut lost_server) = app_server_thread(&tools, &codex_home);
+    let back_client = client_of(&tools, &back);
+    let lost_client = client_of(&tools, &lost);
+    let (old, lost_pid) = (back_client.id().unwrap(), lost_client.id().unwrap());
+    // Reaped as soon as they end, as a terminal's shell reaps its job: a
+    // zombie would still answer the restart's exit check.
+    let reaped = |mut client: Child| tokio::spawn(async move { client.wait().await });
+    let (back_exit, lost_exit) = (reaped(back_client), reaped(lost_client));
+    let (back_id, lost_id) = (format!("codex:{back}"), format!("codex:{lost}"));
+    fs::create_dir_all(node.data()).unwrap();
+    fs::set_permissions(node.data(), fs::Permissions::from_mode(0o700)).unwrap();
+    let records = node.data().join("launches.json");
+    // A restart opens its terminal in the record's directory.
+    let work = node.home.path().join("work").join("mono");
+    fs::create_dir_all(&work).unwrap();
+    let in_work = |mut record: Value| {
+        record["cwd"] = json!(work);
+        record
+    };
+    fs::write(
+        &records,
+        json!({"sessions": {
+            back_id.clone(): in_work(client_record("mono-qa-1", old)),
+            lost_id.clone(): in_work(client_record("mono-hold-1", lost_pid)),
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        node.data().join("names.json"),
+        json!({"sessions": {back_id.clone(): "mono-qa-1", lost_id.clone(): "mono-hold-1"}})
+            .to_string(),
+    )
+    .unwrap();
+    node.start().await;
+    let page = AdminPage::open(&node).await;
+    for role in ["qa", "hold"] {
+        page.ok(json!({"method": "save_role", "name": role, "prompt": "Test it."}))
+            .await;
+    }
+    wait_for_session(&page, &back_id).await;
+    wait_for_session(&page, &lost_id).await;
+    let preview_pid = async |id: &str| -> u32 {
+        page.ok(json!({"method": "restart_preview", "session_id": id}))
+            .await["pid"]
+            .as_u64()
+            .unwrap_or(0) as u32
+    };
+    let running = |c: &mut Child| c.try_wait().unwrap().is_none();
+    let recorded = || -> Option<u32> {
+        let launches: Value = serde_json::from_slice(&fs::read(&records).ok()?).ok()?;
+        launches["sessions"][&back_id]["client_pid"]
+            .as_u64()
+            .map(|p| p as u32)
+    };
+
+    assert_eq!(preview_pid(&back_id).await, old, "the client's pid");
+    page.ok(json!({"method": "user_restart", "session_id": back_id, "pid": old, "role": "qa"}))
+        .await;
+    common::eventually("the old client ended", async || {
+        back_exit.is_finished().then_some(())
+    })
+    .await;
+    let new = common::eventually("the new client claimed", async || {
+        recorded().filter(|p| *p != old)
+    })
+    .await;
+    common::eventually("back under the new client", async || {
+        let listed = page
+            .ok(json!({"method": "list", "sender": null, "project": null}))
+            .await;
+        let row = listed["sessions"]
+            .as_array()?
+            .iter()
+            .find(|s| s["session_id"] == back_id.as_str())?
+            .clone();
+        (row["status"] != "restarting" && preview_pid(&back_id).await == new).then_some(())
+    })
+    .await;
+    let resumed = fs::read_to_string(logs.join("mono-qa-1.log")).unwrap_or_default();
+    assert!(!resumed.contains("rror"), "{resumed}");
+    assert!(session_bridge::discovery::is_alive(new));
+
+    assert_eq!(preview_pid(&lost_id).await, lost_pid);
+    page.ok(
+        json!({"method": "user_restart", "session_id": lost_id, "pid": lost_pid, "role": "hold"}),
+    )
+    .await;
+    common::eventually("did not come back", async || {
+        let listed = page
+            .ok(json!({"method": "list", "sender": null, "project": null}))
+            .await;
+        listed["sessions"]
+            .as_array()?
+            .iter()
+            .any(|s| s["session_id"] == lost_id.as_str() && s["status"] == "did not come back")
+            .then_some(())
+    })
+    .await;
+    assert!(lost_exit.is_finished(), "its old client was ended");
+    for (who, server) in [("back", &mut back_server), ("lost", &mut lost_server)] {
+        assert!(running(server), "the app server of {who} keeps running");
+    }
+    // SAFETY: ends the new client the stand-in terminal started.
+    unsafe { libc::kill(new as i32, libc::SIGTERM) };
+    node.stop().await;
 }

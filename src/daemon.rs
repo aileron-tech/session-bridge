@@ -201,6 +201,9 @@ pub struct Control {
     user: SessionId,
     /// Codex's home, whose queue shows what waits for a Codex thread (REQ-032).
     codex_home: PathBuf,
+    /// The Codex program sessions are started with; a session's own client
+    /// is recognised by it (#82).
+    codex: PathBuf,
     /// Reads host and process usage (REQ-029), shared with the LAN service.
     usage: Sampler,
     /// The last discovered local sessions, published by the event loop.
@@ -928,6 +931,15 @@ impl Control {
             self.events.send(Event::RemoteSeen(fresh.clone())).await?;
             sessions.extend(fresh);
             self.mark_working(&mut sessions).await;
+            // REQ-057 (N-4): the session that holds root is marked, so the
+            // page offers neither Close nor Restart for it.
+            let roots = self.root_holders(&sessions).await;
+            for s in sessions
+                .iter_mut()
+                .filter(|s| roots.contains(&s.session_id))
+            {
+                s.restart = Some(crate::spawn::launch::root_view(&s.name));
+            }
             Reply::Sessions {
                 sessions,
                 recent_messages,
@@ -1580,6 +1592,7 @@ pub async fn run(config: Config) -> Result<()> {
         .into(),
         user: user.clone(),
         codex_home: config.sources.codex_home.clone(),
+        codex: config.codex.clone(),
         usage,
         live,
         remembered,
@@ -1932,15 +1945,29 @@ impl Bridge {
         // A restarted session that is back, or whose window ended, is no
         // longer restarting; from then on REQ-038 applies (REQ-049 M-2).
         let now = now()?;
-        let live: BTreeSet<(&str, u32)> = self
-            .live
-            .iter()
-            .map(|s| (s.session_id.as_str(), s.pid))
-            .collect();
+        let live: BTreeSet<(&str, Option<u32>)> = {
+            let launches = self
+                .launches
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Launch records are unavailable"))?;
+            self.live
+                .iter()
+                .map(|s| {
+                    let record = launches.sessions.get(&s.session_id);
+                    (
+                        s.session_id.as_str(),
+                        crate::spawn::launch::back_pid(record, s.pid, s.client_pid),
+                    )
+                })
+                .collect()
+        };
         let failed = &mut self.restart_failed;
         self.restarting.retain(|id, (name, until, old)| {
-            // Back once listed under a process other than the one ended.
-            let back = live.iter().any(|(s, pid)| *s == id.as_str() && pid != old);
+            // Back once listed under a process other than the one ended: a
+            // Codex client of the app server under a new client (#82, B-4).
+            let back = live
+                .iter()
+                .any(|(s, pid)| *s == id.as_str() && pid.is_some_and(|p| p != *old));
             if !back && *until <= now {
                 eprintln!("{name} did not come back from its restart within its window");
                 failed.insert(id.clone(), (name.clone(), now));
@@ -2008,6 +2035,13 @@ impl Bridge {
                 eprintln!("Writing {LAUNCHES} failed; kept in memory: {e:#}");
             }
             *launches = next;
+        }
+        // A Codex client of the app server is known by its own pid (#82).
+        for session in live.iter_mut() {
+            session.client_pid = crate::spawn::launch::live_client(
+                launches.sessions.get(&session.session_id),
+                discovery::is_alive,
+            );
         }
         Ok(())
     }
@@ -2098,7 +2132,15 @@ impl Bridge {
             .map(|l| l.sessions.keys().cloned().collect())
             .unwrap_or_default();
         let listed = self.live.iter().map(|s| {
-            let shared = s.pid <= 1 || self.live.iter().filter(|o| o.pid == s.pid).count() > 1;
+            // A Codex client of the app server runs in its own client (#82).
+            let own = s.client_pid.unwrap_or(s.pid);
+            let shared = own <= 1
+                || self
+                    .live
+                    .iter()
+                    .filter(|o| o.pid == own || o.client_pid == Some(own))
+                    .count()
+                    > 1;
             let view = match crate::spawn::launch::listed_restart(
                 &s.name,
                 records.contains(&s.session_id),
@@ -2107,10 +2149,12 @@ impl Bridge {
                 Ok(()) => discovery::RestartView {
                     ok: Some(true),
                     refused: None,
+                    holds_root: None,
                 },
                 Err(why) => discovery::RestartView {
                     ok: None,
                     refused: Some(why.to_string()),
+                    holds_root: None,
                 },
             };
             match self.restarting.get(&s.session_id) {
@@ -2272,6 +2316,7 @@ impl Bridge {
                 working_on: None,
                 no_issue: false,
                 pid: 0,
+                client_pid: None,
                 socket: None,
             },
         );
