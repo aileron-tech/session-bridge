@@ -106,3 +106,28 @@ Delivery-store tests passed 8/8; all-target locked Clippy with warnings denied a
 formatting passed. Refreshed Wingbox single-threaded after checks; saved reconcile
 reach and test-module analysis in .wingbox/119-unresolved-reach.txt and
 119-unresolved-test-analysis.txt. No runtime schema or public DTO changes.
+
+
+## Issue #119 / Release #120: distinguish generated notification origin
+
+The actual native inbox regression first failed because an automatic admin-action
+handoff rendered the UserSend header and user reply address. Original runtime
+failure: /tmp/sb-119-origin-before/test.log (cargo exit 101, 0 passed, 1 failed).
+The prior test's user-origin expectation was incorrect: the user authorized the
+playbook action, but did not author the generated text. Its assertion is corrected
+separately from the retained fail-first envelope evidence.
+
+A private daemon event now enqueues a project-scoped bridge identity. No public
+request variant was added. Native rendering marks machine input explicitly;
+public send cannot impersonate that identity or address it. Genuine user messages
+retain their existing attribution. Existing handoff version/target checks and
+uncertain-delivery behavior are unchanged. Receipt sender metadata survives restart.
+
+Pre-edit Wingbox outputs: /tmp/119-origin-preedit-impact.txt,
+/tmp/119-machine-origin-impact.json and /tmp/119-origin-agent-boundaries.txt.
+Post-edit graph is stale; exact source checks supplement it. Verification: workflow integration 7 passed; transport 5, domain 6 and discovery
+20 unit tests passed; messaging 5, peer-auth 1, issues 7 and requirements 11
+service tests passed. cargo fmt --all --check, locked all-target workspace Clippy
+with -D warnings, and git diff --check passed. Evidence and coverage limits are
+retained in .wingbox/119-machine-origin/. Windows CI and full independent review
+remain separate from these local results.

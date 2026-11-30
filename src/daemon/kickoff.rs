@@ -349,6 +349,7 @@ fn agent_name(agent: &domain::Provider) -> &'static str {
         domain::Provider::Codex => "codex",
         domain::Provider::Claude => "claude",
         domain::Provider::User => "user",
+        domain::Provider::Bridge => "bridge",
     }
 }
 

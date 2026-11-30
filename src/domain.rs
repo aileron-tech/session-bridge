@@ -9,6 +9,8 @@ pub enum Provider {
     Claude,
     /// The person at the keyboard, writing from the admin page (REQ-019).
     User,
+    /// Automated bridge notifications; never a native agent or user.
+    Bridge,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +38,7 @@ impl SessionId {
             "codex" => Provider::Codex,
             "claude" => Provider::Claude,
             "user" => Provider::User,
+            "bridge" => Provider::Bridge,
             _ => return Err(ValidationError::InvalidSession),
         };
         let id = Uuid::parse_str(id).map_err(|_| ValidationError::InvalidSession)?;
@@ -51,6 +54,7 @@ impl std::fmt::Display for SessionId {
                 Provider::Codex => "codex",
                 Provider::Claude => "claude",
                 Provider::User => "user",
+                Provider::Bridge => "bridge",
             },
             self.id
         )

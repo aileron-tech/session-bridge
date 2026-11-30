@@ -173,27 +173,23 @@ impl Control {
             "target_session_id":handoff.target,
             "instruction":"Pipeline notification only, not additional user approval. Read the issue playbook and claim this exact assigned generation. Delivery is not completion. Evidence is in the issue playbook and history."
         }).to_string();
-        let request = if user_origin {
-            // This durable origin is created only by an authenticated admin action.
-            Request::UserSend {
-                session_id: handoff.target.clone(),
+        let reply = if user_origin {
+            self.ask(|reply| Event::PipelineNotification {
+                project: folder.to_path_buf(),
+                target: handoff.target.clone(),
                 message,
-                channel: None,
-                scheduled: false,
-                team_report: false,
-                attachments: Vec::new(),
-                attached: Vec::new(),
-                post: None,
-            }
+                reply,
+            })
+            .await
         } else {
-            Request::Send {
+            let request = Request::Send {
                 sender: handoff.sender.clone(),
                 session_id: handoff.target.clone(),
                 message,
                 project: Some(folder.to_string_lossy().into_owned()),
-            }
+            };
+            self.ask(|reply| Event::Rpc(Box::new(request), reply)).await
         };
-        let reply = self.ask(|reply| Event::Rpc(Box::new(request), reply)).await;
         match reply {
             Ok(Reply::Receipt { receipt }) => {
                 self.finish_handoff(

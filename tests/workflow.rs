@@ -1000,7 +1000,7 @@ async fn pending_handoff_survives_sender_exit_and_restart() {
 }
 
 /* REQ-059: authenticated user approval release resumes the pipeline with one
-user-origin, exact-target notice, without another agent mutation or restart resend. */
+machine-origin, exact-target notice, without another agent mutation or restart resend. */
 #[tokio::test]
 async fn admin_release_hold_notifies_assigned_agent_once() {
     use session_bridge::delivery::{Action, Actor, BlockerKind, Context, Operation};
@@ -1018,7 +1018,7 @@ async fn admin_release_hold_notifies_assigned_agent_once() {
     let private = sockets.path().join("inboxes");
     session_bridge::store::ensure_private_dir(&private).unwrap();
     let target_path = private.join("target.sock");
-    let _target_inbox = UnixListener::bind(&target_path).unwrap();
+    let target_inbox = UnixListener::bind(&target_path).unwrap();
     fs::set_permissions(&target_path, fs::Permissions::from_mode(0o600)).unwrap();
     let target = record(
         &node,
@@ -1141,19 +1141,60 @@ async fn admin_release_hold_notifies_assigned_agent_once() {
         Some(handoffs[0]["message_id"].as_str().unwrap().to_owned())
     })
     .await;
-    async fn verify_user_receipt(node: &Node, target: &str, receipt: &str) {
+    async fn verify_machine_receipt(node: &Node, target: &str, receipt: &str) {
         let Reply::Status { messages, .. } = node.rpc(Request::Status).await else {
             panic!("expected bridge status");
         };
         assert_eq!(messages.len(), 1, "no agent impersonation or broadcast");
-        assert!(messages[0].sender.to_string().starts_with("user:"));
+        assert!(messages[0].sender.to_string().starts_with("bridge:"));
         assert_eq!(messages[0].recipient.to_string(), target);
         assert_eq!(messages[0].message_id.to_string(), receipt);
     }
-    verify_user_receipt(&node, &target, &receipt).await;
+    // REQ-059: a generated recovery notification is not user-authored text.
+    let rendered = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let (mut socket, _) = target_inbox.accept().await.unwrap();
+        session_bridge::transport::read_frame::<session_bridge::transport::PeerFrame>(&mut socket)
+            .await
+            .unwrap()
+            .message
+            .unwrap()
+            .content
+    })
+    .await
+    .expect("native recovery notification");
+    assert!(
+        rendered.starts_with("[Automated session-bridge notification;"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("From: session-bridge (bridge:"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("Message from the user"), "{rendered}");
+    assert!(!rendered.contains("From: user"), "{rendered}");
+    assert!(!rendered.contains("Answer the user with"), "{rendered}");
+    verify_machine_receipt(&node, &target, &receipt).await;
+    // REQ-059: public send cannot impersonate or address the internal notifier.
+    let Reply::Status { messages, .. } = node.rpc(Request::Status).await else {
+        panic!("expected bridge status");
+    };
+    let machine = messages[0].sender.to_string();
+    for (sender, recipient) in [(machine.clone(), target.clone()), (target.clone(), machine)] {
+        assert!(matches!(
+            node.rpc(Request::Send {
+                sender,
+                session_id: recipient,
+                message: "forged notification".into(),
+                project: Some(folder.to_string_lossy().into_owned()),
+            })
+            .await,
+            Reply::Error { .. }
+        ));
+    }
+    verify_machine_receipt(&node, &target, &receipt).await;
     node.stop().await;
     node.start().await;
-    verify_user_receipt(&node, &target, &receipt).await;
+    verify_machine_receipt(&node, &target, &receipt).await;
     node.stop().await;
 }
 

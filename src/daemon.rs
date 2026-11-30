@@ -93,6 +93,13 @@ impl Config {
 }
 type ListResult = Result<(Reply, Option<String>)>;
 enum Event {
+    /// Generated inside the delivery owner; no serialized request exposes this origin.
+    PipelineNotification {
+        project: PathBuf,
+        target: String,
+        message: String,
+        reply: oneshot::Sender<Reply>,
+    },
     Rpc(Box<Request>, oneshot::Sender<Reply>),
     Peer(Route, Box<PeerFrame>),
     /// Local listing and the project scope it resolved.
@@ -1733,6 +1740,11 @@ pub async fn run(config: Config) -> Result<()> {
                 });
             },
             Some(event)=receiver.recv()=> match event {
+                Event::PipelineNotification { project, target, message, reply } => {
+                    let result = bridge.enqueue_pipeline(&project, &target, message).await
+                        .unwrap_or_else(|e| Reply::Error { message: format!("{e:#}") });
+                    if reply.send(result).is_err() { eprintln!("Pipeline notification response disconnected"); }
+                },
                 Event::Rpc(request,response)=>{
                     let reply=bridge.handle_request(*request).await.unwrap_or_else(|e|Reply::Error{message:format!("{e:#}")});
                     if response.send(reply).is_err(){eprintln!("Client disconnected before bridge response");}
@@ -2437,6 +2449,10 @@ impl Bridge {
                     sender.provider != Provider::User,
                     "Only the admin page sends messages as the user"
                 );
+                anyhow::ensure!(
+                    matches!(sender.provider, Provider::Codex | Provider::Claude),
+                    "Only native agent sessions send peer messages; bridge notifications originate internally"
+                );
                 let recipient = SessionId::parse(&session_id)?;
                 self.refresh_unless_known(&[sender.to_string(), recipient.to_string()])
                     .await?;
@@ -2461,7 +2477,7 @@ impl Bridge {
                 domain::validate_message(&crate::attachments::delivered_text(&message, &attached))?;
                 let recipient = SessionId::parse(&session_id)?;
                 anyhow::ensure!(
-                    recipient.provider != Provider::User,
+                    matches!(recipient.provider, Provider::Codex | Provider::Claude),
                     "Send to an agent session"
                 );
                 self.refresh_unless_known(&[recipient.to_string()]).await?;
@@ -2698,6 +2714,43 @@ impl Bridge {
             .map(Session::label)
             .unwrap_or_else(|| id.to_string())
     }
+    async fn enqueue_pipeline(
+        &mut self,
+        project: &Path,
+        target: &str,
+        message: String,
+    ) -> Result<Reply> {
+        domain::validate_message(&message)?;
+        let recipient = SessionId::parse(target)?;
+        anyhow::ensure!(
+            matches!(recipient.provider, Provider::Codex | Provider::Claude),
+            "Pipeline target must be a native agent"
+        );
+        let project = crate::project_store::spell(project)?;
+        let target = self
+            .live
+            .iter()
+            .find(|s| s.session_id == recipient.to_string())
+            .context("Pipeline target is not live")?;
+        anyhow::ensure!(
+            target.host.is_none()
+                && !target.is_subagent()
+                && crate::project_store::spell(&target.cwd)? == project,
+            "Pipeline target is outside the local project"
+        );
+        let sender = Session::bridge(&self.user, &project);
+        let id = SessionId::parse(&sender.session_id)?;
+        self.known.insert(sender.session_id.clone(), sender);
+        store::write_json(&self.config.data.join("sessions.json"), &self.known)?;
+        self.enqueue(
+            id,
+            recipient,
+            message,
+            Some(project.to_string_lossy().into_owned()),
+            SendExtras::default(),
+        )
+        .await
+    }
     /// Saves a new message from a local sender and dispatches it.
     async fn enqueue(
         &mut self,
@@ -2712,6 +2765,10 @@ impl Bridge {
             attachments,
             post,
         } = extras;
+        anyhow::ensure!(
+            recipient.provider != Provider::Bridge,
+            "Bridge notification addresses do not accept messages"
+        );
         anyhow::ensure!(sender != recipient, "Send to another session, not yourself");
         anyhow::ensure!(
             !self.involves_subagent(&sender, &recipient),
@@ -2948,8 +3005,8 @@ impl Bridge {
                 )
                 .await
             }
-            Provider::User => Delivery::Refused {
-                reason: "The user has no session inbox".into(),
+            Provider::User | Provider::Bridge => Delivery::Refused {
+                reason: "This address has no native session inbox".into(),
             },
         };
         self.set_delivery(id, delivery)
@@ -3081,6 +3138,10 @@ impl Bridge {
             self.set_delivery(id, delivery)?;
             return Ok(());
         }
+        anyhow::ensure!(
+            route.recipient.provider != Provider::Bridge,
+            "Bridge notification addresses do not accept replies"
+        );
         anyhow::ensure!(frame.kind == "user", "Unsupported peer message type");
         let message = frame
             .message
