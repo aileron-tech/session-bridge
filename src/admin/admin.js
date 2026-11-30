@@ -3896,7 +3896,7 @@ function renderPlaybook(view, readOnly) {
   }
   const events = element("details", "playbook__events");
   events.append(element("summary", null, `Execution history (${book.events.length})`));
-  const history = element("ol", "issue-history");
+  const history = element("ol", "playbook__history");
   for (const event of book.events) history.append(element("li", null, `v${event.version}: ${event.actor} - ${event.action}: ${event.note}`));
   events.append(history);
   panel.append(events);

@@ -600,7 +600,7 @@ body.app-full .chat { height: 100%; min-height: 0; grid-template-rows: minmax(0,
 .issue-facts dt { color: var(--muted); }
 .issue-facts dd { margin: 0; }
 .issue-facts__reqs { display: inline-flex; flex-wrap: wrap; gap: 4px; }
-.issue-criteria, .issue-history { margin: 0; padding-left: 1.4em; display: grid; gap: 6px; font-size: 13px; }
+.issue-criteria, .issue-history, .playbook__history { margin: 0; padding-left: 1.4em; display: grid; gap: 6px; font-size: 13px; }
 .issue-history__time { color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 2px; }
 .issue-history__detail { display: block; color: var(--muted); white-space: pre-wrap; }
 .issue-move { margin-top: 14px; }
