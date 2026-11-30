@@ -142,3 +142,19 @@ passed (40.05s); cargo fmt --all -- --check and git diff --check passed.
 Terminal results: /tmp/sb-128-lint-correction/results.json and
 /tmp/sb-128-final-checks/results.json. No installed runtime, integrated UI129,
 native acceptance, release integration or publication is claimed.
+
+### Issue #128 / Release #120: exact wire assertions and Windows test repair
+
+Added direct serializer assertions for detail assigned:null versus omitted
+Card/IssueRow/ListRow fields, native-ID values, release-version strings and no
+current legacy assignment keys. Move-assignment parsing now has explicit
+omitted/null/string round-trip and legacy-only/mixed-key rejection assertions.
+Focused issue tests passed 15/15 (/tmp/128-output-contract-tests.log).
+
+Windows CI job142005019508 at b35924d failed compilation because two phone
+assertions referenced the Unix-only plain module. The original failure is
+preserved in /tmp/128-windows-ci.log. Those two assertions now share the module's
+not(windows) condition; cross-platform encrypted-phone refusal assertions remain.
+Affected phone checks passed 2/2 locally; all-target Clippy with warnings denied
+and formatting passed (/tmp/sb-128-contract-checks/results.json). Production code
+is unchanged. Corrected Windows CI remains to run.

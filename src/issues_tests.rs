@@ -628,3 +628,89 @@ proptest! {
         }
     }
 }
+
+/* REQ-060: actual projection serializers preserve detail null versus compact
+omission, native identity and release strings, and never expose legacy slots. */
+#[test]
+fn assigned_projection_wire_preserves_null_and_omission() {
+    use super::view::{Card, IssueRow, IssueView, ListRow};
+    let workflow = wf();
+    let mut issue = issue_in(st(DEFINED));
+    issue.owner = Some("legacy-developer".into());
+    issue.reviewer = Some("legacy-reviewer".into());
+    issue.qa_owner = Some("legacy-qa".into());
+    let native = "codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    for assigned in [None, Some(native.to_owned())] {
+        for release in [None, Some(release::Version::parse("0.8.0").unwrap())] {
+            issue.assigned = assigned.clone();
+            issue.release = release.clone();
+            let detail =
+                serde_json::to_value(IssueView::new(&workflow, issue.clone(), false)).unwrap();
+            assert_eq!(detail.get("assigned"), Some(&serde_json::json!(assigned)));
+            let compact = [
+                serde_json::to_value(Card::new(&workflow, &issue, false, false)).unwrap(),
+                serde_json::to_value(IssueRow::new(&issue, false, None)).unwrap(),
+                serde_json::to_value(ListRow::new(&issue, false, None)).unwrap(),
+            ];
+            for value in &compact {
+                match &assigned {
+                    None => assert!(!value.as_object().unwrap().contains_key("assigned")),
+                    Some(id) => assert_eq!(value.get("assigned"), Some(&serde_json::json!(id))),
+                }
+            }
+            for value in std::iter::once(&detail).chain(compact.iter()) {
+                let object = value.as_object().unwrap();
+                for removed in [
+                    "owner",
+                    "reviewer",
+                    "qa_owner",
+                    "assigned_session_id",
+                    "assigned_name",
+                    "assigned_role",
+                ] {
+                    assert!(
+                        !object.contains_key(removed),
+                        "unexpected {removed}: {value}"
+                    );
+                }
+                match &release {
+                    None => assert!(!object.contains_key("release")),
+                    Some(_) => assert_eq!(value.get("release"), Some(&serde_json::json!("0.8.0"))),
+                }
+            }
+        }
+    }
+}
+
+/* REQ-060: the actual move-assignment boundary distinguishes omitted, null
+and string values, rejecting legacy-only and mixed objects rather than ignoring them. */
+#[test]
+fn move_assignment_wire_distinguishes_keep_clear_and_set() {
+    let omitted: fields::Assignees = serde_json::from_value(serde_json::json!({})).unwrap();
+    let clear: fields::Assignees =
+        serde_json::from_value(serde_json::json!({"assigned":null})).unwrap();
+    let set: fields::Assignees = serde_json::from_value(
+        serde_json::json!({"assigned":"codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}),
+    )
+    .unwrap();
+    assert_eq!(omitted.assigned, None);
+    assert_eq!(clear.assigned, Some(None));
+    assert_eq!(
+        set.assigned,
+        Some(Some("codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into()))
+    );
+    assert_eq!(
+        serde_json::to_value(omitted).unwrap(),
+        serde_json::json!({})
+    );
+    assert_eq!(
+        serde_json::to_value(clear).unwrap(),
+        serde_json::json!({"assigned":null})
+    );
+    for field in ["owner", "reviewer", "qa_owner"] {
+        for mut object in [serde_json::json!({}), serde_json::json!({"assigned":null})] {
+            object[field] = serde_json::json!("legacy");
+            assert!(serde_json::from_value::<fields::Assignees>(object).is_err());
+        }
+    }
+}

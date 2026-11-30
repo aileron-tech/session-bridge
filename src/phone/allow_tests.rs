@@ -82,6 +82,7 @@ fn phone_has_no_issue_calls() {
         json!({"method": "user_move_issue", "project": "/w/shop", "number": 1, "version": 1, "to": "closed", "note": "x"}),
     ] {
         assert!(!phone_allowed(&request(refused.clone())), "{refused}");
+        #[cfg(not(windows))]
         assert!(
             !super::plain::allow::plain_allowed(&request(refused.clone()), true),
             "{refused}"
@@ -95,6 +96,7 @@ the phone cannot read it. */
 fn phone_has_no_issue_rows() {
     let refused = json!({"method": "issue_rows", "project": "/w/shop", "query": "cart", "state": ["qa"], "assigned": "-", "page": 1});
     assert!(!phone_allowed(&request(refused.clone())), "{refused}");
+    #[cfg(not(windows))]
     assert!(
         !super::plain::allow::plain_allowed(&request(refused.clone()), true),
         "{refused}"
