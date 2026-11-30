@@ -175,17 +175,20 @@ a display name. An absent/ambiguous/ended/wrong-role target produces a visible
 routing blocker, never a broadcast, root fallback or automatic new session.
 The property panel edits this assignment and shows its resolved recipient.
 
-On completion or an accepted stage move, ready successor steps produce durable
+On completion, an accepted stage move or authenticated admin recovery, ready steps produce durable
 handoff intents in the same transaction as the playbook event. Each intent
 names issue, step, configuration version, source revision, stage/attempt
 generation, sender session id and exact target session id. A step becoming ready
 again in the same generation produces no duplicate. The sender is the actual
-session responsible for the accepted event, never an invented user identity.
-An admin action exposes ready work but does not impersonate an agent sender.
+session responsible for the accepted event. Authenticated admin actions retain a
+user-origin marker and use the existing direct UserSend path, which derives the
+real bridge user identity; they never impersonate an agent sender.
 Same-agent successors remain ready locally; no self-message is sent.
 
 A daemon adapter drains pending intents after commit and on restart, using the
-existing direct Send path and durable message store. It rechecks the pinned
+existing direct Send/UserSend paths and durable message store. A peer sender may
+have exited: its registered local parent identity and project are checked against
+the persisted bridge registry. Only the assigned destination must remain live. It rechecks the pinned
 source/configuration/generation, readiness and exact target assignment before
 sending. Stale intents become superseded; they are not redirected to a new
 agent. Explicit assignment changes can create a new intent for the new target
@@ -201,7 +204,7 @@ that boundary. No channel routing, mentions expansion, team fanout or paired
 project discovery is used. Each actual send has exactly one recipient.
 
 The message carries a compact structured handoff plus evidence references and
-states that it is agent input, not user approval. The recipient reads the current
+states that it is a pipeline notification, not additional user approval. The recipient reads the current
 playbook and claims the matching ready step with CAS. Stale configuration/source
 or generation cannot start work. Queued, delivered and step completion remain
 separate states; a transport receipt never passes a check or moves an issue.

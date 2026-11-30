@@ -346,9 +346,7 @@ impl IssueStore {
         playbook: &Playbook,
         context: &DeliveryContext,
     ) -> Result<(), Refusal> {
-        let Actor::Session { id: sender, .. } = &context.actor else {
-            return Ok(());
-        };
+        let sender = context.actor.id();
         let Some(revision) = &playbook.source_revision else {
             return Ok(());
         };

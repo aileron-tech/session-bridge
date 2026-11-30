@@ -767,8 +767,20 @@ async fn delivery_claims_are_exact_and_survive_restart() {
     assert!(error(node.rpc(update(&dev, complete(attempt))).await).contains("attempt"));
     let done = shown(node.rpc(update(&dev, complete(current_attempt))).await);
     assert_eq!(done["ready_steps"], json!(["inspect"]));
-    assert_eq!(done["handoffs"].as_array().unwrap().len(), 1);
-    assert_eq!(done["handoffs"][0]["target"], reviewer);
+    let handoffs = done["handoffs"].as_array().unwrap();
+    assert_eq!(
+        handoffs.len(),
+        2,
+        "user resumption and developer successor are distinct intents"
+    );
+    let resumed = handoffs.iter().find(|h| h["sender"] == "user").unwrap();
+    assert_eq!(resumed["step"], "build");
+    assert_eq!(resumed["target"], dev);
+    assert_eq!(resumed["generation"], done["playbook"]["generation"]);
+    let successor = handoffs.iter().find(|h| h["sender"] == dev).unwrap();
+    assert_eq!(successor["step"], "inspect");
+    assert_eq!(successor["target"], reviewer);
+    assert_eq!(successor["generation"], done["playbook"]["generation"]);
     eventually("one addressed pipeline message", async || {
         let status = node.rpc(Request::Status).await;
         if let Reply::Status { messages, .. } = status {
@@ -984,5 +996,163 @@ async fn pending_handoff_survives_sender_exit_and_restart() {
     node.stop().await;
     node.start().await;
     check_receipt(&node, &sender, &target, &receipt).await;
+    node.stop().await;
+}
+
+/* REQ-059: authenticated user approval release resumes the pipeline with one
+user-origin, exact-target notice, without another agent mutation or restart resend. */
+#[tokio::test]
+async fn admin_release_hold_notifies_assigned_agent_once() {
+    use session_bridge::delivery::{Action, Actor, BlockerKind, Context, Operation};
+    use session_bridge::issues::store::IssueStore;
+    use session_bridge::workflow::AssigneeField;
+    use std::collections::BTreeMap;
+
+    let mut node = Node::new("delivery-user-resume", None);
+    let folder = node.home.path().join("work/shop");
+    fs::create_dir_all(&folder).unwrap();
+    let sockets = tempfile::Builder::new()
+        .prefix("sb-user-resume-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let private = sockets.path().join("inboxes");
+    session_bridge::store::ensure_private_dir(&private).unwrap();
+    let target_path = private.join("target.sock");
+    let _target_inbox = UnixListener::bind(&target_path).unwrap();
+    fs::set_permissions(&target_path, fs::Permissions::from_mode(0o600)).unwrap();
+    let target = record(
+        &node,
+        "target.json",
+        std::process::id(),
+        DEV,
+        &folder,
+        &target_path,
+    );
+    node.start().await;
+    eventually("assigned agent", async || {
+        is_live(&node, &target).await.then_some(())
+    })
+    .await;
+    let page = AdminPage::open(&node).await;
+    let read = page.ok(json!({"method":"workflow","project":folder})).await;
+    let mut workflow = read["workflow"].clone();
+    workflow["delivery"] = json!([
+        {"id":"inspect","label":"Inspect","state":"defined","assignee":"owner","required":false}
+    ]);
+    page.ok(
+        json!({"method":"user_save_workflow","project":folder,"version":0,"workflow":workflow}),
+    )
+    .await;
+    let issue = shown(node.rpc(create(&target, "User resumes delivery")).await);
+    let number = u32::try_from(issue["number"].as_u64().unwrap()).unwrap();
+    node.stop().await;
+
+    // Seed the held state while dispatch is stopped; no prior notification can race it.
+    let project = session_bridge::project_store::project_dir(&node.data(), &folder).unwrap();
+    let mut store = IssueStore::open(&project).unwrap();
+    let saved = store.get(number).unwrap();
+    let context = Context {
+        actor: Actor::Session {
+            id: target.clone(),
+            name: DEV.into(),
+            roles: Vec::new(),
+        },
+        state: saved.state,
+        owner_session: Some(target.clone()),
+        assignees: BTreeMap::from([(AssigneeField::Owner, target.clone())]),
+        can_work: true,
+    };
+    let book = store.playbook(number).unwrap();
+    store
+        .update_playbook(
+            number,
+            &Operation {
+                expected_version: book.version,
+                action: Action::SetRevision {
+                    revision: "approval-source".into(),
+                },
+            },
+            &context,
+            "Bind held work",
+            10,
+        )
+        .unwrap();
+    let book = store.playbook(number).unwrap();
+    store
+        .update_playbook(
+            number,
+            &Operation {
+                expected_version: book.version,
+                action: Action::Block {
+                    step: "inspect".into(),
+                    attempt_version: None,
+                    kind: BlockerKind::Approval,
+                    reason: "User decision required".into(),
+                },
+            },
+            &context,
+            "Hold for user",
+            11,
+        )
+        .unwrap();
+    let held = store.playbook(number).unwrap();
+    assert!(held.steps[0].approval_hold.is_some());
+    assert!(
+        store.handoffs(number).unwrap().is_empty(),
+        "no self-notification"
+    );
+    drop(store);
+
+    node.start().await;
+    eventually("assigned agent after restart", async || {
+        is_live(&node, &target).await.then_some(())
+    })
+    .await;
+    let page = AdminPage::open(&node).await;
+    page.ok(json!({
+        "method":"user_update_playbook","project":folder,"number":number,
+        "operation":{"action":"release_hold","step":"inspect","expected_version":held.version},
+        "note":"User approves resumption"
+    }))
+    .await;
+
+    // Reads only after approval: no agent operation can trigger the missing handoff.
+    let receipt = eventually("user-origin approval resumption notice", async || {
+        let current = shown(
+            node.rpc(Request::ShowIssue {
+                sender: target.clone(),
+                number,
+            })
+            .await,
+        );
+        assert!(current["playbook"]["steps"][0]["approval_hold"].is_null());
+        assert_eq!(current["ready_steps"], json!(["inspect"]));
+        let handoffs = current.get("handoffs")?.as_array().unwrap();
+        assert_eq!(
+            handoffs.len(),
+            1,
+            "one user action creates one targeted intent"
+        );
+        assert_eq!(handoffs[0]["sender"], "user");
+        assert_eq!(handoffs[0]["target"], target);
+        if handoffs[0]["state"] != "sent" {
+            return None;
+        }
+        Some(handoffs[0]["message_id"].as_str().unwrap().to_owned())
+    })
+    .await;
+    async fn verify_user_receipt(node: &Node, target: &str, receipt: &str) {
+        let Reply::Status { messages, .. } = node.rpc(Request::Status).await else {
+            panic!("expected bridge status");
+        };
+        assert_eq!(messages.len(), 1, "no agent impersonation or broadcast");
+        assert!(messages[0].sender.to_string().starts_with("user:"));
+        assert_eq!(messages[0].recipient.to_string(), target);
+        assert_eq!(messages[0].message_id.to_string(), receipt);
+    }
+    verify_user_receipt(&node, &target, &receipt).await;
+    node.stop().await;
+    node.start().await;
+    verify_user_receipt(&node, &target, &receipt).await;
     node.stop().await;
 }

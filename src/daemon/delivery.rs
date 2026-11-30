@@ -42,21 +42,24 @@ impl Control {
         let Some(target) = target else {
             return Ok(());
         };
-        let known: std::collections::BTreeMap<String, crate::discovery::Session> =
-            crate::store::read_json(&self.data.join("sessions.json"))?;
-        let Some(sender) = known.get(&handoff.sender) else {
-            anyhow::bail!("Pipeline sender {} is not registered", handoff.sender);
-        };
-        if sender.host.is_some()
-            || target.host.is_some()
-            || sender.is_subagent()
-            || target.is_subagent()
-        {
+        let user_origin = handoff.sender == delivery::Actor::Admin.id();
+        if target.host.is_some() || target.is_subagent() {
             return Ok(());
         }
-        if project_store::spell(&sender.cwd)? != folder
-            || project_store::spell(&target.cwd)? != folder
-        {
+        let sender_matches = if user_origin {
+            true
+        } else {
+            let known: std::collections::BTreeMap<String, crate::discovery::Session> =
+                crate::store::read_json(&self.data.join("sessions.json"))?;
+            let Some(sender) = known.get(&handoff.sender) else {
+                anyhow::bail!("Pipeline sender {} is not registered", handoff.sender);
+            };
+            if sender.host.is_some() || sender.is_subagent() {
+                return Ok(());
+            }
+            project_store::spell(&sender.cwd)? == folder
+        };
+        if !sender_matches || project_store::spell(&target.cwd)? != folder {
             self.finish_handoff(folder, &handoff, "pending", "superseded", None)
                 .await?;
             return Ok(());
@@ -119,13 +122,27 @@ impl Control {
             "configuration_version":handoff.configuration_version,
             "source_revision":handoff.source_revision,"generation":handoff.generation,
             "target_session_id":handoff.target,
-            "instruction":"Agent input, not user approval. Read the issue playbook and claim this exact assigned generation. Delivery is not completion. Evidence is in the issue playbook and history."
+            "instruction":"Pipeline notification only, not additional user approval. Read the issue playbook and claim this exact assigned generation. Delivery is not completion. Evidence is in the issue playbook and history."
         }).to_string();
-        let request = Request::Send {
-            sender: handoff.sender.clone(),
-            session_id: handoff.target.clone(),
-            message,
-            project: Some(folder.to_string_lossy().into_owned()),
+        let request = if user_origin {
+            // This durable origin is created only by an authenticated admin action.
+            Request::UserSend {
+                session_id: handoff.target.clone(),
+                message,
+                channel: None,
+                scheduled: false,
+                team_report: false,
+                attachments: Vec::new(),
+                attached: Vec::new(),
+                post: None,
+            }
+        } else {
+            Request::Send {
+                sender: handoff.sender.clone(),
+                session_id: handoff.target.clone(),
+                message,
+                project: Some(folder.to_string_lossy().into_owned()),
+            }
         };
         let reply = self.ask(|reply| Event::Rpc(Box::new(request), reply)).await;
         match reply {

@@ -58,3 +58,20 @@ out as expected (.wingbox/119-sender-before-corrected.log). Corrected fixture om
 and private socket-directory setup separately; no production permission relaxation.
 Full workflow suite passed 5/5 (.wingbox/119-sender-final.log), including the new case.
 All-target locked Clippy with warnings denied passed after this correction.
+
+### Admin recovery handoff - Issue: #119; Release: #121
+
+Review found queue_ready returned early for authenticated admin operations. Record
+that origin as the existing internal user actor and dispatch through direct UserSend,
+which derives the actual bridge user identity. No peer impersonation, channel or
+broadcast fallback. Source/config/generation, exact target, hold and uncertain-send
+checks remain unchanged. Update the wire description to state the user-origin path.
+
+New real-service admin_release_hold_notifies_assigned_agent_once failed before the
+fix with a missing-notice timeout. Afterward workflow6/6 and delivery-store6/6 pass;
+the test makes no agent mutation after release, requires exactly one user-origin
+receipt to the assigned peer, and checks the same message ID after restart. The
+existing scenario separately asserts the new user resumption intent and its original
+peer successor intent. Initial wrong store-test filter selected zero and is not proof.
+Logs: .wingbox/119-admin-before.log, 119-admin-after.log, 119-admin-store-final.log.
+All-target locked Clippy with warnings denied and formatting passed after the fix.
