@@ -907,10 +907,15 @@ async fn posts_without_a_mention_go_to_the_root_session() {
         reply["message"], "Mention @channel or a session (@name) to post in #mono",
         "{reply}"
     );
-    page.ok(json!({"method": "assign_role", "session_id": second_id, "role": "root"}))
-        .await;
-    // Assigning a role sends its instructions first (REQ-026).
-    let role = receive(&second).await.message.unwrap().content;
+    // Assigning a role sends its instructions first (REQ-026). Read while
+    // the assignment runs, as a live session does: the root role's frame is
+    // larger than a macOS socket buffer (8192 bytes), so its delivery waits
+    // for the reader.
+    let (_, frame) = tokio::join!(
+        page.ok(json!({"method": "assign_role", "session_id": second_id, "role": "root"})),
+        receive(&second)
+    );
+    let role = frame.message.unwrap().content;
     assert!(role.contains("Your role in this workspace: root"), "{role}");
     let posted = page.ok(post).await;
     assert_eq!(posted["receipts"].as_array().unwrap().len(), 1, "{posted}");
