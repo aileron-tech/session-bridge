@@ -201,7 +201,12 @@ Before crossing into Send, persist dispatching. Persist the returned receipt
 and message id when known. A crash or lost reply in dispatching becomes
 uncertain, never an automatic retry. Pending intents are retryable only before
 that boundary. No channel routing, mentions expansion, team fanout or paired
-project discovery is used. Each actual send has exactly one recipient.
+project discovery is used. Each actual send has exactly one recipient. Unresolved intents are
+reconciled during the regular drain when the live roster changes. Resolution checks
+the original generation, configuration, source and current step readiness, retains
+the original sender, and resolves only that step's current exact assignee. Stale
+intents become superseded. Reconciliation changes routing state only and preserves
+cross-generation dispatching/uncertain suppression and single-send deduplication.
 
 The message carries a compact structured handoff plus evidence references and
 states that it is a pipeline notification, not additional user approval. The recipient reads the current

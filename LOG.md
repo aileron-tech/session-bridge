@@ -87,3 +87,22 @@ Focused delivery suite passed 14/14, including the generation-only case
 (.wingbox/119-generation-only.log). Both claims use current CAS; changing only the
 generation field changes refusal to acceptance. No source mutation was used.
 All-target locked Clippy with warnings denied and formatting also passed.
+
+### Returning recipient reconciliation - Issue: #119; Release: #120
+
+Reviewer found unresolved intents were never revisited when an assigned peer returned.
+The regular drain now reconciles unresolved rows against the current roster. Store
+resolution is transactional, checks the original source/configuration/generation and
+step readiness, preserves sender identity, and queues only the affected step. Stale
+intents become superseded; uncertain/dispatching rows remain protected across generations.
+
+The new real-service test failed before with a missing-successor timeout, then the
+full workflow suite passed 7/7 after the fix. It restores the same registered peer
+without an issue/playbook mutation, verifies one exact-target receipt, unchanged
+execution state and no duplicate after restart. Added store regressions for stale
+versions, repeated resolution and uncertain/dispatching suppression. Logs retained
+under .wingbox/119-unresolved-before.log and 119-unresolved-after.log.
+Delivery-store tests passed 8/8; all-target locked Clippy with warnings denied and
+formatting passed. Refreshed Wingbox single-threaded after checks; saved reconcile
+reach and test-module analysis in .wingbox/119-unresolved-reach.txt and
+119-unresolved-test-analysis.txt. No runtime schema or public DTO changes.

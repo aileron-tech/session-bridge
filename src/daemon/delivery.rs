@@ -23,6 +23,55 @@ impl Control {
     }
 
     async fn drain_playbook(&self, folder: &Path) -> Result<()> {
+        let unresolved = self
+            .with_store(folder, false, |store| {
+                store
+                    .unresolved_handoffs()
+                    .map_err(|e| anyhow::anyhow!("{e}"))
+            })
+            .await?
+            .unwrap_or_default();
+        if !unresolved.is_empty() {
+            let known: std::collections::BTreeMap<String, crate::discovery::Session> =
+                crate::store::read_json(&self.data.join("sessions.json"))?;
+            let live = self.live.borrow().clone();
+            for handoff in unresolved {
+                let actor = if handoff.sender == delivery::Actor::Admin.id() {
+                    delivery::Actor::Admin
+                } else {
+                    let Some(sender) = known.get(&handoff.sender) else {
+                        eprintln!(
+                            "Unresolved handoff {} has an unregistered sender",
+                            handoff.id
+                        );
+                        continue;
+                    };
+                    if sender.host.is_some()
+                        || sender.is_subagent()
+                        || project_store::spell(&sender.cwd)? != folder
+                    {
+                        self.finish_handoff(folder, &handoff, "unresolved", "superseded", None)
+                            .await?;
+                        continue;
+                    }
+                    delivery::Actor::Session {
+                        id: sender.session_id.clone(),
+                        name: sender.name.clone(),
+                        roles: Vec::new(),
+                    }
+                };
+                self.with_store(folder, false, |store| {
+                    let issue = store
+                        .get(handoff.number)
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    let context = super::issues::delivery_context(&issue, actor, &live, folder);
+                    store
+                        .reconcile_handoff(&handoff, &context)
+                        .map_err(|e| anyhow::anyhow!("{e}"))
+                })
+                .await?;
+            }
+        }
         let pending = self
             .with_store(folder, false, |store| {
                 store.pending_handoffs().map_err(|e| anyhow::anyhow!("{e}"))

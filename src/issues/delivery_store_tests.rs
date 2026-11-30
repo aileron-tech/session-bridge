@@ -414,3 +414,142 @@ fn assignment_edit_and_target_handoff_are_one_transaction() {
     assert_eq!(pending[0].target, "codex:replacement");
     assert_eq!(store.handoffs(issue.number).unwrap()[0].state, "superseded");
 }
+
+/* REQ-059: stale unresolved intents cannot claim a newer revision; resolving the
+current intent repeatedly creates one target notice without changing execution. */
+#[test]
+fn unresolved_reconciliation_preserves_generation_and_deduplicates() {
+    let dir = folder();
+    let mut store = IssueStore::open(dir.path()).unwrap();
+    let issue = configured(&mut store);
+    let resolved = developer(&issue);
+    let mut missing = resolved.clone();
+    missing.assignees.clear();
+    store
+        .update_playbook(
+            issue.number,
+            &Operation {
+                expected_version: 0,
+                action: Action::SetRevision {
+                    revision: "source-a".into(),
+                },
+            },
+            &missing,
+            "Wait for recipient",
+            3,
+        )
+        .unwrap();
+    let stale = store.unresolved_handoffs().unwrap().remove(0);
+    let book = store.playbook(issue.number).unwrap();
+    store
+        .update_playbook(
+            issue.number,
+            &Operation {
+                expected_version: book.version,
+                action: Action::SetRevision {
+                    revision: "source-b".into(),
+                },
+            },
+            &missing,
+            "Different source still waits",
+            4,
+        )
+        .unwrap();
+    let before = store.playbook(issue.number).unwrap();
+    let version = store.get(issue.number).unwrap().version();
+
+    store.reconcile_handoff(&stale, &resolved).unwrap();
+    assert!(store.pending_handoffs().unwrap().is_empty());
+    assert_eq!(store.handoffs(issue.number).unwrap()[0].state, "superseded");
+    let current = store.unresolved_handoffs().unwrap();
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0].generation, before.generation);
+    assert_eq!(current[0].source_revision, "source-b");
+    store.reconcile_handoff(&current[0], &resolved).unwrap();
+    store.reconcile_handoff(&current[0], &resolved).unwrap();
+    let pending = store.pending_handoffs().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].target, "codex:review-id");
+    assert_eq!(pending[0].generation, before.generation);
+    assert_eq!(pending[0].source_revision, "source-b");
+    assert!(store.unresolved_handoffs().unwrap().is_empty());
+    assert_eq!(store.playbook(issue.number).unwrap(), before);
+    assert_eq!(store.get(issue.number).unwrap().version(), version);
+}
+
+/* REQ-059: reconciliation does not bypass cross-generation uncertainty, even
+when an older pending send crosses its dispatch boundary after a newer intent exists. */
+#[test]
+fn unresolved_reconciliation_never_resends_dispatching_or_uncertain_steps() {
+    for delivery_state in ["dispatching", "uncertain"] {
+        let dir = folder();
+        let mut store = IssueStore::open(dir.path()).unwrap();
+        let issue = configured(&mut store);
+        let resolved = developer(&issue);
+        store
+            .update_playbook(
+                issue.number,
+                &Operation {
+                    expected_version: 0,
+                    action: Action::SetRevision {
+                        revision: "source-a".into(),
+                    },
+                },
+                &resolved,
+                "Old pending generation",
+                3,
+            )
+            .unwrap();
+        let older = store.pending_handoffs().unwrap().remove(0);
+        let mut missing = resolved.clone();
+        missing.assignees.clear();
+        let book = store.playbook(issue.number).unwrap();
+        store
+            .update_playbook(
+                issue.number,
+                &Operation {
+                    expected_version: book.version,
+                    action: Action::SetRevision {
+                        revision: "source-b".into(),
+                    },
+                },
+                &missing,
+                "New unresolved generation",
+                4,
+            )
+            .unwrap();
+        let current = store.unresolved_handoffs().unwrap().remove(0);
+        assert!(current.generation > older.generation);
+        assert!(
+            store
+                .mark_handoff(older.id, "pending", "dispatching", None)
+                .unwrap()
+        );
+        if delivery_state == "uncertain" {
+            assert!(
+                store
+                    .mark_handoff(older.id, "dispatching", "uncertain", None)
+                    .unwrap()
+            );
+        }
+        let before = store.playbook(issue.number).unwrap();
+
+        store.reconcile_handoff(&current, &resolved).unwrap();
+        store.reconcile_handoff(&current, &resolved).unwrap();
+        assert!(
+            store.pending_handoffs().unwrap().is_empty(),
+            "{delivery_state}"
+        );
+        let handoffs = store.handoffs(issue.number).unwrap();
+        assert_eq!(handoffs.len(), 2);
+        assert_eq!(
+            handoffs.iter().find(|h| h.id == older.id).unwrap().state,
+            delivery_state
+        );
+        assert_eq!(
+            handoffs.iter().find(|h| h.id == current.id).unwrap().state,
+            "superseded"
+        );
+        assert_eq!(store.playbook(issue.number).unwrap(), before);
+    }
+}

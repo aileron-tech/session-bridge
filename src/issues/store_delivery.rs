@@ -346,11 +346,24 @@ impl IssueStore {
         playbook: &Playbook,
         context: &DeliveryContext,
     ) -> Result<(), Refusal> {
+        Self::queue_ready_step(db, number, playbook, context, None)
+    }
+
+    fn queue_ready_step(
+        db: &Connection,
+        number: u32,
+        playbook: &Playbook,
+        context: &DeliveryContext,
+        only_step: Option<&str>,
+    ) -> Result<(), Refusal> {
         let sender = context.actor.id();
         let Some(revision) = &playbook.source_revision else {
             return Ok(());
         };
         for id in delivery::ready_steps(playbook, &context.state) {
+            if only_step.is_some_and(|wanted| wanted != id) {
+                continue;
+            }
             let Some(step) = playbook
                 .configuration
                 .delivery
@@ -366,6 +379,7 @@ impl IssueStore {
                 .unwrap_or("");
             db.execute("UPDATE delivery_outbox SET state='superseded' WHERE number=?1 AND generation=?2 AND step=?3 AND state='pending' AND target<>?4", params![number,stored_time(playbook.generation).map_err(sql)?,id,target]).map_err(sql)?;
             if target == sender {
+                db.execute("UPDATE delivery_outbox SET state='superseded' WHERE number=?1 AND generation=?2 AND step=?3 AND state='unresolved'", params![number,stored_time(playbook.generation).map_err(sql)?,id]).map_err(sql)?;
                 continue;
             }
             let state = if target.is_empty() {
@@ -401,18 +415,61 @@ impl IssueStore {
         tx.commit().map_err(sql)
     }
 
+    /// Resolve only the original definitely-unsent intent, never a newer generation.
+    pub fn reconcile_handoff(
+        &mut self,
+        handoff: &Handoff,
+        context: &DeliveryContext,
+    ) -> Result<(), Refusal> {
+        if context.actor.id() != handoff.sender {
+            return Err(delivery_error("Handoff origin changed"));
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        let unresolved: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM delivery_outbox WHERE id=?1 AND state='unresolved')",
+                [handoff.id],
+                |row| row.get(0),
+            )
+            .map_err(sql)?;
+        if unresolved {
+            let issue = Self::read_issue(&tx, handoff.number)
+                .map_err(sql)?
+                .ok_or(IssueError::NotFound(handoff.number))?;
+            let book = Self::read_playbook(&tx, handoff.number)?;
+            let current = issue.state == context.state
+                && book.generation == handoff.generation
+                && book.configuration_version == handoff.configuration_version
+                && book.source_revision.as_ref() == Some(&handoff.source_revision)
+                && delivery::ready_steps(&book, &issue.state).contains(&handoff.step);
+            if current {
+                Self::queue_ready_step(&tx, handoff.number, &book, context, Some(&handoff.step))?;
+            } else {
+                tx.execute("UPDATE delivery_outbox SET state='superseded' WHERE id=?1 AND state='unresolved'", [handoff.id]).map_err(sql)?;
+            }
+        }
+        tx.commit().map_err(sql)
+    }
+
+    pub fn unresolved_handoffs(&self) -> Result<Vec<Handoff>, Refusal> {
+        self.read_handoffs(None, "unresolved")
+    }
+
     pub fn pending_handoffs(&self) -> Result<Vec<Handoff>, Refusal> {
-        self.read_handoffs(None)
+        self.read_handoffs(None, "pending")
     }
 
     pub fn handoffs(&self, number: u32) -> Result<Vec<Handoff>, Refusal> {
-        self.read_handoffs(Some(number))
+        self.read_handoffs(Some(number), "")
     }
 
-    fn read_handoffs(&self, number: Option<u32>) -> Result<Vec<Handoff>, Refusal> {
-        let mut query = self.db.prepare("SELECT id,number,generation,step,configuration_version,source_revision,sender,target,state,message_id FROM delivery_outbox WHERE (?1 IS NULL AND state='pending') OR number=?1 ORDER BY id").map_err(sql)?;
+    fn read_handoffs(&self, number: Option<u32>, state: &str) -> Result<Vec<Handoff>, Refusal> {
+        let mut query = self.db.prepare("SELECT id,number,generation,step,configuration_version,source_revision,sender,target,state,message_id FROM delivery_outbox WHERE (?1 IS NULL AND state=?2) OR number=?1 ORDER BY id").map_err(sql)?;
         query
-            .query_map([number], |r| {
+            .query_map(params![number, state], |r| {
                 Ok(Handoff {
                     id: r.get(0)?,
                     number: r.get(1)?,

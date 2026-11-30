@@ -1156,3 +1156,194 @@ async fn admin_release_hold_notifies_assigned_agent_once() {
     verify_user_receipt(&node, &target, &receipt).await;
     node.stop().await;
 }
+
+/* REQ-059: unresolved routing resumes when the assigned peer returns, without
+another issue/playbook mutation, and retains one exact-target receipt across restart. */
+#[tokio::test]
+async fn unresolved_handoff_resumes_when_assigned_peer_returns() {
+    use session_bridge::delivery::{Action, Actor, Context, Operation};
+    use session_bridge::issues::store::IssueStore;
+    use session_bridge::workflow::AssigneeField;
+    use std::collections::BTreeMap;
+
+    let mut node = Node::new("delivery-returned-peer", None);
+    let folder = node.home.path().join("work/shop");
+    fs::create_dir_all(&folder).unwrap();
+    let sockets = tempfile::Builder::new()
+        .prefix("sb-returned-peer-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let private = sockets.path().join("inboxes");
+    session_bridge::store::ensure_private_dir(&private).unwrap();
+    let sender_path = private.join("sender.sock");
+    let target_path = private.join("target.sock");
+    let _sender_inbox = UnixListener::bind(&sender_path).unwrap();
+    let _target_inbox = UnixListener::bind(&target_path).unwrap();
+    for path in [&sender_path, &target_path] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let target_process = Command::new("/bin/sleep")
+        .arg("300")
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let sender = record(
+        &node,
+        "sender.json",
+        std::process::id(),
+        DEV,
+        &folder,
+        &sender_path,
+    );
+    let target = record(
+        &node,
+        "target.json",
+        target_process.id().unwrap(),
+        REVIEWER,
+        &folder,
+        &target_path,
+    );
+    let target_record_path = node.home.path().join(".claude/sessions/target.json");
+    let target_record = fs::read(&target_record_path).unwrap();
+    node.start().await;
+    for id in [&sender, &target] {
+        eventually("registered pipeline peer", async || {
+            is_live(&node, id).await.then_some(())
+        })
+        .await;
+    }
+    let page = AdminPage::open(&node).await;
+    let read = page.ok(json!({"method":"workflow","project":folder})).await;
+    let mut workflow = read["workflow"].clone();
+    workflow["delivery"] = json!([
+        {"id":"inspect","label":"Inspect","state":"defined","assignee":"reviewer","required":false}
+    ]);
+    page.ok(
+        json!({"method":"user_save_workflow","project":folder,"version":0,"workflow":workflow}),
+    )
+    .await;
+    let mut request = create(&sender, "Wait for assigned successor");
+    if let Request::CreateIssue { reviewer, .. } = &mut request {
+        *reviewer = Some(REVIEWER.into());
+    }
+    let issue = shown(node.rpc(request).await);
+    let number = u32::try_from(issue["number"].as_u64().unwrap()).unwrap();
+    node.stop().await;
+    fs::remove_file(&target_record_path).unwrap();
+
+    // The assignment remains, but this live-roster snapshot cannot resolve its recipient.
+    let project = session_bridge::project_store::project_dir(&node.data(), &folder).unwrap();
+    let mut store = IssueStore::open(&project).unwrap();
+    let saved = store.get(number).unwrap();
+    assert_eq!(saved.reviewer.as_deref(), Some(REVIEWER));
+    let book = store.playbook(number).unwrap();
+    let context = Context {
+        actor: Actor::Session {
+            id: sender.clone(),
+            name: DEV.into(),
+            roles: Vec::new(),
+        },
+        state: saved.state,
+        owner_session: Some(sender.clone()),
+        assignees: BTreeMap::from([(AssigneeField::Owner, sender.clone())]),
+        can_work: true,
+    };
+    store
+        .update_playbook(
+            number,
+            &Operation {
+                expected_version: book.version,
+                action: Action::SetRevision {
+                    revision: "returning-peer-source".into(),
+                },
+            },
+            &context,
+            "Persist unresolved successor",
+            10,
+        )
+        .unwrap();
+    let unresolved = store.handoffs(number).unwrap();
+    assert_eq!(unresolved.len(), 1);
+    assert_eq!(unresolved[0].state, "unresolved");
+    assert!(unresolved[0].target.is_empty());
+    assert_eq!(unresolved[0].sender, sender);
+    let saved_playbook = store.playbook(number).unwrap();
+    let saved_issue_version = store.get(number).unwrap().version();
+    drop(store);
+
+    node.start().await;
+    eventually("sender after restart", async || {
+        is_live(&node, &sender).await.then_some(())
+    })
+    .await;
+    assert!(!is_live(&node, &target).await);
+    let waiting = shown(
+        node.rpc(Request::ShowIssue {
+            sender: sender.clone(),
+            number,
+        })
+        .await,
+    );
+    assert_eq!(waiting["handoffs"][0]["state"], "unresolved");
+
+    // Restore the same peer record and PID: no new session or issue operation.
+    fs::write(&target_record_path, &target_record).unwrap();
+    eventually("same assigned peer returns", async || {
+        is_live(&node, &target).await.then_some(())
+    })
+    .await;
+    let receipt = eventually("resolved successor notice", async || {
+        let current = shown(
+            node.rpc(Request::ShowIssue {
+                sender: sender.clone(),
+                number,
+            })
+            .await,
+        );
+        assert_eq!(current["version"], saved_issue_version);
+        assert_eq!(
+            current["playbook"],
+            serde_json::to_value(&saved_playbook).unwrap()
+        );
+        let handoffs = current.get("handoffs")?.as_array().unwrap();
+        let sent: Vec<_> = handoffs.iter().filter(|h| h["state"] == "sent").collect();
+        if sent.is_empty() {
+            return None;
+        }
+        assert_eq!(
+            sent.len(),
+            1,
+            "returning peer receives one successor notice"
+        );
+        assert_eq!(sent[0]["sender"], sender);
+        assert_eq!(sent[0]["target"], target);
+        assert!(
+            handoffs
+                .iter()
+                .all(|h| h["state"] == "sent" || h["state"] == "superseded")
+        );
+        Some(sent[0]["message_id"].as_str().unwrap().to_owned())
+    })
+    .await;
+    async fn verify_receipt(node: &Node, sender: &str, target: &str, receipt: &str) {
+        let Reply::Status { messages, .. } = node.rpc(Request::Status).await else {
+            panic!("expected bridge status");
+        };
+        let sent: Vec<_> = messages
+            .iter()
+            .filter(|m| m.sender.to_string() == sender)
+            .collect();
+        assert_eq!(
+            sent.len(),
+            1,
+            "no broadcast or duplicate after peer recovery"
+        );
+        assert_eq!(sent[0].recipient.to_string(), target);
+        assert_eq!(sent[0].message_id.to_string(), receipt);
+    }
+    verify_receipt(&node, &sender, &target, &receipt).await;
+    node.stop().await;
+    node.start().await;
+    verify_receipt(&node, &sender, &target, &receipt).await;
+    node.stop().await;
+}
