@@ -69,6 +69,8 @@ fn keeps_records_for_30_days_and_refreshes_hourly() {
         name: "mono-qa-1".into(),
         prompt: "go".into(),
         last_seen: seen,
+        client_pid: None,
+        closed_at: None,
     };
     let launches = Launches {
         sessions: [
@@ -94,6 +96,94 @@ fn keeps_records_for_30_days_and_refreshes_hourly() {
     );
 }
 
+/* REQ-049: L-1 (#82): a launches.json written before the client pid and
+the close time existed reads with neither; a record without them writes
+the same bytes as before; with them it round-trips. */
+#[test]
+fn reads_and_writes_records_with_and_without_a_client() {
+    let old = r#"{"sessions":{"codex:t":{"agent":"codex","role":"qa","by_user":false,"flags":"","cwd":"/w/mono","name":"mono-qa-1","prompt":"go","last_seen":5}}}"#;
+    let launches: Launches = serde_json::from_str(old).unwrap();
+    let record = &launches.sessions["codex:t"];
+    assert_eq!((record.client_pid, record.closed_at), (None, None));
+    assert_eq!(serde_json::to_string(&launches).unwrap(), old);
+    let client = LaunchRecord {
+        client_pid: Some(4242),
+        closed_at: Some(77),
+        ..record.clone()
+    };
+    let text = serde_json::to_string(&client).unwrap();
+    assert!(text.contains(r#""client_pid":4242"#), "{text}");
+    assert!(text.contains(r#""closed_at":77"#), "{text}");
+    assert_eq!(serde_json::from_str::<LaunchRecord>(&text).unwrap(), client);
+}
+
+/* REQ-049: L-1 (#82): a restart's new client takes over the record's
+client pid and clears a close time copied with the record; a record without
+a client pid never gains one, and the same pid changes nothing. A live session's client pid is its record's while that process
+lives; a resumed conversation keeps its session id. */
+#[test]
+fn the_client_pid_follows_the_restart_claim() {
+    let record = LaunchRecord {
+        agent: Agent::Codex,
+        role: "qa".into(),
+        model: None,
+        effort: None,
+        by_user: true,
+        flags: String::new(),
+        cwd: "/w/mono".into(),
+        name: "mono-qa-1".into(),
+        prompt: "go".into(),
+        last_seen: 5,
+        client_pid: Some(10),
+        closed_at: None,
+    };
+    assert_eq!(
+        reclaimed(&record, 20),
+        Some(LaunchRecord {
+            client_pid: Some(20),
+            ..record.clone()
+        })
+    );
+    assert_eq!(reclaimed(&record, 10), None);
+    let closed = LaunchRecord {
+        closed_at: Some(9),
+        ..record.clone()
+    };
+    assert_eq!(
+        reclaimed(&closed, 10),
+        Some(LaunchRecord {
+            closed_at: None,
+            ..closed.clone()
+        }),
+        "a claim is never closed"
+    );
+    let plain = LaunchRecord {
+        client_pid: None,
+        ..record.clone()
+    };
+    assert_eq!(reclaimed(&plain, 20), None);
+
+    assert_eq!(live_client(Some(&record), |pid| pid == 10), Some(10));
+    assert_eq!(live_client(Some(&record), |_| false), None);
+    assert_eq!(live_client(Some(&plain), |_| true), None);
+    assert_eq!(live_client(None, |_| true), None);
+
+    let thread = Uuid::new_v4();
+    assert_eq!(
+        Resume::Codex { thread }.session_id(),
+        format!("codex:{thread}")
+    );
+    let session = Uuid::new_v4();
+    assert_eq!(
+        Resume::Claude {
+            session,
+            name: "n".into()
+        }
+        .session_id(),
+        format!("claude:{session}")
+    );
+}
+
 /* REQ-049: P-1: the no-launch-record reason says exactly why. */
 #[test]
 fn says_why_a_session_cannot_restart() {
@@ -108,6 +198,38 @@ fn says_why_a_session_cannot_restart() {
         }
         .to_string(),
         "x is on laptop-b; restart it there"
+    );
+}
+
+/* REQ-057: AC-2: a restart of a session that holds root is refused with
+the same text as its close. */
+#[test]
+fn a_root_holder_is_refused_restart_with_the_close_text() {
+    let holds = super::super::stop::HoldsRoot("boss".into());
+    let text = "boss holds root; the bridge does not close or restart it";
+    assert_eq!(RestartRefusal::from(holds.clone()).to_string(), text);
+    assert_eq!(super::super::SpawnError::from(holds).to_string(), text);
+}
+
+/* REQ-057: AC-3 (N-4): a listing marks the session that holds root and
+gives the one text, with no restart offered; other views carry no flag. */
+#[test]
+fn a_root_holder_is_listed_as_holding_root() {
+    assert_eq!(
+        serde_json::to_value(root_view("boss")).unwrap(),
+        serde_json::json!({
+            "holds_root": true,
+            "refused": "boss holds root; the bridge does not close or restart it"
+        })
+    );
+    let offered = crate::discovery::RestartView {
+        ok: Some(true),
+        refused: None,
+        holds_root: None,
+    };
+    assert_eq!(
+        serde_json::to_value(offered).unwrap(),
+        serde_json::json!({"ok": true})
     );
 }
 
