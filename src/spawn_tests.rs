@@ -1140,3 +1140,29 @@ fn one_decision_puts_a_codex_start_on_the_app_server() {
     assert!(!runs_remote(&settings, true, true));
     assert!(!runs_remote(&settings, false, false));
 }
+
+/* REQ-028: #82 OQ-3 (S3c): a failed Codex claim frees its name at once only
+when no thread was made. When the app server made and named the thread but
+the bridge could not record it, the name stays reserved until that thread
+is listed under it (unbound, as its Codex name) or the bind window ends, so
+a start in between gets the next number and no two sessions share it. */
+#[test]
+fn a_claim_that_made_a_thread_keeps_its_name_reserved() {
+    let mut names = SessionNames::default();
+    names.claimed.insert("mono-qa-1".into(), 1_000);
+    names.claim_failed("mono-qa-1", ClaimFailure::ThreadMade);
+    let taken = taken_names(&[], std::iter::empty(), &names);
+    assert_eq!(next_name("mono", "qa", taken), "mono-qa-2");
+    let mut listed = vec![crate::discovery::Session {
+        name: "mono-qa-1".into(),
+        ..session("codex:leftover", 900, "session")
+    }];
+    names.apply(&mut listed, &BTreeMap::new(), 1_001);
+    assert_eq!(listed[0].name, "mono-qa-1");
+    assert!(names.claimed.is_empty(), "{:?}", names.claimed);
+    names.claimed.insert("mono-dev-1".into(), 1_000);
+    names.claim_failed("mono-dev-1", ClaimFailure::NoThread);
+    assert_eq!(names.unbound().count(), 0);
+    let taken = taken_names(&[], std::iter::empty(), &names);
+    assert_eq!(next_name("mono", "dev", taken), "mono-dev-1");
+}

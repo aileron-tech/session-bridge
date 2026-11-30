@@ -541,7 +541,7 @@ impl Control {
         let thread = match created {
             Ok(thread) => thread,
             Err(why) => {
-                names.claimed.remove(&pending.name);
+                names.claim_failed(&pending.name, spawn::ClaimFailure::NoThread);
                 anyhow::bail!(
                     "The Codex app server did not create the session's thread: {why}. Start the session again."
                 );
@@ -552,7 +552,9 @@ impl Control {
         next.sessions
             .insert(session_id.clone(), pending.name.clone());
         if let Err(e) = store::write_json(&self.data.join("names.json"), &next) {
-            names.claimed.remove(&pending.name);
+            // The thread exists and will be listed under the name: keep it
+            // reserved until then, so no start in between takes it too.
+            names.claim_failed(&pending.name, spawn::ClaimFailure::ThreadMade);
             return Err(e.context("Could not record the session's name; start the session again"));
         }
         // The client is the launch process itself: on unix the launch execs

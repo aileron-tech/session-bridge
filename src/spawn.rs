@@ -1123,6 +1123,17 @@ pub struct Launched {
     pub record: Option<Box<launch::LaunchRecord>>,
 }
 
+/// Why a claim that reserved a name for a Codex thread failed (#82).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimFailure {
+    /// The app server made no usable thread.
+    NoThread,
+    /// The app server made and named the thread; the bridge could not
+    /// record it. The thread stays, unbound (OQ-3), and is listed under
+    /// its Codex name, the start's.
+    ThreadMade,
+}
+
 /// How long a session under a launched process (not the process itself) may
 /// take to appear and still take its name; after that, a session started
 /// under it (for example from the agent's own shell) does not inherit it.
@@ -1135,6 +1146,18 @@ impl SessionNames {
             .values()
             .map(|l| l.name.as_str())
             .chain(self.claimed.keys().map(String::as_str))
+    }
+    /// Ends the reservation of `name` after its claim failed: at once when
+    /// no thread was made; when one was, only once that thread is listed
+    /// under the name or the bind window ends ([`Self::apply`]), so no
+    /// start in between takes the name twice (#82 OQ-3).
+    pub fn claim_failed(&mut self, name: &str, failure: ClaimFailure) {
+        match failure {
+            ClaimFailure::NoThread => {
+                self.claimed.remove(name);
+            }
+            ClaimFailure::ThreadMade => {}
+        }
     }
     /// Names `sessions` (parents only), binding launched processes: a
     /// session whose own process is the launched one (the launch execs the

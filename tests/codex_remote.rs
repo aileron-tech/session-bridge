@@ -16,7 +16,10 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::net::UnixListener;
@@ -44,8 +47,19 @@ while True:
 /// touches its second argument once the file is held.
 const HOLD: &str = "#!/bin/sh\nexec 3<\"$1\"\n: > \"$2\"\nwhile :; do sleep 1 3<&-; done\n";
 
-/// The stand-in app server's state: where it keeps threads, and the rollout
-/// path it reported per thread.
+/// How the stand-in app server fails a thread's creation, while set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fail {
+    /// thread/start is refused with an error.
+    Refuse,
+    /// thread/start is never answered.
+    Hang,
+    /// thread/name/set is agreed to but writes no rollout.
+    NoRollout,
+}
+
+/// One test's stand-in app server: where it keeps threads, the rollout path
+/// it reported per thread, what it was asked, and how it behaves.
 struct Codex {
     home: PathBuf,
     tools: PathBuf,
@@ -53,25 +67,34 @@ struct Codex {
     requests: Mutex<Vec<Value>>,
     /// The `codex-hold` processes, ended and reaped by [`Holders`].
     holders: Mutex<Vec<std::process::Child>>,
+    /// While set, thread/start is answered only after 1 s, so a test can act
+    /// while a claim waits for its thread.
+    slow_start: AtomicBool,
+    fail: Mutex<Option<Fail>>,
+}
+impl Codex {
+    fn count(&self, method: &str) -> usize {
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r["method"] == method)
+            .count()
+    }
 }
 
 /// Ends and reaps every `codex-hold` process at the test's end, also when it
 /// fails.
-struct Holders;
+struct Holders(&'static Codex);
 impl Drop for Holders {
     fn drop(&mut self) {
-        let Some(codex) = CODEX.get() else { return };
-        let mut holders = codex.holders.lock().unwrap_or_else(|e| e.into_inner());
+        let mut holders = self.0.holders.lock().unwrap_or_else(|e| e.into_inner());
         for mut holder in holders.drain(..) {
             let _ = holder.kill();
             let _ = holder.wait();
         }
     }
 }
-static CODEX: OnceLock<Codex> = OnceLock::new();
-/// While set, the stand-in answers thread/start only after 1 s, so a test
-/// can act while a claim waits for its thread.
-static SLOW_START: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// A live thread named `name` in `cwd`: its rollout and index line, held by
 /// a `codex-hold` process, as the app server keeps a named thread.
@@ -101,13 +124,19 @@ fn live_thread(codex: &Codex, id: &str, path: &Path, cwd: &str, name: &str) {
 
 /// How the stand-in app server answers: thread/start gives a new id and a
 /// rollout path and writes nothing; thread/name/set writes and holds the
-/// rollout; everything else is agreed to.
-fn answer(request: &Value) -> Value {
-    let codex = CODEX.get().unwrap();
+/// rollout; everything else is agreed to. `None` is no answer at all; an
+/// error is Codex's refusal. [`Fail`] changes that while set.
+fn answer(codex: &Codex, request: &Value) -> Option<Result<Value, String>> {
     codex.requests.lock().unwrap().push(request.clone());
+    let fail = *codex.fail.lock().unwrap();
     match request["method"].as_str() {
+        Some("thread/start") if fail == Some(Fail::Refuse) => {
+            Some(Err("thread/start is not allowed here".into()))
+        }
+        Some("thread/start") if fail == Some(Fail::Hang) => None,
+        Some("thread/name/set") if fail == Some(Fail::NoRollout) => Some(Ok(json!({}))),
         Some("thread/start") => {
-            if SLOW_START.load(std::sync::atomic::Ordering::SeqCst) {
+            if codex.slow_start.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_secs(1));
             }
             let id = Uuid::new_v4().to_string();
@@ -121,20 +150,22 @@ fn answer(request: &Value) -> Value {
                 .lock()
                 .unwrap()
                 .insert(id.clone(), (path.clone(), cwd));
-            json!({"thread": {"id": id, "path": path, "name": null}})
+            Some(Ok(
+                json!({"thread": {"id": id, "path": path, "name": null}}),
+            ))
         }
         Some("thread/name/set") => {
             let id = request["params"]["threadId"].as_str().unwrap();
             let name = request["params"]["name"].as_str().unwrap();
             let (path, cwd) = codex.rollouts.lock().unwrap()[id].clone();
             live_thread(codex, id, &path, &cwd, name);
-            json!({})
+            Some(Ok(json!({})))
         }
-        _ => json!({}),
+        _ => Some(Ok(json!({}))),
     }
 }
 
-fn app_server(socket: &Path) {
+fn app_server(socket: &Path, codex: &'static Codex) {
     fs::create_dir_all(socket.parent().unwrap()).unwrap();
     let listener = UnixListener::bind(socket).unwrap();
     tokio::spawn(async move {
@@ -147,9 +178,17 @@ fn app_server(socket: &Path) {
                     if request.get("id").is_none() {
                         continue;
                     }
-                    let result = tokio::task::block_in_place(|| answer(&request));
-                    let reply = json!({"id": request["id"], "result": result});
-                    ws.send(Message::text(reply.to_string())).await.unwrap();
+                    let reply = match tokio::task::block_in_place(|| answer(codex, &request)) {
+                        // Stands for an answer that never comes.
+                        None => continue,
+                        Some(Ok(result)) => json!({"id": request["id"], "result": result}),
+                        Some(Err(why)) => json!({"id": request["id"],
+                            "error": {"code": -32600, "message": why}}),
+                    };
+                    if ws.send(Message::text(reply.to_string())).await.is_err() {
+                        // The bridge gave up on this connection (its limit).
+                        break;
+                    }
                 }
             });
         }
@@ -217,18 +256,21 @@ async fn start(page: &AdminPage, logs: &Path, work: &Path, role: &str) -> (Strin
     (name, args)
 }
 
-/* REQ-028: #82 AC-1, AC-2, AC-3 (criteria 6, 7, 8; B-8): a Codex session the
-bridge starts on the app server gets its thread at the claim: the app server
-creates and names it (cwd, model and effort only), the client resumes that
-thread with the first prompt (REQ-041), and the session is listed under the
-name the start returned. A start of the same role made while the previous
-claim waits for its thread gets the next name (B-1); two roles in one directory get
-two threads and two names, each with its role. A root started this way holds root on its very
-first request, with no discovery round waited for; a thread with the same
-Codex name that the bridge did not bind gets no root. */
-#[tokio::test(flavor = "multi_thread")]
-async fn a_remote_codex_start_is_named_and_holds_its_role() {
-    let mut node = Node::new("cr", None);
+/// A bridge with the stand-in terminal, client and app server, and the
+/// roles dev and qa.
+struct Bridge {
+    node: Node,
+    page: AdminPage,
+    home: PathBuf,
+    logs: PathBuf,
+    work: PathBuf,
+    codex: &'static Codex,
+    _holders: Holders,
+    _cleanup: Cleanup,
+}
+
+async fn bridge(prefix: &str) -> Bridge {
+    let mut node = Node::new(prefix, None);
     let home = node.home.path().to_path_buf();
     let (tools, logs, work) = (
         home.join("tools"),
@@ -251,30 +293,56 @@ async fn a_remote_codex_start_is_named_and_holds_its_role() {
         ),
         ("SB_TEST_LOGS".into(), logs.display().to_string()),
     ]);
-    let _cleanup = Cleanup(tools.clone());
-    let _holders = Holders;
-    assert!(
-        CODEX
-            .set(Codex {
-                home: codex_home.clone(),
-                tools: tools.clone(),
-                rollouts: Mutex::default(),
-                requests: Mutex::default(),
-                holders: Mutex::default(),
-            })
-            .is_ok()
+    let cleanup = Cleanup(tools.clone());
+    let codex: &'static Codex = Box::leak(Box::new(Codex {
+        home: codex_home.clone(),
+        tools,
+        rollouts: Mutex::default(),
+        requests: Mutex::default(),
+        holders: Mutex::default(),
+        slow_start: AtomicBool::new(false),
+        fail: Mutex::default(),
+    }));
+    app_server(
+        &session_bridge::codex_wake::control_socket(&codex_home),
+        codex,
     );
-    app_server(&session_bridge::codex_wake::control_socket(&codex_home));
     node.start().await;
     let page = AdminPage::open(&node).await;
     for role in ["dev", "qa"] {
         page.ok(json!({"method": "save_role", "name": role, "prompt": format!("Work as {role}.")}))
             .await;
     }
+    Bridge {
+        node,
+        page,
+        home,
+        logs,
+        work,
+        codex,
+        _holders: Holders(codex),
+        _cleanup: cleanup,
+    }
+}
+
+/* REQ-028: #82 AC-1, AC-2, AC-3 (criteria 6, 7, 8; B-8): a Codex session the
+bridge starts on the app server gets its thread at the claim: the app server
+creates and names it (cwd, model and effort only), the client resumes that
+thread with the first prompt (REQ-041), and the session is listed under the
+name the start returned. A start of the same role made while the previous
+claim waits for its thread gets the next name (B-1); two roles in one directory get
+two threads and two names, each with its role. A root started this way holds root on its very
+first request, with no discovery round waited for; a thread with the same
+Codex name that the bridge did not bind gets no root. */
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_codex_start_is_named_and_holds_its_role() {
+    let mut b = bridge("cr").await;
+    let (page, logs, work, codex) = (&b.page, &b.logs, &b.work, b.codex);
+    let codex_home = b.home.join(".codex");
 
     // AC-1: created and named at the claim, resumed by the client. start()
     // returns once the client runs, without waiting for a listing.
-    let (dev, args) = start(&page, &logs, &work, "dev").await;
+    let (dev, args) = start(page, logs, work, "dev").await;
     assert_eq!(dev, "mono-dev-1");
     let thread = resumed_thread(&args);
     assert_eq!(args[0], "resume", "{args:?}");
@@ -283,13 +351,13 @@ async fn a_remote_codex_start_is_named_and_holds_its_role() {
         "{args:?}"
     );
     assert!(args.last().unwrap().contains("Work as dev."), "{args:?}");
-    let requests = CODEX.get().unwrap().requests.lock().unwrap().clone();
+    let requests = codex.requests.lock().unwrap().clone();
     let methods: Vec<&str> = requests
         .iter()
         .filter_map(|r| r["method"].as_str())
         .collect();
     assert_eq!(methods, ["initialize", "thread/start", "thread/name/set"]);
-    let cwd = fs::canonicalize(&work).unwrap();
+    let cwd = fs::canonicalize(work).unwrap();
     assert_eq!(requests[1]["params"], json!({"cwd": cwd}));
     assert_eq!(
         requests[2]["params"],
@@ -298,25 +366,14 @@ async fn a_remote_codex_start_is_named_and_holds_its_role() {
     // B-1: a start of the same role made while the previous one's claim
     // waits for its thread (the stand-in holds thread/start back): the
     // claimed name stays taken, so it gets the next number.
-    SLOW_START.store(true, std::sync::atomic::Ordering::SeqCst);
-    let before = clients(&logs).len();
+    codex.slow_start.store(true, Ordering::SeqCst);
+    let before = clients(logs).len();
     let second = page
         .ok(json!({"method": "spawn", "project": work, "agent": "codex", "role": "dev"}))
         .await;
     assert_eq!(second["name"], "mono-dev-2", "{second}");
-    let thread_starts = || {
-        CODEX
-            .get()
-            .unwrap()
-            .requests
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|r| r["method"] == "thread/start")
-            .count()
-    };
     eventually("mono-dev-2's claim asks for its thread", async || {
-        (thread_starts() == 2).then_some(())
+        (codex.count("thread/start") == 2).then_some(())
     })
     .await;
     let third = page
@@ -324,11 +381,11 @@ async fn a_remote_codex_start_is_named_and_holds_its_role() {
         .await;
     assert_eq!(third["name"], "mono-dev-3", "{third}");
     let runs = eventually("both clients run", async || {
-        let all = clients(&logs);
+        let all = clients(logs);
         (all.len() == before + 2).then(|| all[before..].to_vec())
     })
     .await;
-    SLOW_START.store(false, std::sync::atomic::Ordering::SeqCst);
+    codex.slow_start.store(false, Ordering::SeqCst);
     let mut threads: Vec<String> = runs.iter().map(|a| resumed_thread(a)).collect();
     threads.push(thread.clone());
     threads.sort();
@@ -336,12 +393,15 @@ async fn a_remote_codex_start_is_named_and_holds_its_role() {
     assert_eq!(threads.len(), 3, "{runs:?}");
     let id = format!("codex:{thread}");
     let listed = eventually("mono-dev-1 listed under its thread", async || {
-        local(&node).await.into_iter().find(|s| s.session_id == id)
+        local(&b.node)
+            .await
+            .into_iter()
+            .find(|s| s.session_id == id)
     })
     .await;
     assert_eq!(listed.name, "mono-dev-1");
     // AC-3: another role in the same directory: its own thread and name.
-    let (qa, args) = start(&page, &logs, &work, "qa").await;
+    let (qa, args) = start(page, logs, work, "qa").await;
     assert_eq!(qa, "mono-qa-1");
     let third = resumed_thread(&args);
     assert_ne!(third, thread);
@@ -352,10 +412,11 @@ async fn a_remote_codex_start_is_named_and_holds_its_role() {
     assert_eq!(roles["assignments"]["mono-qa-1"], "qa", "{roles}");
 
     // AC-2, B-8: root acts on its first request, right after its claim.
-    let (root, args) = start(&page, &logs, &work, "root").await;
+    let (root, args) = start(page, logs, work, "root").await;
     assert_eq!(root, "mono-root-1");
     let root_id = format!("codex:{}", resumed_thread(&args));
-    let started = node
+    let started = b
+        .node
         .rpc(Request::Spawn {
             sender: Some(root_id.clone()),
             project: None,
@@ -376,14 +437,15 @@ async fn a_remote_codex_start_is_named_and_holds_its_role() {
         .join("sessions")
         .join(format!("rollout-{impostor}.jsonl"));
     live_thread(
-        CODEX.get().unwrap(),
+        codex,
         &impostor,
         &path,
         cwd.to_str().unwrap(),
         "mono-root-1",
     );
     let impostor_id = format!("codex:{impostor}");
-    let refused = node
+    let refused = b
+        .node
         .rpc(Request::Spawn {
             sender: Some(impostor_id),
             project: None,
@@ -401,5 +463,131 @@ async fn a_remote_codex_start_is_named_and_holds_its_role() {
         ),
         other => panic!("expected a refusal: {other:?}"),
     }
-    node.stop().await;
+    b.node.stop().await;
+}
+
+/// What the start window of `name` said, once it says anything.
+async fn window(logs: &Path, name: &str) -> String {
+    let log = logs.join(format!("{name}.log"));
+    eventually(&format!("{name}'s window says why"), async || {
+        fs::read_to_string(&log).ok().filter(|t| !t.is_empty())
+    })
+    .await
+}
+
+/* REQ-028: #82 AC-7, OQ-1, OQ-3 (S3c): when the app server cannot give a
+remote Codex start its thread (it refuses thread/start, never answers it, or
+names the thread without writing its rollout), the start fails with the
+reason in its window: no client runs, nothing is bound (no session under the
+name, no launch record) and the name is free again, so the next start takes
+it. When the bridge cannot record the name after the app server made and
+named the thread, the start fails with its own reason; the thread stays,
+unbound and without a client (OQ-3), listed under its Codex name, which is
+the start's, so that name stays taken and the next start gets the next one. */
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_thread_creation_binds_nothing() {
+    let mut b = bridge("cf").await;
+    let (page, logs, work, codex) = (&b.page, &b.logs, &b.work, b.codex);
+    let not_created = "The Codex app server did not create the session's thread:";
+    for (fail, why) in [
+        (
+            Fail::Refuse,
+            "Codex refused thread/start: thread/start is not allowed here",
+        ),
+        (Fail::Hang, "Codex app server did not answer in time"),
+        (Fail::NoRollout, "Codex wrote no rollout for the thread at"),
+    ] {
+        *codex.fail.lock().unwrap() = Some(fail);
+        let before = clients(logs).len();
+        let started = page
+            .ok(json!({"method": "spawn", "project": work, "agent": "codex", "role": "dev"}))
+            .await;
+        assert_eq!(started["name"], "mono-dev-1", "{fail:?}: {started}");
+        let said = window(logs, "mono-dev-1").await;
+        assert!(said.contains(not_created), "{fail:?}: {said}");
+        assert!(said.contains(why), "{fail:?}: {said}");
+        assert!(
+            said.contains("Start the session again."),
+            "{fail:?}: {said}"
+        );
+        assert_eq!(clients(logs).len(), before, "{fail:?}: a client ran");
+        fs::remove_file(logs.join("mono-dev-1.log")).unwrap();
+    }
+    // The name was never bound: neither in names.json nor as a record.
+    let data = b.node.data();
+    let names = fs::read_to_string(data.join("names.json")).unwrap_or_default();
+    assert!(!names.contains("mono-dev-1"), "{names}");
+    let launches = fs::read_to_string(data.join("launches.json")).unwrap_or_default();
+    assert!(!launches.contains("mono-dev-1"), "{launches}");
+
+    // The bridge cannot record the name: names.json cannot be replaced (a
+    // folder stands in its place), so the made thread is not bound.
+    *codex.fail.lock().unwrap() = None;
+    let _ = fs::remove_file(data.join("names.json"));
+    fs::create_dir_all(data.join("names.json").join("blocked")).unwrap();
+    let before = clients(logs).len();
+    let started = page
+        .ok(json!({"method": "spawn", "project": work, "agent": "codex", "role": "qa"}))
+        .await;
+    assert_eq!(started["name"], "mono-qa-1", "{started}");
+    let said = window(logs, "mono-qa-1").await;
+    assert!(
+        said.contains("Could not record the session's name; start the session again"),
+        "{said}"
+    );
+    assert_eq!(clients(logs).len(), before, "a client ran");
+    fs::remove_dir_all(data.join("names.json")).unwrap();
+    fs::remove_file(logs.join("mono-qa-1.log")).unwrap();
+    // The thread stays, unbound (OQ-3): listed under its Codex name, with the
+    // role the start gave that name (qa, never root), and no client.
+    let orphan = codex
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r["method"] == "thread/name/set" && r["params"]["name"] == "mono-qa-1")
+        .map(|r| r["params"]["threadId"].as_str().unwrap().to_owned())
+        .next_back()
+        .unwrap();
+    let orphan_id = format!("codex:{orphan}");
+    let listed = eventually("the unbound thread listed", async || {
+        local(&b.node)
+            .await
+            .into_iter()
+            .find(|s| s.session_id == orphan_id)
+    })
+    .await;
+    assert_eq!(listed.name, "mono-qa-1");
+    let roles = page.ok(json!({"method": "roles"})).await;
+    assert_eq!(roles["assignments"]["mono-qa-1"], "qa", "{roles}");
+    // So its name stays taken: the next qa start gets the next number.
+    let (qa, _) = start(page, logs, work, "qa").await;
+    assert_eq!(qa, "mono-qa-2");
+
+    // Each app-server failure freed its name: the next good start takes it.
+    let (dev, args) = start(page, logs, work, "dev").await;
+    assert_eq!(dev, "mono-dev-1");
+    let thread = resumed_thread(&args);
+    let id = format!("codex:{thread}");
+    let listed = eventually("mono-dev-1 listed under its thread", async || {
+        local(&b.node)
+            .await
+            .into_iter()
+            .find(|s| s.session_id == id)
+    })
+    .await;
+    assert_eq!(listed.name, "mono-dev-1");
+    assert_eq!(codex.count("thread/start"), 6);
+    // The unbound thread was never bound, though names.json is written again.
+    let names = fs::read_to_string(data.join("names.json")).unwrap();
+    assert!(names.contains(&id), "{names}");
+    assert!(!names.contains(&orphan), "{names}");
+    let records = eventually("mono-dev-1's launch record", async || {
+        fs::read_to_string(data.join("launches.json"))
+            .ok()
+            .filter(|t| t.contains(&id))
+    })
+    .await;
+    assert!(!records.contains(&orphan), "{records}");
+    b.node.stop().await;
 }
