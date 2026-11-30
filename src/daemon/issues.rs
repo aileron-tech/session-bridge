@@ -611,6 +611,13 @@ impl Control {
                             .transpose()
                             .map_err(refusal)?;
                         let snapshots = store.workflow_snapshots().map_err(refusal)?;
+                        for id in &filter.states {
+                            anyhow::ensure!(
+                                workflow.state(id).is_some()
+                                    || snapshots.values().any(|pinned| pinned.state(id).is_some()),
+                                "Unknown state {id}"
+                            );
+                        }
                         let blocked = |i: &crate::issues::Issue| {
                             board::is_blocked_with(i, &all, &|other| {
                                 snapshots.get(&other.number).unwrap_or(&workflow)
@@ -626,13 +633,18 @@ impl Control {
                             &blocked,
                         ))
                     })
-                    .await?
-                    .unwrap_or(RowsPage {
-                        rows: Vec::new(),
-                        total: 0,
-                        page: 0,
-                        pages: 1,
-                    });
+                    .await?;
+                if found.is_none() {
+                    for id in &filter.states {
+                        state(&workflow, id.as_str())?;
+                    }
+                }
+                let found = found.unwrap_or(RowsPage {
+                    rows: Vec::new(),
+                    total: 0,
+                    page: 0,
+                    pages: 1,
+                });
                 Ok(Reply::IssueRows {
                     rows: found.rows,
                     total: found.total,

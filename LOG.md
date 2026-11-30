@@ -30,3 +30,15 @@ list reused .issue-history before the actual lifecycle history. Gave it its own
 Direct CDP renderIssueDialog reproduction failed before (created/moved false, two
 matches) and passed after (both true, one match). Node syntax and diff checks pass.
 Rebuilt embedded UI verification remains with the replacement CI run.
+
+### State-filter CI correction - Issue: #119; Release: #121
+
+CI b36929a passed Windows tests but exposed a macOS issue API regression:
+state=["nowhere"] returned an empty page instead of the existing error. Restored
+validation against the current workflow and each persisted pinned workflow, including
+the no-store case. Existing tests unchanged. cargo test --test issues with one test
+thread passed all 7, including the exact failing scenario; original CI failure retained
+in .wingbox/ci-macos-b36929a.log. No unrelated source changed.
+
+All-target locked Clippy with warnings denied passed after the state-filter fix.
+The rebuilt UI CI job on b36929a completed SUCCESS, confirming the history fix.
