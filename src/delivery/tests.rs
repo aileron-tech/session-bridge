@@ -89,6 +89,46 @@ fn claim_checks_exact_session_and_generation() {
     assert!(run(&next, &context, start(&next)).is_ok());
 }
 
+/* REQ-059: retry invalidates an old generation even when source, config and target match. */
+#[test]
+fn retry_rejects_only_stale_generation_with_current_cas() {
+    let (book, context) = fixture();
+    let old_claim = start(&book);
+    let blocked = run(
+        &book,
+        &context,
+        Action::Block {
+            step: "unit".into(),
+            attempt_version: None,
+            kind: BlockerKind::Environment,
+            reason: "Dependency unavailable".into(),
+        },
+    )
+    .unwrap();
+    let retried = run(
+        &blocked,
+        &context,
+        Action::Retry {
+            step: "unit".into(),
+            reason: "Dependency restored".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(retried.source_revision, book.source_revision);
+    assert_eq!(retried.configuration_version, book.configuration_version);
+    assert_ne!(retried.generation, book.generation);
+    assert!(retried.version > book.version);
+    let mut current_claim = old_claim.clone();
+    let Action::Start { generation, .. } = &mut current_claim else {
+        panic!("expected start claim");
+    };
+    *generation = retried.generation;
+    assert_eq!(current_claim, start(&retried));
+    // run supplies current aggregate CAS for both otherwise identical claims.
+    assert!(run(&retried, &context, old_claim).is_err());
+    assert!(run(&retried, &context, current_claim).is_ok());
+}
+
 /* REQ-059: current aggregate CAS never attaches a late result to a new attempt. */
 #[test]
 fn same_actor_late_result_cannot_complete_replacement_attempt() {

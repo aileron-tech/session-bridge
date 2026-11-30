@@ -75,3 +75,15 @@ existing scenario separately asserts the new user resumption intent and its orig
 peer successor intent. Initial wrong store-test filter selected zero and is not proof.
 Logs: .wingbox/119-admin-before.log, 119-admin-after.log, 119-admin-store-final.log.
 All-target locked Clippy with warnings denied and formatting passed after the fix.
+
+### Isolated generation regression - Issue: #119; Release: #121
+
+Added a pure retry case that keeps source revision, configuration and target
+unchanged, uses current aggregate CAS for both claims, and changes only generation
+between the rejected stale claim and accepted current claim. This closes the review
+gap where changing source and generation together could mask a missing generation
+comparison. Production code unchanged; verification recorded after execution.
+Focused delivery suite passed 14/14, including the generation-only case
+(.wingbox/119-generation-only.log). Both claims use current CAS; changing only the
+generation field changes refusal to acceptance. No source mutation was used.
+All-target locked Clippy with warnings denied and formatting also passed.
