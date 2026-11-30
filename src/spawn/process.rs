@@ -54,10 +54,12 @@ pub async fn command_line(_pid: u32) -> Result<String> {
     Ok(String::new())
 }
 
-/// Asks `pid` to end (SIGTERM; on Windows, taskkill).
+/// Asks the process of `stop` to end (SIGTERM; on Windows, taskkill). Only
+/// a [`Stoppable`](super::stop::Stoppable), the proof that the session does
+/// not hold root (REQ-057), can be signalled.
 #[cfg(unix)]
-pub async fn terminate(pid: u32) -> Result<()> {
-    let pid = libc::pid_t::try_from(pid).context("Invalid process id")?;
+pub async fn terminate(stop: super::stop::Stoppable) -> Result<()> {
+    let pid = libc::pid_t::try_from(stop.pid()).context("Invalid process id")?;
     anyhow::ensure!(pid > 1, "Refusing to signal process {pid}");
     // SAFETY: kill(2) only sends a signal to a validated process id.
     if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
@@ -66,9 +68,9 @@ pub async fn terminate(pid: u32) -> Result<()> {
     Ok(())
 }
 #[cfg(not(unix))]
-pub async fn terminate(pid: u32) -> Result<()> {
+pub async fn terminate(stop: super::stop::Stoppable) -> Result<()> {
     let output = Command::new("taskkill")
-        .args(["/PID", &pid.to_string()])
+        .args(["/PID", &stop.pid().to_string()])
         .output()
         .await?;
     anyhow::ensure!(

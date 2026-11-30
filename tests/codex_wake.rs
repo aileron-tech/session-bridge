@@ -479,6 +479,211 @@ async fn a_refused_steer_leaves_the_post_queued() {
     assert_eq!(names, ["initialize", "initialized", "thread/turns/list"]);
 }
 
+/// The rollout path the stand-in app server reported for each thread id.
+static ROLLOUTS: std::sync::Mutex<std::collections::BTreeMap<String, PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// Where the stand-in app server reported the rollout of `thread`.
+fn stand_in_rollout(thread: &str) -> PathBuf {
+    ROLLOUTS.lock().unwrap()[thread].clone()
+}
+/// Creates a thread with a new id, its rollout path in the thread's
+/// directory; writes the rollout only when the thread is named, as Codex
+/// 0.172.0 does.
+fn creating(request: &Value) -> Result<Value, &'static str> {
+    match request["method"].as_str() {
+        Some("thread/start") => {
+            let id = Uuid::new_v4().to_string();
+            let cwd = Path::new(request["params"]["cwd"].as_str().unwrap());
+            let path = cwd.join(format!("rollout-{id}.jsonl"));
+            ROLLOUTS.lock().unwrap().insert(id.clone(), path.clone());
+            Ok(json!({"thread": {"id": id, "path": path, "name": null}}))
+        }
+        Some("thread/name/set") => {
+            let thread = request["params"]["threadId"].as_str().unwrap();
+            fs::write(stand_in_rollout(thread), "{\"type\":\"session_meta\"}\n").unwrap();
+            Ok(json!({}))
+        }
+        _ => Ok(json!({})),
+    }
+}
+/// As [`creating`], but naming the thread writes no rollout.
+fn creating_without_rollout(request: &Value) -> Result<Value, &'static str> {
+    match request["method"].as_str() {
+        Some("thread/name/set") => Ok(json!({})),
+        _ => creating(request),
+    }
+}
+
+/* REQ-028: The bridge creates a thread (directory, model and effort, never
+approvals or sandbox, REQ-034) and names it over one connection, and gets its
+id only once the rollout exists; a thread named without a rollout is an
+error, not an id. */
+#[tokio::test]
+async fn creates_and_names_a_thread_only_with_its_rollout() {
+    use session_bridge::codex_wake::{ThreadFailure, create_thread};
+    let dir = tempfile::Builder::new()
+        .prefix("sb-wk-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let socket = dir.path().join("control.sock");
+    let mut requests = app_server(&socket, creating);
+    let cwd = dir.path().to_str().unwrap();
+    let id = create_thread(&socket, cwd, Some("gpt-x"), Some("high"), "mono-dev-1")
+        .await
+        .unwrap();
+    let rollout = stand_in_rollout(&id.to_string());
+    assert_eq!(rollout, dir.path().join(format!("rollout-{id}.jsonl")));
+    assert!(rollout.exists());
+    let seen = methods(&mut requests);
+    let names: Vec<&str> = seen.iter().map(|r| r["method"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        [
+            "initialize",
+            "initialized",
+            "thread/start",
+            "thread/name/set"
+        ]
+    );
+    assert_eq!(
+        seen[2]["params"],
+        json!({"cwd": cwd, "model": "gpt-x", "config": {"model_reasoning_effort": "high"}})
+    );
+    assert_eq!(
+        seen[3]["params"],
+        json!({"threadId": id.to_string(), "name": "mono-dev-1"})
+    );
+
+    let bare = dir.path().join("bare.sock");
+    let mut bare_requests = app_server(&bare, creating_without_rollout);
+    let failed = create_thread(&bare, cwd, None, None, "mono-dev-2").await;
+    let seen = methods(&mut bare_requests);
+    let names: Vec<&str> = seen.iter().map(|r| r["method"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        [
+            "initialize",
+            "initialized",
+            "thread/start",
+            "thread/name/set"
+        ]
+    );
+    assert_eq!(seen[2]["params"], json!({"cwd": cwd}));
+    let named = seen[3]["params"]["threadId"].as_str().unwrap();
+    assert!(!stand_in_rollout(named).exists());
+    assert_eq!(
+        failed,
+        Err(ThreadFailure::NoRollout(stand_in_rollout(named)))
+    );
+}
+
+/* REQ-028: A refused thread/start, a missing app server and one that never
+answers (within the 5 s limit) each fail the creation with their reason;
+nothing is named. */
+#[tokio::test]
+async fn a_failed_thread_creation_names_nothing() {
+    use session_bridge::codex_wake::{ThreadFailure, create_thread};
+    let dir = tempfile::Builder::new()
+        .prefix("sb-wk-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let refusing = dir.path().join("refusing.sock");
+    let mut refused_requests = app_server(&refusing, |r| match r["method"].as_str() {
+        Some("thread/start") => Err("not logged in"),
+        _ => Ok(json!({})),
+    });
+    assert_eq!(
+        create_thread(&refusing, "/w", None, None, "n").await,
+        Err(ThreadFailure::Refused {
+            step: "thread/start",
+            why: "not logged in".into()
+        })
+    );
+    assert!(
+        !methods(&mut refused_requests)
+            .iter()
+            .any(|r| r["method"] == "thread/name/set")
+    );
+    let missing = create_thread(&dir.path().join("none.sock"), "/w", None, None, "n").await;
+    assert!(
+        matches!(missing, Err(ThreadFailure::Unreachable(_))),
+        "{missing:?}"
+    );
+    let hanging = dir.path().join("hanging.sock");
+    let mut hung_requests = app_server(&hanging, |r| match r["method"].as_str() {
+        Some("thread/start") => Err(HANG),
+        _ => Ok(json!({})),
+    });
+    let asked = std::time::Instant::now();
+    assert_eq!(
+        create_thread(&hanging, "/w", None, None, "n").await,
+        Err(ThreadFailure::TimedOut)
+    );
+    assert!(asked.elapsed() < Duration::from_secs(7));
+    assert!(
+        !methods(&mut hung_requests)
+            .iter()
+            .any(|r| r["method"] == "thread/name/set")
+    );
+}
+
+/* REQ-028: Stopping a thread's running turn names the turn
+`thread/turns/list` reported; with no running turn nothing is interrupted. */
+#[tokio::test]
+async fn interrupts_the_running_turn() {
+    use session_bridge::codex_wake::{Interrupt, interrupt};
+    let dir = tempfile::Builder::new()
+        .prefix("sb-wk-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let socket = dir.path().join("control.sock");
+    let mut requests = app_server(&socket, |r| running_turn(r, Ok(json!({}))));
+    let thread = Uuid::new_v4();
+    assert_eq!(
+        interrupt(&socket, &thread).await.unwrap(),
+        Interrupt::Interrupted("t-run".into())
+    );
+    let seen = methods(&mut requests);
+    let names: Vec<&str> = seen.iter().map(|r| r["method"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        [
+            "initialize",
+            "initialized",
+            "thread/turns/list",
+            "turn/interrupt"
+        ]
+    );
+    assert_eq!(
+        seen[3]["params"],
+        json!({"threadId": thread.to_string(), "turnId": "t-run"})
+    );
+
+    let idle_socket = dir.path().join("idle.sock");
+    let mut idle = app_server(&idle_socket, |r| match r["method"].as_str() {
+        Some("thread/turns/list") => Ok(json!({"data": [{"id": "t-old", "status": "completed"}]})),
+        _ => Ok(json!({})),
+    });
+    assert_eq!(
+        interrupt(&idle_socket, &thread).await.unwrap(),
+        Interrupt::NoActiveTurn
+    );
+    assert!(
+        !methods(&mut idle)
+            .iter()
+            .any(|r| r["method"] == "turn/interrupt")
+    );
+    let refusing = dir.path().join("refusing.sock");
+    let _refused = app_server(&refusing, |r| match r["method"].as_str() {
+        Some("turn/interrupt") => Err("turn already ended"),
+        _ => running_turn(r, Ok(json!({}))),
+    });
+    assert_eq!(
+        interrupt(&refusing, &thread).await.unwrap(),
+        Interrupt::Refused("turn already ended".into())
+    );
+}
+
 /* REQ-015: The 30 s sweep asks Codex to start the user's post by its queued
 id and never an agent's post; while a turn runs, a post younger than two
 minutes is not handed to that turn. */
