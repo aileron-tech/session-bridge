@@ -13,3 +13,11 @@ filters, frontend (23), formatting, Clippy and real CDP project save/restart iso
 (9 checks). Counts across filters overlap. See docs/design/119-verification.md for
 commands, failure corrections, graph reach and runtime boundaries. No installation
 or release publication performed.
+
+### CI correction - Issue: #119; Release: #121
+
+macOS CI run 46431916822 failed the repository register import check (495 passed,
+1 failed): REQ-059 was wrapped across lines instead of the established one-line
+register format. Joined the entry without changing its words or the judging test.
+Original job log retained in .wingbox/ci-macos-141893619095.log. Follow-up CI
+verification pending; prior local passes do not imply CI acceptance.
