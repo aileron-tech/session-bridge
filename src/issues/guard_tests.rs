@@ -35,7 +35,7 @@ fn issue(owner: Option<&str>, criteria: &[&str]) -> Issue {
     let new = fields::NewIssue {
         title: "Guarded".into(),
         criteria: criteria.iter().map(|c| (*c).to_owned()).collect(),
-        owner: owner.map(str::to_owned),
+        assigned: owner.map(str::to_owned),
         ..fields::NewIssue::default()
     };
     fields::create(1, new, &st("a"), Who::User, 1, &context).unwrap()
@@ -61,7 +61,7 @@ fn refusal(workflow: &Workflow, issue: &Issue, mover: &Mover, change: &Move) -> 
         .to_string()
 }
 
-/* REQ-048: AC-3: each guard item refuses a move that misses it, naming the
+/* REQ-060: AC-3: each guard item refuses a move that misses it, naming the
 item, and allows the move that meets it; the note is always needed and
 named as the guard's note label. */
 #[test]
@@ -121,7 +121,7 @@ fn each_guard_item_is_checked_and_named() {
             },
             issue(None, &["x"]),
             to_b(None, "", ""),
-            "owner",
+            "assigned",
         ),
         (
             Guard {
@@ -144,7 +144,7 @@ fn each_guard_item_is_checked_and_named() {
             "{guard:?}"
         );
         let mut met = issue.clone();
-        met.owner = Some("someone".into());
+        met.assigned = Some("dev".into());
         met.criteria = vec!["x".into()];
         let mut change = full.clone();
         change.result = guard.result;
@@ -161,7 +161,7 @@ fn each_guard_item_is_checked_and_named() {
     );
 }
 
-/* REQ-048: AC-3: a move with no transition is refused naming the pair, and
+/* REQ-060: AC-3: a move with no transition is refused naming the pair, and
 no move leaves a final state. */
 #[test]
 fn only_listed_moves_are_allowed() {
@@ -187,7 +187,7 @@ fn only_listed_moves_are_allowed() {
     );
 }
 
-/* REQ-048: AC-4: the roles guard refuses a session without a listed role,
+/* REQ-060: AC-4: the roles guard refuses a session without a listed role,
 allows one with it, and never refuses the user; not_owner refuses the
 owner only, never another session or the user. */
 #[test]
@@ -196,7 +196,13 @@ fn roles_and_not_owner_guards() {
         roles: vec!["reviewer".into(), "qa".into()],
         ..Guard::default()
     });
-    let open = issue(Some("dev"), &[]);
+    let mut open = issue(Some("dev"), &[]);
+    open.record_assignment(
+        &Roster::new([("dev".into(), Some("developer".into()))]),
+        Who::User,
+        1,
+    );
+    open.assigned = Some("rev".into());
     let change = to_b(None, "", "");
     assert_eq!(
         refusal(&roles, &open, &session("dev", &["developer"]), &change),
@@ -222,4 +228,66 @@ fn roles_and_not_owner_guards() {
     }
     // The user holds no role, whatever is passed.
     assert_eq!(Mover::new(Who::User, vec!["reviewer".into()]), Mover::User);
+}
+
+/* REQ-060: current reassignment cannot erase the developer's identity or satisfy a missing review role. */
+#[test]
+fn reassignment_preserves_developer_independence_and_role_checks() {
+    let workflow = one_step(Guard {
+        not_owner: true,
+        roles: vec!["reviewer".into()],
+        ..Guard::default()
+    });
+    let mut original = issue(Some("dev"), &[]);
+    original.record_assignment(
+        &Roster::new([("dev".into(), Some("developer".into()))]),
+        Who::User,
+        1,
+    );
+    let history = original.assignment_history.clone();
+    let context = Context {
+        exists: &|_| false,
+        live: &|_| true,
+    };
+    let assigned = fields::edit(
+        &original,
+        fields::Edit {
+            assigned: Some(Some("rev".into())),
+            ..fields::Edit::default()
+        },
+        Who::User,
+        2,
+        &context,
+    )
+    .unwrap();
+    assert_eq!(assigned.assignment_history, history);
+    assert_eq!(assigned.assigned.as_deref(), Some("rev"));
+    let change = to_b(None, "", "");
+    assert!(
+        check_move(
+            &workflow,
+            &assigned,
+            &session("dev", &["reviewer"]),
+            &change
+        )
+        .is_err()
+    );
+    assert_eq!(
+        refusal(
+            &workflow,
+            &assigned,
+            &session("rev", &["developer"]),
+            &change
+        ),
+        "Move a -> b needs role: one of reviewer"
+    );
+    assert_eq!(
+        check_move(
+            &workflow,
+            &assigned,
+            &session("rev", &["reviewer"]),
+            &change
+        ),
+        Ok(())
+    );
 }

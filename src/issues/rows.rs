@@ -1,6 +1,6 @@
 //! The Issues tab's List (REQ-043 A-1, AC-33..AC-40): every issue of a
 //! project, closed and released ones included (D-A1), narrowed by state,
-//! owner, requirement and release, ordered by search rank or newest first or
+//! assigned, requirement and release, ordered by search rank or newest first or
 //! a column, in pages of 100 (D-A3). Release cards (REQ-052) are not rows.
 //! Pure: the store gives the issues and, for a search, the ranked matches
 //! with their snippets.
@@ -21,9 +21,7 @@ pub enum Column {
     Number,
     Title,
     State,
-    Owner,
-    Reviewer,
-    QaOwner,
+    Assigned,
     Release,
     Updated,
 }
@@ -43,11 +41,11 @@ pub struct Sort {
 
 /// Who owns the listed issues: a session name, or none ("-" on the wire).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OwnerFilter {
+pub enum AssignedFilter {
     Named(String),
     Nobody,
 }
-impl OwnerFilter {
+impl AssignedFilter {
     pub fn parse(text: &str) -> Self {
         if text == "-" {
             Self::Nobody
@@ -62,7 +60,7 @@ impl OwnerFilter {
 pub struct RowFilter {
     /// Any of these states; empty: every state.
     pub states: Vec<StateId>,
-    pub owner: Option<OwnerFilter>,
+    pub assigned: Option<AssignedFilter>,
     /// Issues that link this requirement id.
     pub requirement: Option<String>,
     /// Issues linked to this release version (REQ-052), or `Some(None)`
@@ -82,10 +80,10 @@ impl RowFilter {
 
     fn admits(&self, issue: &Issue) -> bool {
         (self.states.is_empty() || self.states.contains(&issue.state))
-            && match &self.owner {
+            && match &self.assigned {
                 None => true,
-                Some(OwnerFilter::Nobody) => issue.owner.is_none(),
-                Some(OwnerFilter::Named(name)) => issue.owner.as_deref() == Some(name),
+                Some(AssignedFilter::Nobody) => issue.assigned.is_none(),
+                Some(AssignedFilter::Named(name)) => issue.assigned.as_deref() == Some(name),
             }
             && self
                 .requirement
@@ -188,9 +186,7 @@ fn compare(workflow: &Workflow, sort: Sort, a: &Issue, b: &Issue) -> Ordering {
             (None, Some(_)) => Ordering::Greater,
             (None, None) => Ordering::Equal,
         },
-        Column::Owner => text(a.owner.as_deref(), b.owner.as_deref()),
-        Column::Reviewer => text(a.reviewer.as_deref(), b.reviewer.as_deref()),
-        Column::QaOwner => text(a.qa_owner.as_deref(), b.qa_owner.as_deref()),
+        Column::Assigned => text(a.assigned.as_deref(), b.assigned.as_deref()),
         Column::Release => match (&a.release, &b.release) {
             (Some(x), Some(y)) => order(version_order(x, y)),
             (Some(_), None) => Ordering::Less,

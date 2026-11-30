@@ -6,7 +6,11 @@ use proptest::prelude::*;
 
 // REQ-048 refactor: the default workflow in place of the fixed State enum.
 fn wf() -> Workflow {
-    default_workflow()
+    let mut workflow = default_workflow();
+    for state in &mut workflow.states {
+        state.rules.clear();
+    }
+    workflow
 }
 fn st(id: &str) -> StateId {
     StateId::parse(id).unwrap()
@@ -35,7 +39,7 @@ fn new_issue(title: &str) -> NewIssue {
     NewIssue {
         title: title.into(),
         criteria: vec!["The board lists it".into()],
-        owner: Some("mono-developer-1".into()),
+        assigned: Some("mono-developer-1".into()),
         ..NewIssue::default()
     }
 }
@@ -50,6 +54,11 @@ fn issue_in(state: StateId) -> Issue {
     )
     .unwrap();
     issue.state = state;
+    issue.record_assignment(
+        &Roster::new([("mono-developer-1".into(), Some("developer".into()))]),
+        dev(),
+        10,
+    );
     issue
 }
 fn go(to: StateId, result: Option<Verdict>, evidence: &str, commit: &str) -> Move {
@@ -71,7 +80,7 @@ fn complete(to: StateId, from: StateId) -> Move {
     go(to, result, "42 passed", "abc123")
 }
 
-/* REQ-043: AC-2: each allowed move succeeds when its check is met, and
+/* REQ-060: AC-2: each allowed move succeeds when its check is met, and
 every other (from, to) pair is refused naming the move with the issue
 unchanged. */
 #[test]
@@ -94,7 +103,7 @@ fn allows_only_the_moves_in_the_table() {
             let got = apply_move(
                 &wf(),
                 &issue,
-                &by(reviewer()),
+                &Mover::User,
                 complete(to.clone(), from.clone()),
                 20,
             );
@@ -112,7 +121,7 @@ fn allows_only_the_moves_in_the_table() {
     assert!(wf().targets(&st(CLOSED)).is_empty());
 }
 
-/* REQ-043: AC-3: an unmet exit check refuses the move naming the missing
+/* REQ-060: AC-3: an unmet exit check refuses the move naming the missing
 item. */
 #[test]
 fn names_the_missing_item_of_each_exit_check() {
@@ -128,8 +137,10 @@ fn names_the_missing_item_of_each_exit_check() {
             .ends_with("needs acceptance criteria")
     );
     let mut ownerless = issue_in(st(DEFINED));
-    ownerless.owner = None;
-    assert!(refused(&ownerless, dev(), go(st(IN_PROGRESS), None, "", "")).ends_with("needs owner"));
+    ownerless.assigned = None;
+    assert!(
+        refused(&ownerless, dev(), go(st(IN_PROGRESS), None, "", "")).ends_with("needs assigned")
+    );
     let review = issue_in(st(REVIEW));
     assert!(refused(&review, reviewer(), go(st(QA), None, "x", "")).ends_with("needs result PASS"));
     assert!(
@@ -196,7 +207,7 @@ fn names_the_missing_item_of_each_exit_check() {
     assert!(refused(&qa, reviewer(), silent).ends_with("needs note"));
 }
 
-/* REQ-043: AC-4: a successful create, edit and move each append exactly
+/* REQ-060: AC-4: a successful create, edit and move each append exactly
 one history entry with who, when, from, to, result, note, evidence and
 commit; a refused one appends none. */
 #[test]
@@ -258,7 +269,7 @@ fn appends_one_history_entry_per_change() {
     assert!(fields::edit(&moved, Edit::default(), dev(), 13, &context()).is_err());
 }
 
-/* REQ-043: AC-5: each field limit refuses the first value outside it and
+/* REQ-060: AC-5: each field limit refuses the first value outside it and
 names the field; text with control or format characters is refused, not
 cleaned. */
 #[test]
@@ -325,12 +336,12 @@ fn refuses_the_first_value_outside_each_limit() {
         "requirements"
     );
     assert_eq!(
-        field_of(with(&|n| n.owner = Some("not-live".into()))),
-        "owner"
+        field_of(with(&|n| n.assigned = Some("not-live".into()))),
+        "assigned"
     );
     assert_eq!(
-        field_of(with(&|n| n.reviewer = Some(String::new()))),
-        "reviewer"
+        field_of(with(&|n| n.assigned = Some(String::new()))),
+        "assigned"
     );
     let mut issue = issue_in(st(REVIEW));
     assert_eq!(
@@ -363,7 +374,7 @@ fn refuses_the_first_value_outside_each_limit() {
     ));
 }
 
-/* REQ-043: AC-6 and AC-13: waits_for naming a missing issue or the issue
+/* REQ-060: AC-6 and AC-13: waits_for naming a missing issue or the issue
 itself is refused; the blocker mark is on while the waited-for issue is
 open and off after; an owner must be live when set and is kept by name
 after. */
@@ -402,7 +413,7 @@ fn marks_blockers_and_checks_waits_for_and_owners() {
     let cleared = fields::edit(
         &first,
         Edit {
-            owner: Some(None),
+            assigned: Some(None),
             ..Edit::default()
         },
         dev(),
@@ -410,7 +421,7 @@ fn marks_blockers_and_checks_waits_for_and_owners() {
         &ctx,
     )
     .unwrap();
-    assert_eq!(cleared.owner, None);
+    assert_eq!(cleared.assigned, None);
     // Kept by name after that session ends: no check on a stored owner.
     let ended = Context {
         exists: &|_| true,
@@ -427,10 +438,10 @@ fn marks_blockers_and_checks_waits_for_and_owners() {
         &ended,
     )
     .unwrap();
-    assert_eq!(renamed.owner.as_deref(), Some("mono-developer-1"));
+    assert_eq!(renamed.assigned.as_deref(), Some("mono-developer-1"));
 }
 
-/* REQ-043: AC-14: the default list is open issues in priority, then number
+/* REQ-060: AC-14: the default list is open issues in priority, then number
 order; state, owner and blocked narrow it; include_closed adds released and
 closed; the table escapes | and line breaks. */
 #[test]
@@ -452,7 +463,7 @@ fn lists_open_issues_in_board_order_with_a_table() {
     issues[0].priority = 9;
     issues[1].state = st(RELEASED);
     issues[2].state = st(CLOSED);
-    issues[3].owner = Some("mono-qa-1".into());
+    issues[3].assigned = Some("mono-qa-1".into());
     issues[4].blocker = "a | b\nc".into();
     let numbers = |filter: Filter| -> Vec<u32> {
         board::list(&wf(), &issues, &filter)
@@ -470,7 +481,7 @@ fn lists_open_issues_in_board_order_with_a_table() {
     );
     assert_eq!(
         numbers(Filter {
-            owner: Some("mono-qa-1".into()),
+            assigned: Some("mono-qa-1".into()),
             ..Filter::default()
         }),
         [4]
@@ -503,7 +514,10 @@ fn lists_open_issues_in_board_order_with_a_table() {
         .collect();
     let table = board::table(&rows);
     let lines: Vec<&str> = table.lines().collect();
-    assert_eq!(lines[0], "| issue | state | owner | next step | blocker |");
+    assert_eq!(
+        lines[0],
+        "| issue | state | assigned | next step | blocker |"
+    );
     assert_eq!(lines.len(), 5, "{table}");
     assert_eq!(
         lines[3],
@@ -511,31 +525,26 @@ fn lists_open_issues_in_board_order_with_a_table() {
     );
 }
 
-/* REQ-043: AC-20: a board card names every assigned session: the owner,
-the reviewer and the QA owner, each absent when unset. */
+/* REQ-060: cards expose one current assigned identity and hide historical slots. */
 #[test]
-fn a_card_names_its_owner_reviewer_and_qa_owner() {
+fn a_card_names_only_the_current_assigned_session() {
     let mut issue = issue_in(st(REVIEW));
-    issue.reviewer = Some("mono-reviewer-1".into());
-    issue.qa_owner = Some("mono-qa-1".into());
+    issue.owner = Some("old-developer".into());
+    issue.reviewer = Some("old-reviewer".into());
+    issue.qa_owner = Some("old-qa".into());
     let card = super::view::Card::new(&wf(), &issue, false, false);
-    assert_eq!(card.owner.as_deref(), Some("mono-developer-1"));
-    assert_eq!(card.reviewer.as_deref(), Some("mono-reviewer-1"));
-    assert_eq!(card.qa_owner.as_deref(), Some("mono-qa-1"));
+    assert_eq!(card.assigned.as_deref(), Some("mono-developer-1"));
     let json = serde_json::to_value(&card).unwrap();
-    assert_eq!(json["reviewer"], "mono-reviewer-1");
-    assert_eq!(json["qa_owner"], "mono-qa-1");
-
-    issue.reviewer = None;
-    issue.qa_owner = None;
+    assert_eq!(json["assigned"], "mono-developer-1");
+    for old in ["owner", "reviewer", "qa_owner"] {
+        assert!(json.get(old).is_none());
+    }
+    issue.assigned = None;
     let json = serde_json::to_value(super::view::Card::new(&wf(), &issue, false, true)).unwrap();
-    assert!(
-        json.get("reviewer").is_none() && json.get("qa_owner").is_none(),
-        "{json}"
-    );
+    assert!(json.get("assigned").is_none());
 }
 
-/* REQ-043: AC-30, AC-31: the search query is words only, each quoted and
+/* REQ-060: AC-30, AC-31: the search query is words only, each quoted and
 joined with OR; quotes, operators and keywords are searched as words; too
 long, too many words or no word is refused; limit is 1 to 100. */
 #[test]
@@ -586,7 +595,7 @@ fn builds_search_queries_from_words_only() {
 }
 
 proptest! {
-    /* REQ-043: AC-2: over random move sequences the state is always one of
+    /* REQ-060: AC-2: over random move sequences the state is always one of
     the seven, a refused move changes nothing, and closed never changes. */
     #[test]
     fn random_moves_keep_the_state_valid(steps in proptest::collection::vec((0..7usize, any::<bool>()), 0..40)) {
@@ -607,7 +616,7 @@ proptest! {
         }
     }
 
-    /* REQ-043: AC-30: any text gives either a refusal or a query of quoted
+    /* REQ-060: AC-30: any text gives either a refusal or a query of quoted
     alphanumeric words joined by OR. */
     #[test]
     fn any_text_gives_a_quoted_word_query(text in "\\PC{0,80}") {
@@ -616,6 +625,92 @@ proptest! {
                 prop_assert!(part.len() >= 3 && part.starts_with('"') && part.ends_with('"'));
                 prop_assert!(part[1..part.len() - 1].chars().all(char::is_alphanumeric));
             }
+        }
+    }
+}
+
+/* REQ-060: actual projection serializers preserve detail null versus compact
+omission, native identity and release strings, and never expose legacy slots. */
+#[test]
+fn assigned_projection_wire_preserves_null_and_omission() {
+    use super::view::{Card, IssueRow, IssueView, ListRow};
+    let workflow = wf();
+    let mut issue = issue_in(st(DEFINED));
+    issue.owner = Some("legacy-developer".into());
+    issue.reviewer = Some("legacy-reviewer".into());
+    issue.qa_owner = Some("legacy-qa".into());
+    let native = "codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    for assigned in [None, Some(native.to_owned())] {
+        for release in [None, Some(release::Version::parse("0.8.0").unwrap())] {
+            issue.assigned = assigned.clone();
+            issue.release = release.clone();
+            let detail =
+                serde_json::to_value(IssueView::new(&workflow, issue.clone(), false)).unwrap();
+            assert_eq!(detail.get("assigned"), Some(&serde_json::json!(assigned)));
+            let compact = [
+                serde_json::to_value(Card::new(&workflow, &issue, false, false)).unwrap(),
+                serde_json::to_value(IssueRow::new(&issue, false, None)).unwrap(),
+                serde_json::to_value(ListRow::new(&issue, false, None)).unwrap(),
+            ];
+            for value in &compact {
+                match &assigned {
+                    None => assert!(!value.as_object().unwrap().contains_key("assigned")),
+                    Some(id) => assert_eq!(value.get("assigned"), Some(&serde_json::json!(id))),
+                }
+            }
+            for value in std::iter::once(&detail).chain(compact.iter()) {
+                let object = value.as_object().unwrap();
+                for removed in [
+                    "owner",
+                    "reviewer",
+                    "qa_owner",
+                    "assigned_session_id",
+                    "assigned_name",
+                    "assigned_role",
+                ] {
+                    assert!(
+                        !object.contains_key(removed),
+                        "unexpected {removed}: {value}"
+                    );
+                }
+                match &release {
+                    None => assert!(!object.contains_key("release")),
+                    Some(_) => assert_eq!(value.get("release"), Some(&serde_json::json!("0.8.0"))),
+                }
+            }
+        }
+    }
+}
+
+/* REQ-060: the actual move-assignment boundary distinguishes omitted, null
+and string values, rejecting legacy-only and mixed objects rather than ignoring them. */
+#[test]
+fn move_assignment_wire_distinguishes_keep_clear_and_set() {
+    let omitted: fields::Assignees = serde_json::from_value(serde_json::json!({})).unwrap();
+    let clear: fields::Assignees =
+        serde_json::from_value(serde_json::json!({"assigned":null})).unwrap();
+    let set: fields::Assignees = serde_json::from_value(
+        serde_json::json!({"assigned":"codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}),
+    )
+    .unwrap();
+    assert_eq!(omitted.assigned, None);
+    assert_eq!(clear.assigned, Some(None));
+    assert_eq!(
+        set.assigned,
+        Some(Some("codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into()))
+    );
+    assert_eq!(
+        serde_json::to_value(omitted).unwrap(),
+        serde_json::json!({})
+    );
+    assert_eq!(
+        serde_json::to_value(clear).unwrap(),
+        serde_json::json!({"assigned":null})
+    );
+    for field in ["owner", "reviewer", "qa_owner"] {
+        for mut object in [serde_json::json!({}), serde_json::json!({"assigned":null})] {
+            object[field] = serde_json::json!("legacy");
+            assert!(serde_json::from_value::<fields::Assignees>(object).is_err());
         }
     }
 }

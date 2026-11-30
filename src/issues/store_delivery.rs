@@ -38,7 +38,7 @@ fn delivery_error(error: impl std::fmt::Display) -> Refusal {
 fn actor_who(actor: &Actor) -> Who {
     match actor {
         Actor::Admin => Who::User,
-        Actor::Session { name, .. } => Who::Session(name.clone()),
+        Actor::Session { id, .. } => Who::Session(id.clone()),
     }
 }
 
@@ -139,20 +139,43 @@ impl IssueStore {
                 );
                 Self::write_playbook(db, next.number, &playbook, None)
             }
-            Some(before) if before.state != next.state => {
+            Some(before) if before.state != next.state || before.assigned != next.assigned => {
                 let playbook = Self::read_playbook(db, next.number)?;
+                if before.assigned != next.assigned
+                    && playbook
+                        .steps
+                        .iter()
+                        .any(|step| matches!(step.execution, delivery::Execution::Running { .. }))
+                {
+                    return Err(delivery_error(
+                        "Interrupt running work before changing assignment",
+                    ));
+                }
                 let actor = next
                     .history
                     .last()
                     .map(|h| who_parts(&h.who).1)
                     .unwrap_or("system");
-                let entered = delivery::enter_stage(
-                    &playbook,
-                    &next.state,
-                    actor,
-                    "Issue stage changed",
-                    stored_time(next.updated_at).map_err(sql)?,
-                );
+                let entered = if before.state != next.state {
+                    delivery::enter_stage(
+                        &playbook,
+                        &next.state,
+                        actor,
+                        "Issue stage changed",
+                        stored_time(next.updated_at).map_err(sql)?,
+                    )
+                } else {
+                    delivery::assignment_changed(
+                        &playbook,
+                        actor,
+                        "Issue assignment changed",
+                        stored_time(next.updated_at).map_err(sql)?,
+                    )
+                    .map_err(delivery_error)?
+                };
+                if before.assigned != next.assigned {
+                    db.execute("UPDATE delivery_outbox SET state='superseded' WHERE number=?1 AND state IN ('pending','unresolved')", [next.number]).map_err(sql)?;
+                }
                 Self::write_playbook(db, next.number, &entered, Some(&playbook))
             }
             Some(_) => Ok(()),
@@ -174,6 +197,40 @@ impl IssueStore {
         Self::workflow_for(&self.db, &self.get(number)?)
     }
 
+    /// The dispatcher and Start share the same pinned phase/dependency checks.
+    pub fn check_delivery_readiness(&self, number: u32, actor: &Actor) -> Result<(), Refusal> {
+        Self::delivery_readiness_in(&self.db, &self.get(number)?, actor)
+    }
+
+    fn delivery_readiness_in(db: &Connection, issue: &Issue, actor: &Actor) -> Result<(), Refusal> {
+        let all = Self::all_in(db)?;
+        let snapshots: BTreeMap<u32, Workflow> = all
+            .iter()
+            .map(|other| Self::workflow_for(db, other).map(|workflow| (other.number, workflow)))
+            .collect::<Result<_, _>>()?;
+        if board::is_blocked_with(issue, &all, &|other| &snapshots[&other.number]) {
+            return Err(delivery_error(
+                "Issue is blocked or its dependency is still open",
+            ));
+        }
+        if let Actor::Session { id, roles, .. } = actor {
+            let workflow = snapshots
+                .get(&issue.number)
+                .ok_or(IssueError::NotFound(issue.number))?;
+            for rule in workflow.rules(&issue.state) {
+                if issue.assignee(rule.field) != Some(id.as_str())
+                    || (!rule.roles.is_empty()
+                        && !rule.roles.iter().any(|role| roles.contains(role)))
+                {
+                    return Err(delivery_error(
+                        "Assigned agent no longer meets the pinned phase role",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn update_playbook(
         &mut self,
         number: u32,
@@ -193,15 +250,30 @@ impl IssueStore {
         if issue.state != context.state {
             return Err(delivery_error("Issue stage changed; read it again"));
         }
-        if let Actor::Session { name, roles, .. } = &context.actor {
+        if let Actor::Session {
+            id: name, roles, ..
+        } = &context.actor
+        {
             match &operation.action {
                 delivery::Action::Start { step, .. } => {
+                    Self::delivery_readiness_in(&tx, &issue, &context.actor)?;
+                    let mut all = Self::of_kind(&tx, Kind::Issue)?;
+                    all.extend(Self::of_kind(&tx, Kind::Release)?);
+                    let active = super::release::active_release(&all)?;
+                    if issue.release.as_ref() != Some(&active.version) {
+                        return Err(delivery_error("Issue is queued outside the active release"));
+                    }
                     let definition = before
                         .configuration
                         .delivery
                         .iter()
                         .find(|s| &s.id == step)
                         .ok_or_else(|| delivery_error("Unknown step"))?;
+                    if definition.independent_of_owner && !issue.independent_reviewer(name) {
+                        return Err(delivery_error(
+                            "Reviewer independence requires verified prior developer provenance",
+                        ));
+                    }
                     if issue.assignee(definition.assignee) != Some(name.as_str()) {
                         return Err(delivery_error(
                             "Only the currently assigned agent can claim this step",
@@ -209,6 +281,7 @@ impl IssueStore {
                     }
                     for other in Self::of_kind(&tx, Kind::Issue)? {
                         if roles.iter().any(|r| working::is_exempt(Some(r)))
+                            || other.release.as_ref() != Some(&active.version)
                             || other.number == issue.number
                         {
                             continue;
@@ -223,10 +296,10 @@ impl IssueStore {
                     }
                 }
                 delivery::Action::SetRevision { .. }
-                    if issue.owner.as_deref() != Some(name.as_str()) =>
+                    if issue.assigned.as_deref() != Some(name.as_str()) =>
                 {
                     return Err(delivery_error(
-                        "Only the current issue owner can bind its source revision",
+                        "Only the current assigned developer can bind its source revision",
                     ));
                 }
                 _ => {}
@@ -356,6 +429,13 @@ impl IssueStore {
         context: &DeliveryContext,
         only_step: Option<&str>,
     ) -> Result<(), Refusal> {
+        let issue = Self::read_issue(db, number)
+            .map_err(sql)?
+            .ok_or(IssueError::NotFound(number))?;
+        let releases = Self::of_kind(db, Kind::Release)?;
+        let active = super::release::active_release(&releases)
+            .ok()
+            .is_some_and(|card| issue.release.as_ref() == Some(&card.version));
         let sender = context.actor.id();
         let Some(revision) = &playbook.source_revision else {
             return Ok(());
@@ -375,6 +455,7 @@ impl IssueStore {
             let target = context
                 .assignees
                 .get(&step.assignee)
+                .filter(|id| active && issue.assigned.as_ref() == Some(*id))
                 .map(String::as_str)
                 .unwrap_or("");
             db.execute("UPDATE delivery_outbox SET state='superseded' WHERE number=?1 AND generation=?2 AND step=?3 AND state='pending' AND target<>?4", params![number,stored_time(playbook.generation).map_err(sql)?,id,target]).map_err(sql)?;

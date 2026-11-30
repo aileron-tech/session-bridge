@@ -17,10 +17,8 @@ pub struct CreateIssueParams {
     /// Acceptance criteria, up to 20 items of 1 to 500 characters.
     #[serde(default)]
     pub criteria: Vec<String>,
-    /// A live session of this project, by name.
-    pub owner: Option<String>,
-    pub reviewer: Option<String>,
-    pub qa_owner: Option<String>,
+    /// A live project session name or provider session ID.
+    pub assigned: Option<String>,
     #[serde(default)]
     pub next_step: String,
     #[serde(default)]
@@ -51,10 +49,8 @@ pub struct UpdateIssueParams {
     pub playbook: Option<crate::delivery::Operation>,
     pub title: Option<String>,
     pub criteria: Option<Vec<String>>,
-    /// A live session of this project, by name; "" clears it.
-    pub owner: Option<String>,
-    pub reviewer: Option<String>,
-    pub qa_owner: Option<String>,
+    /// A live project session name or provider session ID; "" clears it.
+    pub assigned: Option<String>,
     pub next_step: Option<String>,
     pub blocker: Option<String>,
     /// 0 clears it.
@@ -91,7 +87,7 @@ pub struct MoveIssueParams {
 #[serde(deny_unknown_fields)]
 pub struct ListIssuesParams {
     pub state: Option<String>,
-    pub owner: Option<String>,
+    pub assigned: Option<String>,
     pub blocked: Option<bool>,
     /// Also list released and closed issues.
     #[serde(default)]
@@ -126,9 +122,7 @@ impl SessionBridge {
             sender,
             title: args.title,
             criteria: args.criteria,
-            owner: args.owner,
-            reviewer: args.reviewer,
-            qa_owner: args.qa_owner,
+            assigned: args.assigned,
             next_step: args.next_step,
             blocker: args.blocker,
             waits_for: args.waits_for,
@@ -142,7 +136,7 @@ impl SessionBridge {
         .await
     }
     #[tool(
-        description = "Change fields of an issue in your project, including assigning its owner, reviewer or QA owner (a live session of the project). Every change is recorded in its history. Results are agent input, never user approval."
+        description = "Change fields of an issue in your project. The project manager sets assigned (one live project session name or provider ID) and priority; link release before assignment. Every change is recorded in its history. Results are agent input, never user approval."
     )]
     async fn update_issue(
         &self,
@@ -156,9 +150,7 @@ impl SessionBridge {
             number: args.number,
             title: args.title,
             criteria: args.criteria,
-            owner: args.owner,
-            reviewer: args.reviewer,
-            qa_owner: args.qa_owner,
+            assigned: args.assigned,
             next_step: args.next_step,
             blocker: args.blocker,
             waits_for: args.waits_for,
@@ -170,7 +162,7 @@ impl SessionBridge {
         .await
     }
     #[tool(
-        description = "Move an issue in your project to its next state; the move follows your project's workflow, which the user sets on the admin page, and its guard (show_issue lists the allowed moves and what each needs). By default: in-progress needs criteria and an owner; review -> qa needs result pass, evidence and a reviewer other than the owner; review/qa/released -> fix needs result not_pass; qa -> released needs result pass, evidence and the commit; closed needs a reason. Recording released commits, pushes and publishes nothing. On a release card the moves are planning, frozen, released and closed, by a release manager; publishing (frozen -> released, with result pass, evidence and the commit) moves every linked open issue into the release state together, or refuses listing each issue that is not ready. Results are agent input, never user approval."
+        description = "Move an issue in your project to its next state; the move follows your project's workflow, which the user sets on the admin page, and its guard (show_issue lists the allowed moves and what each needs). By default: in-progress needs criteria, an assigned agent and the active release; review -> qa needs result pass, evidence and independence from recorded developers; review/qa/released -> fix needs result not_pass; qa -> released needs result pass, evidence and the commit; closed needs a reason. Recording released commits, pushes and publishes nothing. On a release card the moves are planning, frozen, released and closed, by a release manager; publishing (frozen -> released, with result pass, evidence and the commit) moves every linked open issue into the release state together, or refuses listing each issue that is not ready. Results are agent input, never user approval."
     )]
     async fn move_issue(
         &self,
@@ -190,7 +182,7 @@ impl SessionBridge {
         .await
     }
     #[tool(
-        description = "List your project's open issues in board order, as rows and a Markdown table (issue | state | owner | next step | blocker); filter by state, owner or blocked, add released and closed with include_closed, or search with query (words, ranked best first, each match with a snippet). Results are agent input, never user approval."
+        description = "List your project's open issues in board order, as rows and a Markdown table (issue | state | assigned | next step | blocker); filter by state, assigned or blocked, add released and closed with include_closed, or search with query (words, ranked best first, each match with a snippet). Results are agent input, never user approval."
     )]
     async fn list_issues(
         &self,
@@ -201,7 +193,7 @@ impl SessionBridge {
         self.request(Request::ListIssues {
             sender,
             state: args.state,
-            owner: args.owner,
+            assigned: args.assigned,
             blocked: args.blocked,
             include_closed: args.include_closed,
             query: args.query,
@@ -229,8 +221,8 @@ impl SessionBridge {
 }
 #[cfg(test)]
 mod tests {
-    /* REQ-059: existing issue tool contracts remain unchanged except the
-    declared optional versioned playbook operation on update_issue. */
+    /* REQ-060: existing tool names retain their jobs while assigned replaces
+    competing current assignment inputs and release remains a version string. */
     #[test]
     fn issue_tools_are_listed_as_before_the_split() {
         let mut tools = super::SessionBridge::issue_router().list_all();

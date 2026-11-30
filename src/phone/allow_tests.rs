@@ -67,30 +67,40 @@ fn phone_may_not_reach_laptop_actions() {
     }
 }
 
-/* REQ-043: AC-26: the phone has no issue call: every issue request, a
+/* REQ-060: assigned-only issue payloads retain REQ-043 AC-26: the phone has no issue call: every issue request, a
 session's or the admin page's, is refused. */
 #[test]
 fn phone_has_no_issue_calls() {
     for refused in [
-        json!({"method": "create_issue", "sender": "claude:1", "title": "x"}),
-        json!({"method": "update_issue", "sender": "claude:1", "number": 1}),
+        json!({"method": "create_issue", "sender": "claude:1", "title": "x", "assigned": "claude:worker"}),
+        json!({"method": "update_issue", "sender": "claude:1", "number": 1, "assigned": "claude:worker"}),
         json!({"method": "move_issue", "sender": "claude:1", "number": 1, "to": "closed", "note": "x"}),
-        json!({"method": "list_issues", "sender": "claude:1"}),
+        json!({"method": "list_issues", "sender": "claude:1", "assigned": "claude:worker"}),
         json!({"method": "show_issue", "sender": "claude:1", "number": 1}),
         json!({"method": "issues", "project": "/w/shop"}),
         json!({"method": "issue", "project": "/w/shop", "number": 1}),
         json!({"method": "user_move_issue", "project": "/w/shop", "number": 1, "version": 1, "to": "closed", "note": "x"}),
     ] {
         assert!(!phone_allowed(&request(refused.clone())), "{refused}");
+        #[cfg(not(windows))]
+        assert!(
+            !super::plain::allow::plain_allowed(&request(refused.clone()), true),
+            "{refused}"
+        );
     }
 }
 
-/* REQ-043: A-1: the Issues tab's List call is the admin page's only:
+/* REQ-060: the assigned Issues list retains REQ-043 A-1 admin-only access:
 the phone cannot read it. */
 #[test]
 fn phone_has_no_issue_rows() {
-    let refused = json!({"method": "issue_rows", "project": "/w/shop", "query": "cart", "state": ["qa"], "owner": "-", "page": 1});
+    let refused = json!({"method": "issue_rows", "project": "/w/shop", "query": "cart", "state": ["qa"], "assigned": "-", "page": 1});
     assert!(!phone_allowed(&request(refused.clone())), "{refused}");
+    #[cfg(not(windows))]
+    assert!(
+        !super::plain::allow::plain_allowed(&request(refused.clone()), true),
+        "{refused}"
+    );
 }
 
 /* REQ-048: AC-8: the phone cannot read, check or save a workflow. */
@@ -223,14 +233,14 @@ fn phone_may_not_touch_root() {
     }
 }
 
-/* REQ-036, REQ-043: The phone sees sessions and projects without their local directories, and sessions without their issue, goal or "no issue" mark (REQ-043 AC-26, A-2). */
+/* REQ-060, REQ-036, REQ-043: The phone sees sessions and projects without their local directories, and sessions without their issue, goal or "no issue" mark (REQ-043 AC-26, A-2). */
 #[test]
 fn phone_replies_leave_out_local_paths() {
     let session: crate::discovery::Session = serde_json::from_value(json!({
         "session_id": "claude:x", "agent": "claude", "project": "mono",
         "cwd": "/Users/someone/work/mono", "name": "a", "status": "idle", "kind": "interactive",
         "working_on": {"number": 12, "title": "Fix login", "state": "in-progress",
-            "field": "owner", "others": 0, "wip": 1, "project_goal": "Ship"},
+            "field": "assigned", "others": 0, "wip": 1, "project_goal": "Ship"},
         "no_issue": true
     }))
     .unwrap();

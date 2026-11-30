@@ -117,8 +117,25 @@ fn exports_regenerate_from_database_and_events_are_append_only() {
     );
 }
 
+/* REQ-060: explicit fixture rules isolate routing from default phase-role policy. */
 fn configured(store: &mut IssueStore) -> Issue {
+    store
+        .create(
+            NewIssue {
+                title: "Planning release".into(),
+                kind: Kind::Release,
+                version: Some(Version::parse("1.0").unwrap()),
+                ..NewIssue::default()
+            },
+            Who::User,
+            0,
+            &|_| true,
+        )
+        .unwrap();
     let mut workflow = default_workflow();
+    for state in &mut workflow.states {
+        state.rules.clear();
+    }
     workflow.delivery.push(delivery::Step {
         id: "inspect".into(),
         label: "Inspect".into(),
@@ -127,7 +144,7 @@ fn configured(store: &mut IssueStore) -> Issue {
         depends_on: Vec::new(),
         required: false,
         independent_of_owner: false,
-        assignee: crate::workflow::AssigneeField::Reviewer,
+        assignee: crate::workflow::AssigneeField::Assigned,
     });
     store
         .save_workflow(0, workflow, &BTreeMap::new(), 1, &|_| true)
@@ -137,8 +154,8 @@ fn configured(store: &mut IssueStore) -> Issue {
             NewIssue {
                 title: "Targeted delivery".into(),
                 criteria: vec!["One exact recipient".into()],
-                owner: Some("dev".into()),
-                reviewer: Some("reviewer".into()),
+                assigned: Some("codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into()),
+                release: Some(Version::parse("1.0").unwrap()),
                 ..NewIssue::default()
             },
             Who::User,
@@ -147,18 +164,14 @@ fn configured(store: &mut IssueStore) -> Issue {
         )
         .unwrap()
 }
-fn developer(issue: &Issue) -> DeliveryContext {
+fn sender(issue: &Issue) -> DeliveryContext {
     DeliveryContext {
-        actor: Actor::Session {
-            id: "codex:dev-id".into(),
-            name: "dev".into(),
-            roles: Vec::new(),
-        },
+        actor: Actor::Admin,
         state: issue.state.clone(),
-        owner_session: Some("codex:dev-id".into()),
+        owner_session: Some("codex:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into()),
         assignees: [(
-            crate::workflow::AssigneeField::Reviewer,
-            "codex:review-id".into(),
+            crate::workflow::AssigneeField::Assigned,
+            "codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into(),
         )]
         .into(),
         can_work: true,
@@ -171,7 +184,7 @@ fn outbox_is_atomic_single_target_and_recovers_uncertain_without_resend() {
     let dir = folder();
     let mut store = IssueStore::open(dir.path()).unwrap();
     let issue = configured(&mut store);
-    let context = developer(&issue);
+    let context = sender(&issue);
     let operation = Operation {
         expected_version: 0,
         action: Action::SetRevision {
@@ -192,7 +205,10 @@ fn outbox_is_atomic_single_target_and_recovers_uncertain_without_resend() {
     store.queue_handoffs(issue.number, &context).unwrap();
     let pending = store.pending_handoffs().unwrap();
     assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].target, "codex:review-id");
+    assert_eq!(
+        pending[0].target,
+        "codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    );
     assert!(
         store
             .mark_handoff(pending[0].id, "pending", "dispatching", None)
@@ -209,8 +225,8 @@ fn outbox_is_atomic_single_target_and_recovers_uncertain_without_resend() {
     assert_eq!(store.handoffs(issue.number).unwrap()[0].state, "uncertain");
     let mut reassigned = context;
     reassigned.assignees.insert(
-        crate::workflow::AssigneeField::Reviewer,
-        "codex:replacement".into(),
+        crate::workflow::AssigneeField::Assigned,
+        "codex:cccccccc-cccc-4ccc-8ccc-cccccccccccc".into(),
     );
     store.queue_handoffs(issue.number, &reassigned).unwrap();
     assert!(store.pending_handoffs().unwrap().is_empty());
@@ -247,7 +263,7 @@ fn configured_snapshot_survives_save_and_missing_target_is_not_broadcast() {
         .save_workflow(1, default_workflow(), &BTreeMap::new(), 3, &|_| true)
         .unwrap();
     assert_eq!(store.playbook(issue.number).unwrap(), pinned);
-    let mut context = developer(&issue);
+    let mut context = sender(&issue);
     context.assignees.clear();
     store
         .update_playbook(
@@ -287,6 +303,9 @@ fn mixed_snapshot_wip_cannot_hide_an_older_active_issue() {
         .move_issue(first.number, moving("in-progress"), Mover::User, 3, None)
         .unwrap();
     let mut current = default_workflow();
+    for state in &mut current.states {
+        state.rules.clear();
+    }
     let changed = current
         .states
         .iter_mut()
@@ -307,7 +326,8 @@ fn mixed_snapshot_wip_cannot_hide_an_older_active_issue() {
             NewIssue {
                 title: "Second work".into(),
                 criteria: vec!["Done".into()],
-                owner: Some("dev".into()),
+                assigned: Some("codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into()),
+                release: Some(Version::parse("1.0").unwrap()),
                 ..NewIssue::default()
             },
             Who::User,
@@ -325,7 +345,13 @@ fn mixed_snapshot_wip_cannot_hide_an_older_active_issue() {
     let workflow_for = |i: &Issue| &snapshots[&i.number];
     let listed = board::list_with(&issues, &board::Filter::default(), &workflow_for);
     assert!(listed.iter().any(|(i, _)| i.number == first.number));
-    let work = working::working_on_with(&issues, "dev", None, &workflow_for).unwrap();
+    let work = working::working_on_with(
+        &issues,
+        "codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        None,
+        &workflow_for,
+    )
+    .unwrap();
     assert_eq!(work.number, first.number);
     assert_eq!(work.wip, 1);
     assert_eq!(
@@ -344,7 +370,7 @@ fn assignment_edit_and_target_handoff_are_one_transaction() {
     let dir = folder();
     let mut store = IssueStore::open(dir.path()).unwrap();
     let issue = configured(&mut store);
-    let context = developer(&issue);
+    let context = sender(&issue);
     store
         .update_playbook(
             issue.number,
@@ -360,58 +386,53 @@ fn assignment_edit_and_target_handoff_are_one_transaction() {
         )
         .unwrap();
     let edit = fields::Edit {
-        reviewer: Some(Some("replacement".into())),
+        assigned: Some(Some("codex:cccccccc-cccc-4ccc-8ccc-cccccccccccc".into())),
         note: "Assign successor".into(),
         ..fields::Edit::default()
     };
     let roster = Roster::new([
-        ("dev".into(), None),
-        ("reviewer".into(), None),
-        ("replacement".into(), None),
+        ("codex:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into(), None),
+        ("codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into(), None),
+        ("codex:cccccccc-cccc-4ccc-8ccc-cccccccccccc".into(), None),
     ]);
     let resolve = |next: &Issue| {
-        let mut context = developer(next);
+        let mut context = sender(next);
         context.assignees.insert(
-            crate::workflow::AssigneeField::Reviewer,
-            format!("codex:{}", next.reviewer.as_deref().unwrap()),
+            crate::workflow::AssigneeField::Assigned,
+            next.assigned.as_deref().unwrap().to_owned(),
         );
         context
     };
     store.fail_before_commit = true;
     assert!(
         store
-            .edit_in_with_delivery(
-                issue.number,
-                edit.clone(),
-                Who::Session("dev".into()),
-                4,
-                &roster,
-                &resolve
-            )
+            .edit_in_with_delivery(issue.number, edit.clone(), Who::User, 4, &roster, &resolve)
             .is_err()
     );
     assert_eq!(
-        store.get(issue.number).unwrap().reviewer.as_deref(),
-        Some("reviewer")
+        store.get(issue.number).unwrap().assigned.as_deref(),
+        Some("codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
     );
     assert_eq!(
         store.pending_handoffs().unwrap()[0].target,
-        "codex:review-id"
+        "codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
     );
     store.fail_before_commit = false;
+    let before_generation = store.playbook(issue.number).unwrap().generation;
     store
-        .edit_in_with_delivery(
-            issue.number,
-            edit,
-            Who::Session("dev".into()),
-            4,
-            &roster,
-            &resolve,
-        )
+        .edit_in_with_delivery(issue.number, edit, Who::User, 4, &roster, &resolve)
         .unwrap();
+    assert_eq!(
+        store.playbook(issue.number).unwrap().generation,
+        before_generation + 1
+    );
     let pending = store.pending_handoffs().unwrap();
     assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].target, "codex:replacement");
+    assert_eq!(pending[0].generation, before_generation + 1);
+    assert_eq!(
+        pending[0].target,
+        "codex:cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    );
     assert_eq!(store.handoffs(issue.number).unwrap()[0].state, "superseded");
 }
 
@@ -422,7 +443,7 @@ fn unresolved_reconciliation_preserves_generation_and_deduplicates() {
     let dir = folder();
     let mut store = IssueStore::open(dir.path()).unwrap();
     let issue = configured(&mut store);
-    let resolved = developer(&issue);
+    let resolved = sender(&issue);
     let mut missing = resolved.clone();
     missing.assignees.clear();
     store
@@ -469,7 +490,10 @@ fn unresolved_reconciliation_preserves_generation_and_deduplicates() {
     store.reconcile_handoff(&current[0], &resolved).unwrap();
     let pending = store.pending_handoffs().unwrap();
     assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].target, "codex:review-id");
+    assert_eq!(
+        pending[0].target,
+        "codex:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    );
     assert_eq!(pending[0].generation, before.generation);
     assert_eq!(pending[0].source_revision, "source-b");
     assert!(store.unresolved_handoffs().unwrap().is_empty());
@@ -485,7 +509,7 @@ fn unresolved_reconciliation_never_resends_dispatching_or_uncertain_steps() {
         let dir = folder();
         let mut store = IssueStore::open(dir.path()).unwrap();
         let issue = configured(&mut store);
-        let resolved = developer(&issue);
+        let resolved = sender(&issue);
         store
             .update_playbook(
                 issue.number,
@@ -552,4 +576,172 @@ fn unresolved_reconciliation_never_resends_dispatching_or_uncertain_steps() {
         );
         assert_eq!(store.playbook(issue.number).unwrap(), before);
     }
+}
+
+fn claim(store: &IssueStore, issue: &Issue, role: &str) -> (Operation, DeliveryContext) {
+    let book = store.playbook(issue.number).unwrap();
+    let target = issue.assigned.clone().unwrap();
+    let operation = Operation {
+        expected_version: book.version,
+        action: Action::Start {
+            step: "inspect".into(),
+            generation: book.generation,
+            configuration_version: book.configuration_version,
+            source_revision: book.source_revision.clone().unwrap(),
+            target_session_id: target.clone(),
+        },
+    };
+    let mut context = sender(issue);
+    context.actor = Actor::Session {
+        id: target,
+        name: "Assigned peer".into(),
+        roles: vec![role.into()],
+    };
+    (operation, context)
+}
+fn bind_source(store: &mut IssueStore, issue: &Issue) {
+    store
+        .update_playbook(
+            issue.number,
+            &Operation {
+                expected_version: store.playbook(issue.number).unwrap().version,
+                action: Action::SetRevision {
+                    revision: "checked-source".into(),
+                },
+            },
+            &sender(issue),
+            "Bind fixture source",
+            10,
+        )
+        .unwrap();
+}
+
+/* REQ-060: a claim checks dependency readiness in its transaction, not a stale adapter flag. */
+#[test]
+fn start_refuses_open_dependency_and_blocker_without_mutation() {
+    for textual_blocker in [false, true] {
+        let dir = folder();
+        let mut store = IssueStore::open(dir.path()).unwrap();
+        let issue = configured(&mut store);
+        let dependency = create(&mut store);
+        let issue = store
+            .edit(
+                issue.number,
+                fields::Edit {
+                    blocker: textual_blocker.then(|| "Waiting for input".into()),
+                    waits_for: (!textual_blocker).then_some(Some(dependency.number)),
+                    note: "Wait before execution".into(),
+                    ..fields::Edit::default()
+                },
+                Who::User,
+                4,
+                &|_| true,
+            )
+            .unwrap();
+        bind_source(&mut store, &issue);
+        let (operation, context) = claim(&store, &issue, "developer");
+        let before = store.playbook(issue.number).unwrap();
+        let previous = store.get(issue.number).unwrap();
+        let error = store
+            .update_playbook(issue.number, &operation, &context, "Claim blocked work", 11)
+            .unwrap_err();
+        assert!(error.to_string().contains("blocked"), "{error}");
+        assert_eq!(store.playbook(issue.number).unwrap(), before);
+        assert_eq!(store.get(issue.number).unwrap(), previous);
+    }
+}
+
+/* REQ-060: an empty step-role list cannot bypass the pinned phase's role requirement. */
+#[test]
+fn start_refuses_changed_phase_role_and_accepts_current_role() {
+    let dir = folder();
+    let mut store = IssueStore::open(dir.path()).unwrap();
+    let issue = configured(&mut store);
+    let mut configuration = store.playbook(issue.number).unwrap().configuration;
+    configuration
+        .states
+        .iter_mut()
+        .find(|state| state.id == issue.state)
+        .unwrap()
+        .rules = vec![crate::workflow::AssignRule {
+        field: crate::workflow::AssigneeField::Assigned,
+        roles: vec!["developer".into()],
+    }];
+    store
+        .save_workflow(1, configuration, &BTreeMap::new(), 4, &|_| true)
+        .unwrap();
+    store
+        .update_playbook(
+            issue.number,
+            &Operation {
+                expected_version: 0,
+                action: Action::Adopt {
+                    configuration_version: 2,
+                },
+            },
+            &sender(&issue),
+            "Adopt phase rule",
+            5,
+        )
+        .unwrap();
+    bind_source(&mut store, &issue);
+    let (operation, context) = claim(&store, &issue, "reviewer");
+    let before = store.playbook(issue.number).unwrap();
+    let error = store
+        .update_playbook(
+            issue.number,
+            &operation,
+            &context,
+            "Role changed after assignment",
+            11,
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("phase role"), "{error}");
+    assert_eq!(store.playbook(issue.number).unwrap(), before);
+    let (operation, context) = claim(&store, &issue, "developer");
+    store
+        .update_playbook(
+            issue.number,
+            &operation,
+            &context,
+            "Correct current phase role",
+            12,
+        )
+        .unwrap();
+    assert!(matches!(
+        store.playbook(issue.number).unwrap().steps[0].execution,
+        delivery::Execution::Running { .. }
+    ));
+}
+
+/* REQ-060: reassignment cannot terminate a live attempt or erase its evidence. */
+#[test]
+fn assignment_change_refuses_running_attempt_without_mutation() {
+    let dir = folder();
+    let mut store = IssueStore::open(dir.path()).unwrap();
+    let issue = configured(&mut store);
+    bind_source(&mut store, &issue);
+    let (operation, context) = claim(&store, &issue, "developer");
+    store
+        .update_playbook(issue.number, &operation, &context, "Claim work", 11)
+        .unwrap();
+    let before = store.playbook(issue.number).unwrap();
+    let previous = store.get(issue.number).unwrap();
+    let roster = Roster::new([("codex:cccccccc-cccc-4ccc-8ccc-cccccccccccc".into(), None)]);
+    let error = store
+        .edit_in(
+            issue.number,
+            fields::Edit {
+                assigned: Some(Some("codex:cccccccc-cccc-4ccc-8ccc-cccccccccccc".into())),
+                note: "Reassign live work".into(),
+                ..fields::Edit::default()
+            },
+            Who::User,
+            12,
+            &roster,
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("running work"), "{error}");
+    assert_eq!(store.playbook(issue.number).unwrap(), before);
+    assert_eq!(store.get(issue.number).unwrap(), previous);
 }

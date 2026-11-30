@@ -17,14 +17,33 @@ fn folder() -> tempfile::TempDir {
     crate::platform::ensure_private_dir(dir.path()).unwrap();
     dir
 }
+/* REQ-060: release persistence tests use a custom ruleless workflow without relaxing the production default. */
+fn open_fixture(path: &Path) -> IssueStore {
+    let mut store = IssueStore::open(path).unwrap();
+    let saved = store.saved_workflow().unwrap();
+    if saved.default {
+        let mut workflow = default_workflow();
+        for state in &mut workflow.states {
+            state.rules.clear();
+        }
+        store
+            .save_workflow(saved.version, workflow, &BTreeMap::new(), 0, &|_| true)
+            .unwrap();
+    }
+    store
+}
+
 fn roster() -> Roster {
-    Roster::new([("mono-developer-1".into(), Some("developer".into()))])
+    Roster::new([
+        ("mono-developer-1".into(), Some("developer".into())),
+        ("mono-developer-2".into(), Some("developer".into())),
+    ])
 }
 fn issue(title: &str, release: Option<&str>) -> NewIssue {
     NewIssue {
         title: title.into(),
         criteria: vec!["It works".into()],
-        owner: Some("mono-developer-1".into()),
+        assigned: release.map(|_| "mono-developer-1".into()),
         release: release.map(v),
         ..NewIssue::default()
     }
@@ -99,7 +118,7 @@ fn kind_version_and_link_survive_and_migrate() {
             exists: &|_| false,
             live: &|name| roster.is_live(name),
         };
-        let historical = fields::create(
+        let mut historical = fields::create(
             1,
             issue("Before releases", None),
             &st(DEFINED),
@@ -108,11 +127,13 @@ fn kind_version_and_link_survive_and_migrate() {
             &context,
         )
         .unwrap();
+        historical.owner = Some("mono-developer-1".into());
+        historical.assigned = None;
         let tx = db.transaction().unwrap();
-        IssueStore::write(&tx, &historical, None).unwrap();
+        IssueStore::write_legacy(&tx, &historical, None).unwrap();
         tx.commit().unwrap();
     }
-    let mut store = IssueStore::open(dir.path()).unwrap();
+    let mut store = open_fixture(dir.path());
     let migrated = store.get(1).unwrap();
     assert_eq!(
         (
@@ -123,6 +144,15 @@ fn kind_version_and_link_survive_and_migrate() {
         (Kind::Issue, None, None)
     );
     assert_eq!(migrated.title, "Before releases");
+    assert_eq!(
+        migrated.assigned, None,
+        "unresolved legacy name never becomes a current identity"
+    );
+    assert_eq!(
+        migrated.owner.as_deref(),
+        Some("mono-developer-1"),
+        "legacy provenance is preserved"
+    );
     let roster = roster();
     store
         .create_in(release("1.0"), Who::User, 2, &roster)
@@ -131,7 +161,7 @@ fn kind_version_and_link_survive_and_migrate() {
         .create_in(issue("Linked", Some("1.0")), Who::User, 2, &roster)
         .unwrap();
     drop(store);
-    let store = IssueStore::open(dir.path()).unwrap();
+    let store = open_fixture(dir.path());
     let card = store.get(2).unwrap();
     assert_eq!(
         (card.kind, card.version, card.state),
@@ -155,7 +185,7 @@ every linked issue unchanged; without it, publish moves them together. */
 #[test]
 fn a_fault_during_publish_or_close_changes_nothing() {
     let dir = folder();
-    let mut store = IssueStore::open(dir.path()).unwrap();
+    let mut store = open_fixture(dir.path());
     project(&mut store);
     let freeze = to("frozen", None);
     let card = store.get(1).unwrap();
@@ -210,7 +240,7 @@ change: a fault leaves both unchanged; the card stays released. */
 #[test]
 fn a_reopen_writes_the_issue_and_the_card_together() {
     let dir = folder();
-    let mut store = IssueStore::open(dir.path()).unwrap();
+    let mut store = open_fixture(dir.path());
     project(&mut store);
     let none = fields::Assignees::default();
     let card = store.get(1).unwrap();
@@ -254,12 +284,12 @@ both histories; a release card is not counted in the workflow's states. */
 #[test]
 fn the_store_keeps_the_barrier_and_both_histories() {
     let dir = folder();
-    let mut store = IssueStore::open(dir.path()).unwrap();
+    let mut store = open_fixture(dir.path());
     project(&mut store);
     let roster = roster();
-    store
-        .create_in(issue("Not in it", None), Who::User, 2, &roster)
-        .unwrap();
+    let mut other = issue("Not in it", Some("1.0"));
+    other.assigned = Some("mono-developer-2".into());
+    store.create_in(other, Who::User, 2, &roster).unwrap();
     walk(
         &mut store,
         3,
@@ -269,6 +299,22 @@ fn the_store_keeps_the_barrier_and_both_histories() {
             (QA, Some(Verdict::Pass)),
         ],
     );
+    // Leave the planning release as unassigned queued work, preserving the
+    // foreign frozen-release barrier independently of assignment requirements.
+    store
+        .edit_in(
+            3,
+            Edit {
+                assigned: Some(None),
+                release: Some(None),
+                note: "Queue outside this release".into(),
+                ..Edit::default()
+            },
+            Who::User,
+            2,
+            &roster,
+        )
+        .unwrap();
     let card = store.get(1).unwrap();
     store
         .user_move_in(
@@ -298,6 +344,21 @@ fn the_store_keeps_the_barrier_and_both_histories() {
         "{barred}"
     );
 
+    // Keep the release authorization check independent of assignment: an
+    // unassigned participant still cannot leave a frozen release as a developer.
+    store
+        .edit_in(
+            2,
+            Edit {
+                assigned: Some(None),
+                note: "Return participant to queue".into(),
+                ..Edit::default()
+            },
+            Who::User,
+            4,
+            &roster,
+        )
+        .unwrap();
     // A developer session cannot take #2 out of the frozen release.
     let leave = |note: &str| Edit {
         release: Some(None),

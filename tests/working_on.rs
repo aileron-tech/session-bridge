@@ -67,14 +67,13 @@ fn shown(reply: Reply) -> Value {
         other => panic!("expected an issue, got {other:?}"),
     }
 }
-fn create(sender: &str, title: &str, owner: &str, reviewer: Option<&str>) -> Request {
+/* REQ-060: one assignment and a version-string release link per issue. */
+fn create(sender: &str, title: &str, assigned: &str, release: &str) -> Request {
     Request::CreateIssue {
         sender: sender.into(),
         title: title.into(),
         criteria: vec!["It works".into()],
-        owner: Some(owner.into()),
-        reviewer: reviewer.map(str::to_owned),
-        qa_owner: None,
+        assigned: Some(assigned.into()),
         next_step: String::new(),
         blocker: String::new(),
         waits_for: None,
@@ -83,7 +82,7 @@ fn create(sender: &str, title: &str, owner: &str, reviewer: Option<&str>) -> Req
         note: String::new(),
         kind: None,
         version: None,
-        release: None,
+        release: Some(release.into()),
     }
 }
 fn moving(sender: &str, number: u32, to: &str) -> Request {
@@ -98,13 +97,9 @@ fn moving(sender: &str, number: u32, to: &str) -> Request {
     }
 }
 
-/* REQ-043: AC-43, AC-45, AC-47, AC-48, AC-50 list_sessions carries each
-session's working_on (number, title, state, field, others, wip, the project
-goal) or no_issue, the project manager exempt; a session's second active
-issue is refused naming the first, over MCP and on the page, with nothing
-changed; the kickoff table's {working_on} reads the same value for the owner
-and the reviewer; the project goal is set and cleared on the page only and
-shown on the board and in working_on. */
+/* REQ-060: one current holder, sequential reassignment, release-aware WIP,
+queued future work, and the same working_on in listings and kickoff. Project
+goal access and display retain REQ-043 AC-50 behavior. */
 #[tokio::test]
 async fn sessions_show_their_issue_and_hold_one_at_a_time() {
     let mut node = Node::new("w", None);
@@ -142,7 +137,7 @@ async fn sessions_show_their_issue_and_hold_one_at_a_time() {
         &folder,
         &dev_path,
     );
-    let _reviewer = record(
+    let reviewer = record(
         &node,
         "rev.json",
         reviewer_process.id().unwrap(),
@@ -185,6 +180,48 @@ async fn sessions_show_their_issue_and_hold_one_at_a_time() {
     page.ok(json!({"method": "assign_role", "session_id": root, "role": "root"}))
         .await;
 
+    for (id, role) in [(&dev, "developer"), (&reviewer, "reviewer")] {
+        if role == "developer" {
+            page.ok(
+                json!({"method":"save_role","name":role,"prompt":"Exercise current assignment."}),
+            )
+            .await;
+        }
+        page.ok(json!({"method":"assign_role", "session_id":id, "role":role}))
+            .await;
+    }
+    // This project queues developer assignments at defined; other phase rules stay strict.
+    let mut workflow = session_bridge::workflow::default_workflow();
+    workflow.states[0].rules[0].roles = vec!["developer".into()];
+    page.ok(json!({"method":"user_save_workflow", "project":folder,
+        "version":0, "workflow":workflow}))
+        .await;
+    for (version, title) in [("1.0.0", "Current"), ("2.0.0", "Future")] {
+        page.ok(json!({"method":"user_create_release", "project":folder,
+            "version":version, "title":title, "criteria":["Delivered"], "note":"Plan"}))
+            .await;
+    }
+    for (number, priority) in [(1, 1), (2, 2)] {
+        shown(
+            node.rpc(Request::UpdateIssue {
+                sender: pm.clone(),
+                number,
+                priority: Some(priority),
+                playbook: None,
+                title: None,
+                criteria: None,
+                assigned: None,
+                next_step: None,
+                blocker: None,
+                waits_for: None,
+                requirements: None,
+                note: "Order releases".into(),
+                release: None,
+            })
+            .await,
+        );
+    }
+
     // No issues yet: the developer and reviewer show "no issue"; the
     // project manager and the root holder coordinate and do not (AC-43,
     // D-B4).
@@ -197,26 +234,20 @@ async fn sessions_show_their_issue_and_hold_one_at_a_time() {
         assert!(listed.get("no_issue").is_none(), "{listed}");
     }
 
-    shown(
-        node.rpc(create(&pm, "Login page", DEV, Some(REVIEWER)))
-            .await,
-    );
-    shown(node.rpc(create(&pm, "Logout page", DEV, None)).await);
-    shown(node.rpc(moving(&dev, 1, "in-progress")).await);
+    shown(node.rpc(create(&pm, "Login page", &dev, "1.0.0")).await);
+    shown(node.rpc(create(&pm, "Logout page", &dev, "1.0.0")).await);
+    shown(node.rpc(create(&pm, "Future page", &dev, "2.0.0")).await);
+    shown(node.rpc(moving(&dev, 3, "in-progress")).await);
     let working = session(&node, DEV).await;
     assert!(working.get("no_issue").is_none(), "{working}");
     assert_eq!(
         working["working_on"],
-        json!({"number": 1, "title": "Login page", "state": "in-progress",
-            "field": "owner", "others": 1, "wip": 1}),
+        json!({"number": 3, "title": "Login page", "state": "in-progress",
+            "field": "assigned", "others": 2, "wip": 1}),
     );
-    assert_eq!(
-        session(&node, REVIEWER).await["working_on"]["field"],
-        "reviewer"
-    );
+    assert!(session(&node, REVIEWER).await.get("working_on").is_none());
 
-    // AC-45: the kickoff's {working_on} is list_sessions' working_on, for
-    // the owner and for the reviewer alike (one derivation, D-B3).
+    // Kickoff and listings agree on the sole current holder.
     let templates = node.data().join("report-templates");
     fs::create_dir_all(&templates).unwrap();
     fs::write(
@@ -226,45 +257,53 @@ async fn sessions_show_their_issue_and_hold_one_at_a_time() {
     .unwrap();
     page.ok(json!({"method": "user_send", "session_id": dev, "message": "Kick off", "team_report": true}))
         .await;
-    let (mut stream, _) = tokio::time::timeout(Duration::from_secs(20), dev_inbox.accept())
-        .await
-        .expect("the kickoff arrives")
-        .unwrap();
-    let kickoff = transport::read_frame::<transport::PeerFrame>(&mut stream)
-        .await
-        .unwrap()
-        .message
-        .unwrap()
-        .content;
+    // REQ-060: assigning the developer role precedes the kickoff in this inbox.
+    let kickoff = tokio::time::timeout(Duration::from_secs(20), async {
+        let (mut stream, _) = dev_inbox.accept().await.unwrap();
+        let role_notice = transport::read_frame::<transport::PeerFrame>(&mut stream)
+            .await
+            .unwrap()
+            .message
+            .unwrap()
+            .content;
+        assert!(role_notice.contains("Your role in this workspace: developer."));
+        let (mut stream, _) = dev_inbox.accept().await.unwrap();
+        transport::read_frame::<transport::PeerFrame>(&mut stream)
+            .await
+            .unwrap()
+            .message
+            .unwrap()
+            .content
+    })
+    .await
+    .expect("the kickoff arrives after the role notice");
     // {session} is shown without the project prefix (REQ-031 A-1 R-3).
-    for name in [DEV, REVIEWER] {
-        let on = &session(&node, name).await["working_on"];
-        let shown = name.strip_prefix("shop-").unwrap();
-        let row = format!(
-            "| {shown} | #{} {} |",
-            on["number"],
-            on["title"].as_str().unwrap()
-        );
-        assert!(kickoff.contains(&row), "{row} in {kickoff}");
-    }
+    let on = &session(&node, DEV).await["working_on"];
+    let shown_name = DEV.strip_prefix("shop-").unwrap();
+    let row = format!(
+        "| {shown_name} | #{} {} |",
+        on["number"],
+        on["title"].as_str().unwrap()
+    );
+    assert!(kickoff.contains(&row), "{row} in {kickoff}");
     assert!(
-        kickoff.contains("| developer-1 | #1 Login page |"),
+        kickoff.contains("| developer-1 | #3 Login page |"),
         "{kickoff}"
     );
 
-    // AC-47: the developer's second start is refused naming #1; nothing changes.
-    let refused = error(node.rpc(moving(&dev, 2, "in-progress")).await);
+    // AC-47: the developer's second start is refused naming #3; nothing changes.
+    let refused = error(node.rpc(moving(&dev, 4, "in-progress")).await);
     assert!(
-        refused.contains("WIP 1: shop-developer-1 already works on #1 Login page"),
+        refused.contains("already works on #3 Login page"),
         "{refused}"
     );
     // AC-48: the user's page move is refused the same way.
     let card = page
-        .ok(json!({"method": "issue", "project": folder, "number": 2}))
+        .ok(json!({"method": "issue", "project": folder, "number": 4}))
         .await;
     let (_, by_user) = page
         .call(
-            json!({"method": "user_move_issue", "project": folder, "number": 2,
+            json!({"method": "user_move_issue", "project": folder, "number": 4,
             "version": card["issue"]["version"],
             "to": "in-progress", "note": "start it"}),
         )
@@ -272,11 +311,11 @@ async fn sessions_show_their_issue_and_hold_one_at_a_time() {
     assert!(
         by_user["message"]
             .as_str()
-            .is_some_and(|m| m.contains("already works on #1")),
+            .is_some_and(|m| m.contains("already works on #3")),
         "{by_user}"
     );
     let still = page
-        .ok(json!({"method": "issue", "project": folder, "number": 2}))
+        .ok(json!({"method": "issue", "project": folder, "number": 4}))
         .await;
     assert_eq!(still["issue"]["state"], "defined", "{still}");
 
@@ -325,5 +364,38 @@ async fn sessions_show_their_issue_and_hold_one_at_a_time() {
             .get("project_goal")
             .is_none()
     );
+    // The authenticated user changes the phase and exact assigned identity atomically.
+    let card = page
+        .ok(json!({"method":"issue", "project":folder, "number":3}))
+        .await;
+    page.ok(
+        json!({"method":"user_move_issue", "project":folder, "number":3,
+        "version":card["issue"]["version"], "to":"review", "note":"Independent review",
+        "assign":{"assigned":reviewer}}),
+    )
+    .await;
+    let review_work = session(&node, REVIEWER).await;
+    assert_eq!(review_work["working_on"]["number"], 3);
+    assert_eq!(review_work["working_on"]["field"], "assigned");
+    assert_eq!(review_work["working_on"]["wip"], 1);
+    let previous = session(&node, DEV).await;
+    assert_eq!(previous["working_on"]["number"], 4);
+    assert_eq!(previous["working_on"]["wip"], 0);
+    // Remove the current-release queue item to expose future work without an active hold.
+    let queued = page
+        .ok(json!({"method":"issue", "project":folder, "number":4}))
+        .await;
+    page.ok(
+        json!({"method":"user_move_issue", "project":folder, "number":4,
+        "version":queued["issue"]["version"], "to":"closed", "note":"Cancelled"}),
+    )
+    .await;
+    let future = session(&node, DEV).await;
+    assert_eq!(future["working_on"]["number"], 5);
+    assert_eq!(future["working_on"]["state"], "defined");
+    assert_eq!(future["working_on"]["wip"], 0);
+    let refused = error(node.rpc(moving(&dev, 5, "in-progress")).await);
+    assert!(refused.contains("release"), "{refused}");
+    assert_eq!(session(&node, DEV).await["working_on"]["wip"], 0);
     drop((reviewer_process, pm_process, root_process));
 }

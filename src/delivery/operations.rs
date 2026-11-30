@@ -13,9 +13,15 @@ pub fn apply(
     match &operation.action {
         Action::SetRevision { revision } => {
             if !context.actor.is_admin()
-                && context.owner_session.as_deref() != Some(context.actor.id())
+                && context
+                    .assignees
+                    .get(&crate::workflow::AssigneeField::Assigned)
+                    .map(String::as_str)
+                    != Some(context.actor.id())
             {
-                return Err(refused("Only the owner or user can bind a source revision"));
+                return Err(refused(
+                    "Only the assigned agent or user can bind a source revision",
+                ));
             }
             if !text_valid(revision, 200)
                 || revision.chars().any(char::is_control)
@@ -293,6 +299,22 @@ pub fn check_move(book: &Playbook, from: &StateId, to: &StateId) -> Result<(), E
             missing.join(", ")
         )))
     }
+}
+
+/// Invalidate claims on an actual assignment change without discarding evidence.
+/// The store owns the assignment edit and commits this aggregate with it.
+pub fn assignment_changed(
+    book: &Playbook,
+    actor: &str,
+    note: &str,
+    at: i64,
+) -> Result<Playbook, Error> {
+    check_version(book, book.version, note)?;
+    no_running(book)?;
+    let mut next = book.clone();
+    next.generation += 1;
+    record(&mut next, actor, "assignment_changed", note, at);
+    Ok(next)
 }
 
 pub fn enter_stage(book: &Playbook, to: &StateId, actor: &str, note: &str, at: i64) -> Playbook {

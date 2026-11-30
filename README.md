@@ -497,32 +497,35 @@ they run. Only the admin page restarts sessions.
 
 Sessions track their project's work as issues along the SDLC: `defined`,
 `in-progress`, `review`, `fix`, `qa`, `released`, `closed`. Five more tools
-come with the bridge: `create_issue`, `update_issue` (also to assign the
-owner, reviewer or QA owner, each a live session of the project),
+come with the bridge: `create_issue`, `update_issue` (the project manager assigns one `assigned` session,
+by live project name or provider session ID),
 `move_issue`, `list_issues` (rows and a Markdown table, or a ranked search
 with `query`) and `show_issue` (all fields and the history). A session works
 on the issues of its own working directory only; the history records which
 session made each change.
 
-Moves are checked: starting work needs acceptance criteria and an owner;
-`review -> qa` needs result `pass`, evidence and a reviewer other than the
-owner; going to `fix` needs result `not_pass`; `qa -> released` needs result
+Moves are checked: starting work needs acceptance criteria, an assigned agent and a release;
+`review -> qa` needs result `pass`, evidence and a reviewer independent of the
+recorded developers; going to `fix` needs result `not_pass`; `qa -> released` needs result
 `pass`, evidence and the commit; closing needs a reason. Recording
 `released` commits, pushes and publishes nothing.
 
 These are the default workflow. Each project can have its own: its states
 (an id, a label, whether it is open), one start state, at least one final
 state, and the moves between states, each with a guard naming what it
-needs: a result, evidence, a commit, acceptance criteria, an owner, a mover
-other than the owner, or one of some roles (the role a session acts in;
+needs: a result, evidence, a commit, acceptance criteria, a current assignee,
+independence from recorded developers, or one of some roles (the role a session acts in;
 root only for the session that holds it; the user is never refused by
-role). A state can also carry assignment rules: its owner, reviewer or QA
-owner must name a live session of the project acting in one of the listed
-roles (any live session when none is listed; root counts only for the
-session that holds it, and only where a rule lists root). Every move into
-the state checks them, the user's moves included, and while an issue is
-there an edit cannot clear that field or give it to a session the rule
-does not accept. A workflow save that moves issues out of a removed state
+role). A state can also carry assignment rules for the single `assigned` session.
+The defaults are clarify in `defined`, developer in `in-progress` and `fix`,
+reviewer in `review`, qa in `qa`, and project-manager in `released`.
+Project overrides use the same validator. Unassigned issues can remain queued;
+execution requires the exact assigned identity and its configured role.
+When the current agent completes a phase requiring a different role, the next
+phase is queued unassigned for the project manager to assign. The admin page
+can assign and move atomically. Reopened final issues likewise stay unassigned
+until the project manager links current work and assigns its next agent.
+A workflow save that moves issues out of a removed state
 checks no rules: it is your own change. One state can be marked `release`: the state REQ-052's
 releases put issues into (the default marks `released`; a workflow saved
 before this has none until you mark one). Only the admin page saves a workflow, after checking it (every
@@ -534,7 +537,7 @@ board list the moves an issue can make (`moves`, with what each needs), and
 
 Project cards open **Configure workflow**. Select a stage or arrow in the SVG
 editor to edit its properties; the tables provide the same controls by keyboard.
-Add delivery checks to a stage, choose owner/reviewer/QA owner, and name any
+Add delivery checks to a stage using its current assignee, and name any
 prerequisites in that stage. Save creates a project override; **Use default**
 previews the built-in workflow before an explicit save.
 
@@ -553,6 +556,25 @@ and adoption invalidate old evidence while preserving unresolved approval holds
 and history. Required checks guard forward moves and release. Configured issues
 keep their pinned workflow; incompatible state-removal mappings refuse until
 explicit adoption. Legacy empty plans keep the existing workflow-save behavior.
+
+Assignment and release inputs use `assigned` and `release`; obsolete `owner`,
+`reviewer` and `qa_owner` writes are refused. Release values remain version strings.
+The sole frozen release is active; otherwise the unique lowest-priority-number
+planning release is active. A tie or missing release refuses execution with a
+reason. Future-release assignments remain queued and do not consume active WIP
+or send execution handoffs.
+
+The assignment upgrade creates a private, uniquely named
+`issues-before-assigned-<uuid>.db` recovery copy in the project home before its
+atomic migration. It keeps old identities and immutable history as provenance.
+An ambiguous old display name stays unassigned until the project manager selects
+a live identity. Historical developer provenance remains separate: an unresolved
+old author name cannot prove review independence, and assigning a new developer
+does not erase that restriction. To roll back, stop the bridge, retain the upgraded database for
+inspection, restore the logged recovery copy as `issues.db` in the same private
+project directory, and run the matching pre-upgrade binary. Do not restore a copy
+while a daemon has the database open. The recovery copy represents the moment
+before upgrade; later changes remain in the retained upgraded database.
 
 Playbooks live in the project's `issues.db`. Readable derived exports are in
 `<project-home>/issues/<number>/playbook.json` and `events.jsonl`; they are never

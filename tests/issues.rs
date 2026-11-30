@@ -111,6 +111,12 @@ async fn setup() -> Setup {
         })
         .await;
     }
+    // REQ-060: isolated homes install the roles before assigning live sessions.
+    let page = AdminPage::open(&node).await;
+    for role in ["project-manager", "developer"] {
+        page.ok(json!({"method":"save_role","name":role,"prompt":"Exercise issue assignments."}))
+            .await;
+    }
     Setup {
         node,
         folder,
@@ -123,6 +129,33 @@ async fn setup() -> Setup {
 }
 
 /// Whether `id` is listed as a live session on this laptop.
+/* REQ-060: generic issue fixtures use an explicit ruleless project workflow,
+a PM for assignment and a real planning release. */
+async fn prepare_assignments(s: &Setup, make_release: bool) {
+    let page = AdminPage::open(&s.node).await;
+    let mut workflow = session_bridge::workflow::default_workflow();
+    for state in &mut workflow.states {
+        state.rules.clear();
+    }
+    page.ok(
+        json!({"method":"user_save_workflow","project":s.folder,"version":0,"workflow":workflow}),
+    )
+    .await;
+    page.ok(json!({"method":"assign_role","session_id":s.dev,"role":"project-manager"}))
+        .await;
+    if make_release {
+        page.ok(json!({"method":"user_create_release","project":s.folder,
+            "version":"1.0.0","title":"Current work","note":"Plan"}))
+            .await;
+    }
+}
+async fn assign_current(s: &Setup, number: u32, target: &str) {
+    let request = serde_json::from_value(json!({"method":"update_issue","sender":s.dev,
+        "number":number,"assigned":target,"note":"Assign phase"}))
+    .unwrap();
+    shown(s.node.rpc(request).await);
+}
+
 async fn is_live(node: &Node, id: &str) -> bool {
     match node
         .rpc(Request::List {
@@ -147,14 +180,13 @@ fn shown(reply: Reply) -> Value {
         other => panic!("expected an issue, got {other:?}"),
     }
 }
+/* REQ-060: issue request fixtures use the single current assigned field. */
 fn create(sender: &str, title: &str, owner: Option<&str>) -> Request {
     Request::CreateIssue {
         sender: sender.into(),
         title: title.into(),
         criteria: vec!["The cart total is right".into()],
-        owner: owner.map(str::to_owned),
-        reviewer: None,
-        qa_owner: None,
+        assigned: owner.map(str::to_owned),
         next_step: String::new(),
         blocker: String::new(),
         waits_for: None,
@@ -163,7 +195,7 @@ fn create(sender: &str, title: &str, owner: Option<&str>) -> Request {
         note: "found in QA".into(),
         kind: None,
         version: None,
-        release: None,
+        release: owner.map(|_| "1.0.0".into()),
     }
 }
 fn moving(
@@ -191,7 +223,7 @@ async fn message_count(node: &Node) -> usize {
     }
 }
 
-/* REQ-043: AC-7, AC-8, AC-11..AC-13, AC-16, AC-17: sessions track an
+/* REQ-060: AC-7, AC-8, AC-11..AC-13, AC-16, AC-17: sessions track an
 issue through review in their own project, recorded by name; the store is
 owner-only in the data folder and nothing is written in the project folder;
 owners must be live; another project does not see the issue; the user is
@@ -200,15 +232,16 @@ restart and numbering continues. */
 #[tokio::test]
 async fn sessions_track_issues_in_their_own_project() {
     let mut s = setup().await;
+    prepare_assignments(&s, true).await;
     let before_folder = fs::read_dir(&s.folder).unwrap().count();
-    let messages = message_count(&s.node).await;
+    let page = AdminPage::open(&s.node).await;
 
     let issue = shown(s.node.rpc(create(&s.dev, "Cart total", Some(DEV))).await);
-    assert_eq!(issue["number"], 1);
+    assert_eq!(issue["number"], 2);
     assert_eq!(issue["state"], "defined");
     assert_eq!(
         issue["history"][0]["who"],
-        json!({"kind": "session", "name": DEV})
+        json!({"kind": "session", "name": s.dev})
     );
     assert!(
         error(
@@ -216,7 +249,7 @@ async fn sessions_track_issues_in_their_own_project() {
                 .rpc(create(&s.dev, "Ghost owner", Some("shop-qa-9")))
                 .await
         )
-        .contains("owner")
+        .contains("assigned")
     );
     let user = format!("user:{}", Uuid::new_v4());
     assert!(
@@ -224,6 +257,9 @@ async fn sessions_track_issues_in_their_own_project() {
             .contains("the user moves cards")
     );
 
+    page.ok(json!({"method":"assign_role","session_id":s.dev,"role":"developer"}))
+        .await;
+    let before_moves = message_count(&s.node).await;
     for (sender, to, result, evidence) in [
         (&s.dev, "in-progress", None, ""),
         (&s.dev, "review", None, ""),
@@ -231,7 +267,7 @@ async fn sessions_track_issues_in_their_own_project() {
         assert_eq!(
             shown(
                 s.node
-                    .rpc(moving(sender, 1, to, result, evidence, ""))
+                    .rpc(moving(sender, 2, to, result, evidence, ""))
                     .await
             )["state"],
             to
@@ -239,15 +275,26 @@ async fn sessions_track_issues_in_their_own_project() {
     }
     let own = error(
         s.node
-            .rpc(moving(&s.dev, 1, "qa", Some("pass"), "read the diff", ""))
+            .rpc(moving(&s.dev, 2, "qa", Some("pass"), "read the diff", ""))
             .await,
     );
     assert!(own.ends_with("reviewer must not be the owner"), "{own}");
+    assert_eq!(
+        message_count(&s.node).await,
+        before_moves,
+        "phase calls send nothing without a plan"
+    );
+    page.ok(json!({"method":"assign_role","session_id":s.dev,"role":"project-manager"}))
+        .await;
+    assign_current(&s, 2, &s.reviewer).await;
+    page.ok(json!({"method":"assign_role","session_id":s.dev,"role":"developer"}))
+        .await;
+    let messages = message_count(&s.node).await;
     let qa = shown(
         s.node
             .rpc(moving(
                 &s.reviewer,
-                1,
+                2,
                 "qa",
                 Some("pass"),
                 "read the diff",
@@ -256,8 +303,8 @@ async fn sessions_track_issues_in_their_own_project() {
             .await,
     );
     assert_eq!(qa["state"], "qa");
-    assert_eq!(qa["version"], 4);
-    assert_eq!(qa["history"][3]["who"]["name"], REVIEWER);
+    assert_eq!(qa["version"], 5);
+    assert_eq!(qa["history"][4]["who"]["name"], s.reviewer);
 
     // Rows and the table, and a ranked search with a snippet.
     let Reply::IssueList { rows, table, .. } = s
@@ -265,7 +312,7 @@ async fn sessions_track_issues_in_their_own_project() {
         .rpc(Request::ListIssues {
             sender: s.dev.clone(),
             state: None,
-            owner: None,
+            assigned: None,
             blocked: None,
             include_closed: false,
             query: Some("cart".into()),
@@ -283,7 +330,7 @@ async fn sessions_track_issues_in_their_own_project() {
         "{rows:?}"
     );
     assert!(
-        table.starts_with("| issue | state | owner | next step | blocker |"),
+        table.starts_with("| issue | state | assigned | next step | blocker |"),
         "{table}"
     );
 
@@ -292,11 +339,11 @@ async fn sessions_track_issues_in_their_own_project() {
         s.node
             .rpc(Request::ShowIssue {
                 sender: s.other.clone(),
-                number: 1,
+                number: 2,
             })
             .await,
     );
-    assert!(missing.contains("#1 not found"), "{missing}");
+    assert!(missing.contains("#2 not found"), "{missing}");
     assert_eq!(
         message_count(&s.node).await,
         messages,
@@ -342,25 +389,26 @@ async fn sessions_track_issues_in_their_own_project() {
         s.node
             .rpc(Request::ShowIssue {
                 sender: s.dev.clone(),
-                number: 1,
+                number: 2,
             })
             .await,
     );
     assert_eq!(again, qa);
     assert_eq!(
         shown(s.node.rpc(create(&s.dev, "Second", None)).await)["number"],
-        2
+        3
     );
     s.node.stop().await;
 }
 
-/* REQ-043: AC-19..AC-24, AC-9c, AC-26: the admin page reads the board and
+/* REQ-060: AC-19..AC-24, AC-9c, AC-26: the admin page reads the board and
 moves a card as the user with its version (a stale one is HTTP 409); the
 control socket cannot move as the user; a project whose folder is gone is
 listed as missing and read-only. */
 #[tokio::test]
 async fn the_user_moves_cards_on_the_admin_page() {
     let mut s = setup().await;
+    prepare_assignments(&s, true).await;
     shown(
         s.node
             .rpc(create(
@@ -371,7 +419,7 @@ async fn the_user_moves_cards_on_the_admin_page() {
             .await,
     );
     shown(s.node.rpc(create(&s.dev, "Closed one", None)).await);
-    shown(s.node.rpc(moving(&s.dev, 2, "closed", None, "", "")).await);
+    shown(s.node.rpc(moving(&s.dev, 3, "closed", None, "", "")).await);
     let page = AdminPage::open(&s.node).await;
     let board = page
         .ok(json!({"method": "issues", "project": s.folder}))
@@ -405,14 +453,14 @@ async fn the_user_moves_cards_on_the_admin_page() {
 
     let (status, stale) = page
         .call(
-            json!({"method": "user_move_issue", "project": s.folder, "number": 1, "version": 0,
+            json!({"method": "user_move_issue", "project": s.folder, "number": 2, "version": 0,
             "to": "in-progress", "note": "start"}),
         )
         .await;
     assert_eq!(status, 409, "{stale}");
     let moved = page
         .ok(
-            json!({"method": "user_move_issue", "project": s.folder, "number": 1, "version": 1,
+            json!({"method": "user_move_issue", "project": s.folder, "number": 2, "version": 1,
             "to": "in-progress", "note": "start"}),
         )
         .await;
@@ -420,7 +468,7 @@ async fn the_user_moves_cards_on_the_admin_page() {
     assert_eq!(moved["issue"]["history"][1]["who"], json!({"kind": "user"}));
     let (_, refused) = page
         .call(
-            json!({"method": "user_move_issue", "project": s.folder, "number": 1, "version": 2,
+            json!({"method": "user_move_issue", "project": s.folder, "number": 2, "version": 2,
             "to": "qa", "note": "skip"}),
         )
         .await;
@@ -432,7 +480,7 @@ async fn the_user_moves_cards_on_the_admin_page() {
         "{refused}"
     );
     let card = page
-        .ok(json!({"method": "issue", "project": s.folder, "number": 1}))
+        .ok(json!({"method": "issue", "project": s.folder, "number": 2}))
         .await;
     assert_eq!(card["issue"]["history"].as_array().unwrap().len(), 2);
 
@@ -440,7 +488,7 @@ async fn the_user_moves_cards_on_the_admin_page() {
         s.node
             .rpc(Request::UserMoveIssue {
                 project: s.folder.clone(),
-                number: 1,
+                number: 2,
                 version: 2,
                 to: "review".into(),
                 note: "from the socket".into(),
@@ -470,7 +518,7 @@ async fn the_user_moves_cards_on_the_admin_page() {
     assert_eq!(gone["cards"][0]["allowed_targets"], json!([]));
     let (_, read_only) = page
         .call(
-            json!({"method": "user_move_issue", "project": s.folder, "number": 1, "version": 2,
+            json!({"method": "user_move_issue", "project": s.folder, "number": 2, "version": 2,
             "to": "review", "note": "ready"}),
         )
         .await;
@@ -486,7 +534,7 @@ async fn the_user_moves_cards_on_the_admin_page() {
     s.node.stop().await;
 }
 
-/* REQ-043: A-1 AC-34..AC-37, D-A1, D-A3: the admin page reads the List
+/* REQ-060: A-1 AC-34..AC-37, D-A1, D-A3: the admin page reads the List
 through issue_rows: every issue, closed ones included; a search ranked with
 snippets and refused as `list_issues` refuses it; filters that combine; a
 column sort; the issue reply names its requirements for the cross-reference.
@@ -494,13 +542,14 @@ The control socket cannot read the List. */
 #[tokio::test]
 async fn the_admin_page_lists_and_searches_issue_rows() {
     let mut s = setup().await;
+    prepare_assignments(&s, true).await;
     shown(
         s.node
             .rpc(create(&s.dev, "Cart total is wrong", Some(DEV)))
             .await,
     );
     shown(s.node.rpc(create(&s.dev, "Checkout button", None)).await);
-    shown(s.node.rpc(moving(&s.dev, 2, "closed", None, "", "")).await);
+    shown(s.node.rpc(moving(&s.dev, 3, "closed", None, "", "")).await);
     let page = AdminPage::open(&s.node).await;
     let rows = |reply: &Value| -> Vec<u64> {
         reply["rows"]
@@ -514,7 +563,7 @@ async fn the_admin_page_lists_and_searches_issue_rows() {
         .ok(json!({"method": "issue_rows", "project": s.folder}))
         .await;
     assert_eq!(all["result"], "issue_rows", "{all}");
-    assert_eq!(rows(&all), [2, 1], "closed ones are rows too, newest first");
+    assert_eq!(rows(&all), [3, 2], "closed ones are rows too, newest first");
     assert_eq!(
         (
             all["total"].clone(),
@@ -523,15 +572,15 @@ async fn the_admin_page_lists_and_searches_issue_rows() {
         ),
         (json!(2), json!(0), json!(1))
     );
-    assert_eq!(all["rows"][1]["owner"], DEV);
+    assert_eq!(all["rows"][1]["assigned"], s.dev);
     assert_eq!(all["rows"][1]["requirement_labels"], json!(["REQ-043"]));
     assert!(all["rows"][1]["updated"].as_u64().unwrap() > 0, "{all}");
-    assert!(all["rows"][1].get("release").is_none(), "{all}");
+    assert_eq!(all["rows"][1]["release"], "1.0.0");
 
     let found = page
         .ok(json!({"method": "issue_rows", "project": s.folder, "query": "wrong"}))
         .await;
-    assert_eq!(rows(&found), [1], "{found}");
+    assert_eq!(rows(&found), [2], "{found}");
     assert!(
         found["rows"][0]["snippet"]
             .as_str()
@@ -542,7 +591,7 @@ async fn the_admin_page_lists_and_searches_issue_rows() {
     let blank = page
         .ok(json!({"method": "issue_rows", "project": s.folder, "query": "  "}))
         .await;
-    assert_eq!(rows(&blank), [2, 1], "an empty box lists every issue");
+    assert_eq!(rows(&blank), [3, 2], "an empty box lists every issue");
     let many = vec!["word"; 33].join(" ");
     for (request, refusal) in [
         (
@@ -578,17 +627,20 @@ async fn the_admin_page_lists_and_searches_issue_rows() {
     }
 
     for (filter, expected) in [
-        (json!({"state": ["closed"]}), vec![2]),
-        (json!({"owner": "-"}), vec![2]),
-        (json!({"owner": DEV}), vec![1]),
+        (json!({"state": ["closed"]}), vec![3]),
+        (json!({"assigned": "-"}), vec![3]),
+        (json!({"assigned": s.dev}), vec![2]),
         (
             json!({"requirement": "REQ-043", "state": ["defined", "closed"]}),
-            vec![2, 1],
+            vec![3, 2],
         ),
-        (json!({"owner": DEV, "query": "checkout"}), vec![]),
-        (json!({"release": "-"}), vec![2, 1]),
-        (json!({"sort": {"col": "title", "dir": "desc"}}), vec![2, 1]),
-        (json!({"sort": {"col": "owner", "dir": "desc"}}), vec![1, 2]),
+        (json!({"assigned": s.dev, "query": "checkout"}), vec![]),
+        (json!({"release": "-"}), vec![3]),
+        (json!({"sort": {"col": "title", "dir": "desc"}}), vec![3, 2]),
+        (
+            json!({"sort": {"col": "assigned", "dir": "desc"}}),
+            vec![2, 3],
+        ),
     ] {
         let mut request = json!({"method": "issue_rows", "project": s.folder});
         request
@@ -600,7 +652,7 @@ async fn the_admin_page_lists_and_searches_issue_rows() {
     }
 
     let card = page
-        .ok(json!({"method": "issue", "project": s.folder, "number": 1}))
+        .ok(json!({"method": "issue", "project": s.folder, "number": 2}))
         .await;
     assert_eq!(
         card["issue"]["requirement_links"],
@@ -613,7 +665,7 @@ async fn the_admin_page_lists_and_searches_issue_rows() {
                 project: s.folder.clone(),
                 query: None,
                 state: Vec::new(),
-                owner: None,
+                assigned: None,
                 requirement: None,
                 release: None,
                 sort: None,
@@ -625,13 +677,14 @@ async fn the_admin_page_lists_and_searches_issue_rows() {
     s.node.stop().await;
 }
 
-/* REQ-043: A-1 AC-38: a refused requirements store (a damaged
+/* REQ-060: A-1 AC-38: a refused requirements store (a damaged
 requirements.db) keeps the issue's card readable: the admin page's issue
 call answers with the linked ids, bare, without status or text, and does
 not fail. */
 #[tokio::test]
 async fn a_refused_requirements_store_keeps_the_card_with_bare_links() {
     let mut s = setup().await;
+    prepare_assignments(&s, true).await;
     shown(
         s.node
             .rpc(create(&s.dev, "Cart total is wrong", Some(DEV)))
@@ -643,9 +696,9 @@ async fn a_refused_requirements_store_keeps_the_card_with_bare_links() {
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     let page = AdminPage::open(&s.node).await;
     let card = page
-        .ok(json!({"method": "issue", "project": s.folder, "number": 1}))
+        .ok(json!({"method": "issue", "project": s.folder, "number": 2}))
         .await;
-    assert_eq!(card["issue"]["number"], 1, "{card}");
+    assert_eq!(card["issue"]["number"], 2, "{card}");
     assert_eq!(
         card["issue"]["requirement_links"],
         json!([{"id": "REQ-043", "label": "REQ-043"}]),
@@ -654,12 +707,13 @@ async fn a_refused_requirements_store_keeps_the_card_with_bare_links() {
     s.node.stop().await;
 }
 
-/* REQ-043: A-1 AC-34, AC-36, AC-37, AC-40: with REQ-052's release cards, a
+/* REQ-060: A-1 AC-34, AC-36, AC-37, AC-40: with REQ-052's release cards, a
 List row shows the version of the release its issue is linked to, the card
 itself is not a row, and the release filter and column use that version. */
 #[tokio::test]
 async fn issue_rows_show_the_release_an_issue_is_linked_to() {
     let mut s = setup().await;
+    prepare_assignments(&s, false).await;
     let page = AdminPage::open(&s.node).await;
     shown(s.node.rpc(create(&s.dev, "In no release", None)).await);
     let card = page
@@ -714,7 +768,7 @@ async fn issue_rows_show_the_release_an_issue_is_linked_to() {
     s.node.stop().await;
 }
 
-/* REQ-043: AC-10, AC-11: the MCP server lists the five issue tools with
+/* REQ-060: AC-10, AC-11: the MCP server lists the five issue tools with
 descriptions and no sender or who parameter, and a create through it is
 recorded with the calling session's name. */
 #[tokio::test]
@@ -787,7 +841,7 @@ async fn issue_tools_through_mcp() {
         .unwrap();
     let created: Value = serde_json::from_str(text).unwrap();
     assert_eq!(
-        created["issue"]["history"][0]["who"]["name"], DEV,
+        created["issue"]["history"][0]["who"]["name"], s.dev,
         "{created}"
     );
     assert!(
@@ -805,9 +859,7 @@ fn release_issue(sender: &str, title: &str, release: &str) -> Request {
         sender,
         title,
         criteria,
-        owner,
-        reviewer,
-        qa_owner,
+        assigned,
         next_step,
         blocker,
         waits_for,
@@ -823,9 +875,7 @@ fn release_issue(sender: &str, title: &str, release: &str) -> Request {
         sender,
         title,
         criteria,
-        owner,
-        reviewer,
-        qa_owner,
+        assigned,
         next_step,
         blocker,
         waits_for,
@@ -841,7 +891,7 @@ fn list(sender: &str, kind: Option<&str>, release: Option<&str>) -> Request {
     Request::ListIssues {
         sender: sender.into(),
         state: None,
-        owner: None,
+        assigned: None,
         blocked: None,
         include_closed: false,
         query: None,
@@ -872,7 +922,6 @@ nothing is sent. */
 async fn releases_through_the_issue_tools() {
     let mut s = setup().await;
     let page = AdminPage::open(&s.node).await;
-    let start = message_count(&s.node).await;
     shown(s.node.rpc(create(&s.dev, "An ordinary issue", None)).await);
     let refused = error(
         s.node
@@ -880,9 +929,7 @@ async fn releases_through_the_issue_tools() {
                 sender: s.dev.clone(),
                 title: "Release 0.9".into(),
                 criteria: Vec::new(),
-                owner: None,
-                reviewer: None,
-                qa_owner: None,
+                assigned: None,
                 next_step: String::new(),
                 blocker: String::new(),
                 waits_for: None,
@@ -918,6 +965,7 @@ async fn releases_through_the_issue_tools() {
     let release = created["issue"]["number"].as_u64().unwrap();
     assert_eq!(release, 2);
 
+    prepare_assignments(&s, false).await;
     // Linked at creation; listed apart, by kind and by release.
     let linked = shown(s.node.rpc(release_issue(&s.dev, "Cart total", "1.0")).await);
     assert_eq!(linked["release"], "1.0");
@@ -951,6 +999,8 @@ async fn releases_through_the_issue_tools() {
     );
     assert_eq!(status["allowed_targets"], json!(["frozen", "closed"]));
 
+    page.ok(json!({"method":"assign_role","session_id":s.dev,"role":"developer"}))
+        .await;
     // Walk #3 to qa: the developer starts it, the reviewer passes it.
     shown(
         s.node
@@ -958,6 +1008,12 @@ async fn releases_through_the_issue_tools() {
             .await,
     );
     shown(s.node.rpc(moving(&s.dev, 3, "review", None, "", "")).await);
+    page.ok(json!({"method":"assign_role","session_id":s.dev,"role":"project-manager"}))
+        .await;
+    assign_current(&s, 3, &s.reviewer).await;
+    page.ok(json!({"method":"assign_role","session_id":s.dev,"role":"developer"}))
+        .await;
+    let start = message_count(&s.node).await;
     shown(
         s.node
             .rpc(moving(&s.reviewer, 3, "qa", Some("pass"), "read it", ""))
@@ -971,8 +1027,6 @@ async fn releases_through_the_issue_tools() {
         start,
         "issue calls send nothing"
     );
-    page.ok(json!({"method": "save_role", "name": "project-manager", "prompt": "Plan releases."}))
-        .await;
     page.ok(json!({"method": "assign_role", "session_id": s.reviewer, "role": "project-manager"}))
         .await;
     // Assigning the role sends its assignment message; the release calls

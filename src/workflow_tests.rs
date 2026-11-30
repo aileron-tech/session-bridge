@@ -48,12 +48,12 @@ fn texts(problems: &[Problem]) -> Vec<String> {
     problems.iter().map(|p| p.text.clone()).collect()
 }
 
-/* REQ-048: AC-1: the default workflow is valid and its moves and guards
+/* REQ-060: the assigned default workflow is valid and its moves and guards
 are REQ-043's table, each in board order. */
 #[test]
 fn the_default_is_req_043s_table() {
     let wf = default_workflow();
-    assert_eq!(validate(&wf, &|_| false), Checked::default());
+    assert_eq!(validate(&wf, &any_role), Checked::default());
     let ids: Vec<&str> = wf.states.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(
         ids,

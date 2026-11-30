@@ -47,7 +47,7 @@ pub struct MoveView {
     pub to: StateId,
     pub label: String,
     /// What the move needs besides its note: `result PASS`, `evidence`,
-    /// `not owner`, `roles: reviewer`, ...
+    /// `not assigned`, `roles: reviewer`, ...
     pub guard: Vec<String>,
     /// Who the target state needs assigned (REQ-048 A-1).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -159,11 +159,7 @@ pub struct ListRow {
     pub title: String,
     pub state: StateId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reviewer: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub qa_owner: Option<String>,
+    pub assigned: Option<String>,
     pub requirements: Vec<String>,
     /// The requirement ids as REQ-044's labels show them (#19); the bare
     /// ids until then.
@@ -184,9 +180,7 @@ impl ListRow {
             number: issue.number,
             title: issue.title.clone(),
             state: issue.state.clone(),
-            owner: issue.owner.clone(),
-            reviewer: issue.reviewer.clone(),
-            qa_owner: issue.qa_owner.clone(),
+            assigned: issue.assigned.clone(),
             requirements: issue.requirements.clone(),
             requirement_labels: issue.requirements.clone(),
             release: issue.release.clone(),
@@ -204,7 +198,7 @@ pub struct IssueRow {
     pub title: String,
     pub state: StateId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner: Option<String>,
+    pub assigned: Option<String>,
     pub next_step: String,
     pub blocker: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -233,7 +227,7 @@ impl IssueRow {
             number: issue.number,
             title: issue.title.clone(),
             state: issue.state.clone(),
-            owner: issue.owner.clone(),
+            assigned: issue.assigned.clone(),
             next_step: issue.next_step.clone(),
             blocker: issue.blocker.clone(),
             waits_for: issue.waits_for,
@@ -265,12 +259,8 @@ pub struct Card {
     pub title: String,
     pub state: StateId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner: Option<String>,
-    /// The reviewer and QA owner, shown on the card with the owner.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reviewer: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub qa_owner: Option<String>,
+    pub assigned: Option<String>,
+    /// The reviewer and QA assigned, shown on the card with the assigned.
     pub requirements: Vec<String>,
     /// The release this issue is linked to (REQ-052).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -293,9 +283,7 @@ impl Card {
             number: issue.number,
             title: issue.title.clone(),
             state: issue.state.clone(),
-            owner: issue.owner.clone(),
-            reviewer: issue.reviewer.clone(),
-            qa_owner: issue.qa_owner.clone(),
+            assigned: issue.assigned.clone(),
             requirements: issue.requirements.clone(),
             release: issue.release.clone(),
             blocked,
@@ -349,7 +337,7 @@ pub struct ReleaseRow {
     pub version: Version,
     pub state: ReleaseState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner: Option<String>,
+    pub assigned: Option<String>,
     pub linked: usize,
     pub ready: usize,
     pub released: usize,
@@ -386,7 +374,7 @@ impl ReleaseRow {
                     title: card.title.clone(),
                     version: status.version,
                     state: status.state,
-                    owner: card.owner.clone(),
+                    assigned: card.assigned.clone(),
                     linked: status.linked.len(),
                     ready: status.ready,
                     released: status.released,

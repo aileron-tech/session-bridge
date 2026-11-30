@@ -182,6 +182,59 @@ impl Card {
     }
 }
 
+/// Resolve the active release from the project's cards (REQ-060).
+/// The store supplies the same transaction's project-scoped rows; this
+/// function neither changes priorities nor stores a second selection.
+pub fn active_release(issues: &[Issue]) -> Result<Card, IssueError> {
+    let cards: Vec<(i64, Card)> = issues
+        .iter()
+        .filter_map(|issue| Card::of(issue).map(|card| (issue.priority, card)))
+        .collect();
+    let frozen: Vec<Card> = cards
+        .iter()
+        .filter(|(_, card)| card.state == ReleaseState::Frozen)
+        .map(|(_, card)| card.clone())
+        .collect();
+    match frozen.as_slice() {
+        [card] => return Ok(card.clone()),
+        [] => {}
+        several => {
+            return Err(IssueError::Release(format!(
+                "Multiple frozen releases prevent active-release selection: {}",
+                several
+                    .iter()
+                    .map(Card::name)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+    }
+    let priority = cards
+        .iter()
+        .filter(|(_, card)| card.state == ReleaseState::Planning)
+        .map(|(priority, _)| *priority)
+        .min()
+        .ok_or_else(|| {
+            IssueError::Release("No active release: create a planning release".into())
+        })?;
+    let planning: Vec<Card> = cards
+        .into_iter()
+        .filter(|(candidate, card)| *candidate == priority && card.state == ReleaseState::Planning)
+        .map(|(_, card)| card)
+        .collect();
+    match planning.as_slice() {
+        [card] => Ok(card.clone()),
+        several => Err(IssueError::Release(format!(
+            "Planning releases tie at priority {priority}; set a unique release order: {}",
+            several
+                .iter()
+                .map(Card::name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
+    }
+}
+
 /// Checks a new issue's kind and version (AC-1): a release needs a valid
 /// version no release card of the project uses (`used`, closed ones too)
 /// and a release manager; an issue takes no version.
@@ -630,3 +683,7 @@ pub fn status_with<'a>(
 #[cfg(test)]
 #[path = "release_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "active_release_tests.rs"]
+mod active_release_tests;

@@ -12,6 +12,9 @@ pub fn validate(workflow: &Workflow, known_role: &dyn Fn(&str) -> bool) -> Vec<S
     let mut ids = BTreeSet::new();
     for step in &workflow.delivery {
         let error = |message: &str| format!("Delivery step {}: {message}", step.id);
+        if step.assignee != crate::workflow::AssigneeField::Assigned {
+            errors.push(error("use the current assigned field"));
+        }
         if StateId::parse(&step.id).is_none() {
             errors.push(error("invalid id"));
         }
