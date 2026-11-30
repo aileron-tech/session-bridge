@@ -457,6 +457,7 @@ pub(super) async fn discover_claude(sources: &Sources) -> Result<Vec<Session>> {
                 working_on: None,
                 no_issue: false,
                 pid: record.pid,
+                client_pid: None,
                 socket: Some(socket),
             });
         }
