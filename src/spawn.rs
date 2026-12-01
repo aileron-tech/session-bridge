@@ -215,11 +215,12 @@ pub enum ClaudeApprovals {
     Plan,
     Bypass,
 }
-/// Codex's approvals for sessions the user starts.
+/// Codex's approvals. Only user starts take the saved Run selection.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CodexApprovals {
     #[default]
+    Never,
     Ask,
     OnRequest,
     AutoReview,
@@ -851,16 +852,39 @@ pub fn runs_remote(settings: &SpawnSettings, by_user: bool, app_server: bool) ->
 /// The arguments before a session's own (name and first prompt): the flags
 /// that keep it connected to the bridge and away from interactive questions
 /// (always), then the chosen model and effort (always, REQ-045), then, for a
-/// session the user starts, its approvals and extra flags. A session an
-/// agent starts always asks for approval.
+/// session the user starts, its Run choices. Codex defaults to live search
+/// and user-started Codex sessions default to never approvals. Non-admin
+/// starts keep native approvals.
 pub fn run_args(
     settings: &SpawnSettings,
     by_user: bool,
     app_server: bool,
     choice: &RunChoice,
 ) -> Result<Vec<String>, SpawnError> {
+    run_args_with_launch_flags(settings, by_user, app_server, choice, &[])
+}
+
+/// Build arguments with the validated flags of a specific launch, including
+/// a restart. Explicit approval and search settings take precedence over defaults.
+pub(crate) fn run_args_with_launch_flags(
+    settings: &SpawnSettings,
+    by_user: bool,
+    app_server: bool,
+    choice: &RunChoice,
+    launch_flags: &[String],
+) -> Result<Vec<String>, SpawnError> {
     let agent = choice.agent();
     let words = |list: &[&str]| list.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+    let mut flags = if by_user {
+        let line = match agent {
+            Agent::Claude => &settings.claude.flags,
+            Agent::Codex => &settings.codex.flags,
+        };
+        extra_flags(agent, line, choice)?
+    } else {
+        Vec::new()
+    };
+    flags.extend_from_slice(launch_flags);
     let mut args = Vec::new();
     match agent {
         Agent::Claude => {
@@ -875,7 +899,6 @@ pub fn run_args(
                     ClaudeApprovals::Plan => &["--permission-mode", "plan"],
                     ClaudeApprovals::Bypass => &["--dangerously-skip-permissions"],
                 }));
-                args.extend(extra_flags(agent, &settings.claude.flags, choice)?);
             }
         }
         Agent::Codex => {
@@ -888,16 +911,24 @@ pub fn run_args(
             args.extend(choice_flags(choice));
             if by_user {
                 args.extend(words(match settings.codex.approvals {
-                    CodexApprovals::Ask => &[],
+                    CodexApprovals::Never
+                        if strip_setting(agent, &flags, Setting::Approval).len() == flags.len() =>
+                    {
+                        &["--ask-for-approval", "never"]
+                    }
+                    CodexApprovals::Ask | CodexApprovals::Never => &[],
                     CodexApprovals::OnRequest => &["-a", "on-request"],
                     CodexApprovals::AutoReview => &["--approve-for-me"],
                     CodexApprovals::WorkspaceNever => &["-a", "never", "-s", "workspace-write"],
                     CodexApprovals::Bypass => &["--yolo"],
                 }));
-                args.extend(extra_flags(agent, &settings.codex.flags, choice)?);
+            }
+            if strip_setting(agent, &flags, Setting::Search).len() == flags.len() {
+                args.push("--search".to_owned());
             }
         }
     }
+    args.extend(flags);
     Ok(args)
 }
 

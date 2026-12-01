@@ -683,6 +683,15 @@ async fn root_sessions_start_and_close_sessions() {
     // Run settings (REQ-034): the user's approvals and flags reach sessions
     // the user starts, not sessions an agent starts; refused flags are refused;
     // the user's own instructions join the first prompt, never an agent's.
+    /* REQ-034: Issue #115: Fresh Codex defaults read back in the Run tab. */
+    let defaults = page
+        .ok(serde_json::json!({"method": "spawn_settings"}))
+        .await;
+    assert_eq!(defaults["codex"]["approvals"], "never", "{defaults}");
+    assert_eq!(
+        defaults["preview"]["codex"], "codex --ask-for-approval never --search <first prompt>",
+        "{defaults}"
+    );
     let saved = page
         .ok(serde_json::json!({"method": "save_spawn_settings",
             "claude": {"approvals": "bypass", "flags": "--model opus"}}))
@@ -1453,6 +1462,18 @@ async fn a_restart_claim_takes_over_the_client_pid() {
     let old = pid_of(&page).await;
     assert_ne!(old, 0);
     assert_eq!(client(&read()), None, "a plain start names no client");
+    /* REQ-049: Issue #115: The restart preview includes the defaults, and
+    the actual restart honors an explicit search override. */
+    let preview = page
+        .ok(serde_json::json!({"method": "restart_preview", "session_id": codex.session_id}))
+        .await;
+    assert!(
+        preview["args"]
+            .as_str()
+            .unwrap()
+            .starts_with("codex resume --ask-for-approval never --search "),
+        "{preview}"
+    );
 
     // The record names a client of the session, as a start on the app
     // server will (S3a), whose process has ended: a live one would make the
@@ -1468,7 +1489,18 @@ async fn a_restart_claim_takes_over_the_client_pid() {
     node.start().await;
     let page = AdminPage::open(&node).await;
     live(&node, "mono-qa-1").await;
-    page.ok(serde_json::json!({"method": "user_restart", "session_id": codex.session_id, "pid": old, "role": "qa"})).await;
+    let flags = "--config=web_search=disabled";
+    let preview = page
+        .ok(serde_json::json!({"method": "restart_preview", "session_id": codex.session_id, "flags": flags}))
+        .await;
+    assert!(
+        preview["args"]
+            .as_str()
+            .unwrap()
+            .starts_with("codex resume --ask-for-approval never --config=web_search=disabled "),
+        "{preview}"
+    );
+    page.ok(serde_json::json!({"method": "user_restart", "session_id": codex.session_id, "pid": old, "role": "qa", "flags": flags})).await;
     let new = eventually("the new client claimed", async || {
         let now = client(&read())? as u32;
         (now != ended_pid).then_some(now)
@@ -1478,6 +1510,21 @@ async fn a_restart_claim_takes_over_the_client_pid() {
     // that client's and its restart waits for S6; the new client runs.
     assert!(discovery::is_alive(new), "the new client runs");
     live(&node, "mono-qa-1").await;
+    let args: Vec<String> = eventually("the new client writes its resume arguments", async || {
+        let runs = fs::read_to_string(home.join(".codex/resumes.txt")).ok()?;
+        serde_json::from_str(runs.lines().last()?).ok()
+    })
+    .await;
+    assert_eq!(
+        args,
+        [
+            "resume",
+            "--ask-for-approval",
+            "never",
+            flags,
+            codex.session_id.strip_prefix("codex:").unwrap()
+        ]
+    );
     node.stop().await;
 }
 

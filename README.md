@@ -364,11 +364,14 @@ folder's name; change it in the same form. Where it opens:
 How a session you start runs is set on the **Run** tab: the terminal app,
 and for each agent an approvals choice (Claude: Ask, Accept edits, Auto,
 Don't ask, Plan, Bypass all; Codex: Ask, On request, Auto review, Never ask
-in a workspace sandbox, Bypass all) and extra flags; **Import from my shell**
-fills them from your zsh `claude` and `codex` aliases. They apply to sessions
-you start from the admin page; sessions a root agent or the command line
-starts always ask for approval and get no extra flags. Some flags are fixed so the
-session stays connected to the bridge: Claude's name (`-n`) and
+with the configured sandbox, Never ask in a workspace sandbox, Bypass all)
+and extra flags. **Import from my shell** fills them from your zsh `claude`
+and `codex` aliases. Saved Run choices apply to sessions you start or restart
+from the admin page. The Codex Run default is `--ask-for-approval never`
+with the configured sandbox, and Codex launches default to live search
+(`--search`). Root-agent and command-line starts use their native approval
+settings without saved Run flags. Some flags keep sessions connected to the
+bridge: Claude's name (`-n`) and
 `--disallowedTools AskUserQuestion`, Codex's `--remote unix://` when your
 Codex app server runs. For Codex sessions you start, **Run on my Codex app
 server** (on by default) decides whether they get `--remote unix://`; turned
@@ -376,7 +379,8 @@ off, they run plain `codex`, and the bridge can no longer start your messages
 in them. Importing turns it on when your `codex` alias has `--remote` and
 otherwise leaves it as it is. Extra flags are limited to known ones (for example
 `--model`, `--add-dir`, `--search`, `-c key=value`); others are refused with
-the reason. Extra flags can still change approvals indirectly: Claude's
+the reason. Set `-c web_search=disabled` to turn off live search for your
+Codex launches. Extra flags can still change approvals indirectly: Claude's
 `--settings <file>` with permission rules, Codex's `-c approval_policy=...`
 or `-c sandbox_mode=...` (only `-c mcp_servers...` is refused, since the
 bridge needs its MCP server). That is allowed because you set them for the

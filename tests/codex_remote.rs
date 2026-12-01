@@ -355,6 +355,20 @@ async fn a_remote_codex_start_is_named_and_holds_its_role() {
         args.windows(2).any(|w| w == ["--remote", "unix://"]),
         "{args:?}"
     );
+    /* REQ-034: Issue #115: The client gets the new Codex defaults. The
+    thread/start request below still leaves approval and sandbox to Codex. */
+    assert!(
+        args.windows(2)
+            .any(|w| w == ["--ask-for-approval", "never"]),
+        "{args:?}"
+    );
+    assert_eq!(args.iter().filter(|w| w.as_str() == "--search").count(), 1);
+    assert!(
+        !args
+            .iter()
+            .any(|w| matches!(w.as_str(), "-s" | "--sandbox" | "--yolo")),
+        "{args:?}"
+    );
     assert!(args.last().unwrap().contains("Work as dev."), "{args:?}");
     let requests = codex.requests.lock().unwrap().clone();
     let methods: Vec<&str> = requests
@@ -406,8 +420,21 @@ async fn a_remote_codex_start_is_named_and_holds_its_role() {
     .await;
     assert_eq!(listed.name, "mono-dev-1");
     // AC-3: another role in the same directory: its own thread and name.
+    page.ok(json!({"method": "save_spawn_settings", "codex": {
+        "approvals": "on-request", "flags": "-c web_search=disabled"
+    }}))
+    .await;
     let (qa, args) = start(page, logs, work, "qa").await;
     assert_eq!(qa, "mono-qa-1");
+    assert!(
+        args.windows(2).any(|w| w == ["-a", "on-request"]),
+        "{args:?}"
+    );
+    assert!(
+        args.windows(2).any(|w| w == ["-c", "web_search=disabled"]),
+        "{args:?}"
+    );
+    assert!(!args.iter().any(|w| w == "--search"), "{args:?}");
     let third = resumed_thread(&args);
     assert_ne!(third, thread);
     let roles = page.ok(json!({"method": "roles"})).await;
@@ -420,6 +447,7 @@ async fn a_remote_codex_start_is_named_and_holds_its_role() {
     let (root, args) = start(page, logs, work, "root").await;
     assert_eq!(root, "mono-root-1");
     let root_id = format!("codex:{}", resumed_thread(&args));
+    let before = clients(logs).len();
     let started = b
         .node
         .rpc(Request::Spawn {
@@ -435,6 +463,18 @@ async fn a_remote_codex_start_is_named_and_holds_its_role() {
     assert!(
         matches!(&started, Reply::Spawned { name, .. } if name == "mono-dev-4"),
         "{started:?}"
+    );
+    let args = eventually("the agent-started client runs", async || {
+        clients(logs).get(before).cloned()
+    })
+    .await;
+    /* REQ-028: Issue #115: A root agent's child retains native approvals.
+    It must not get an approval override or the user's saved Run flags. */
+    let child_thread = resumed_thread(&args);
+    let thread_arg = args.iter().position(|arg| arg == &child_thread).unwrap();
+    assert_eq!(
+        &args[..thread_arg],
+        ["resume", "--remote", "unix://", "--search"]
     );
     // A thread with the same Codex name, not made by the bridge: no root.
     let impostor = Uuid::new_v4().to_string();

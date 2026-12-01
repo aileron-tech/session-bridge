@@ -501,9 +501,13 @@ impl Control {
         if creates_thread {
             pending.resume = Some(self.create_thread(&pending, pid, now).await?);
         }
-        let mut run_args =
-            spawn::run_args(&settings, pending.by_user, app_server, &pending.choice)?;
-        run_args.extend(spawn::split_flags(&pending.flags)?);
+        let run_args = spawn::run_args_with_launch_flags(
+            &settings,
+            pending.by_user,
+            app_server,
+            &pending.choice,
+            &spawn::split_flags(&pending.flags)?,
+        )?;
         Ok(Reply::Launch {
             run_args,
             agent: pending.choice.agent(),

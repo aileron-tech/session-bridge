@@ -161,8 +161,8 @@ impl Control {
             None
         };
         let settings = self.spawn_settings.lock().await.clone();
-        let mut run = spawn::run_args(&settings, true, self.app_server(), &choice)?;
-        run.extend(extra);
+        let run =
+            spawn::run_args_with_launch_flags(&settings, true, self.app_server(), &choice, &extra)?;
         Ok(Plan {
             role: role.name,
             choice,

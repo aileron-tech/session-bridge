@@ -2569,7 +2569,7 @@ function renderRun() {
   if (!runEditing || !runLoaded) {
     $("run-terminal").value = spawnSettings.terminal ?? "terminal";
     for (const agent of ["claude", "codex"]) {
-      $(`run-${agent}-approvals`).value = spawnSettings[agent]?.approvals ?? "ask";
+      $(`run-${agent}-approvals`).value = spawnSettings[agent]?.approvals ?? (agent === "codex" ? "never" : "ask");
       $(`run-${agent}-flags`).value = spawnSettings[agent]?.flags ?? "";
     }
     $("run-codex-remote").checked = spawnSettings.codex?.remote ?? true;

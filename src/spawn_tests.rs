@@ -721,10 +721,90 @@ fn allows_only_known_flags() {
     }
 }
 
-/* REQ-034: A session the user starts runs with the chosen approvals and
-extra flags; one an agent starts always asks. The flags that keep a session
-connected (Codex app server) and off interactive questions (Claude) are
-always there. */
+/* REQ-034: Issue #115: New admin Codex launches default to never approvals
+and live search, with the existing sandbox selection left to Codex. */
+#[test]
+fn codex_launch_defaults_to_never_approvals_and_live_search() {
+    for saved in [None, Some(serde_json::json!({"codex": {}}))] {
+        let settings = load_settings(saved, false).unwrap();
+        assert_eq!(
+            plain_args(Agent::Codex, &settings, true, false).unwrap(),
+            strings(&["--ask-for-approval", "never", "--search"])
+        );
+        assert_eq!(
+            plain_args(Agent::Codex, &settings, true, true).unwrap(),
+            strings(&[
+                "--remote",
+                "unix://",
+                "--ask-for-approval",
+                "never",
+                "--search"
+            ])
+        );
+    }
+}
+
+/* REQ-034: Issue #115: Saved Run choices for approval, search and sandbox
+remain effective on user launches. Agent and control launches still ignore
+that saved approval mode and those extra flags. */
+#[test]
+fn codex_launch_defaults_preserve_explicit_run_overrides() {
+    let settings = load_settings(
+        Some(serde_json::json!({"codex": {
+            "approvals": "on-request",
+            "flags": "--config=web_search=disabled -c sandbox_mode=read-only"
+        }})),
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        plain_args(Agent::Codex, &settings, true, false).unwrap(),
+        strings(&[
+            "-a",
+            "on-request",
+            "--config=web_search=disabled",
+            "-c",
+            "sandbox_mode=read-only"
+        ])
+    );
+    assert_eq!(
+        plain_args(Agent::Codex, &settings, false, false).unwrap(),
+        strings(&["--search"])
+    );
+
+    let settings = load_settings(
+        Some(serde_json::json!({"codex": {"flags": "-c approval_policy=on-request --search"}})),
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        plain_args(Agent::Codex, &settings, true, false).unwrap(),
+        strings(&["-c", "approval_policy=on-request", "--search"])
+    );
+}
+
+/* REQ-028: Issue #115: Non-admin Codex starts keep native approvals for
+every saved admin Run mode. Saved policy and search flags stay sender-scoped. */
+#[test]
+fn codex_non_admin_launch_keeps_native_approvals() {
+    for mut settings in every_settings() {
+        settings.codex.flags = "-c approval_policy=never -c web_search=disabled".into();
+        assert_eq!(
+            plain_args(Agent::Codex, &settings, false, false).unwrap(),
+            strings(&["--search"]),
+            "saved approval mode: {:?}",
+            settings.codex.approvals
+        );
+        assert_eq!(
+            plain_args(Agent::Codex, &settings, false, true).unwrap(),
+            strings(&["--remote", "unix://", "--search"])
+        );
+    }
+}
+
+/* REQ-034: Issue #115: User launches run with their saved approvals and
+extra flags. Agent launches use native approvals. App-server and
+interactive-tool flags still apply. */
 #[test]
 fn builds_run_arguments_by_who_starts() {
     let mut settings = SpawnSettings {
@@ -767,7 +847,7 @@ fn builds_run_arguments_by_who_starts() {
     );
     assert_eq!(
         plain_args(Agent::Codex, &settings, false, true).unwrap(),
-        strings(&["--remote", "unix://"])
+        strings(&["--remote", "unix://", "--search"])
     );
     assert_eq!(
         plain_preview(Agent::Claude, &settings, true),
@@ -785,7 +865,7 @@ fn builds_run_arguments_by_who_starts() {
     // Without the user's Codex app server, plain codex.
     assert_eq!(
         plain_args(Agent::Codex, &SpawnSettings::default(), false, false).unwrap(),
-        Vec::<String>::new()
+        strings(&["--search"])
     );
 }
 
@@ -808,7 +888,7 @@ fn imports_the_users_aliases() {
     assert!(none.imported);
 }
 
-/* REQ-041: Sessions the user starts run on the user's Codex app server
+/* REQ-041: Issue #115: Sessions the user starts run on the user's Codex app server
 (`--remote unix://`) by default, also for spawn settings saved before the
 choice existed; when the user turns it off they run plain codex, while
 sessions an agent starts keep running on it. */
@@ -820,8 +900,7 @@ fn runs_user_codex_sessions_on_the_app_server_unless_turned_off() {
     assert!(old.codex.remote, "a file without the field reads as on");
     let empty: SpawnSettings = serde_json::from_str("{}").unwrap();
     assert!(empty.codex.remote);
-    let mut settings = SpawnSettings::default();
-    settings.codex.flags = "--search".into();
+    let mut settings = old;
     assert_eq!(
         plain_args(Agent::Codex, &settings, true, true).unwrap(),
         strings(&["--remote", "unix://", "--search"])
@@ -836,8 +915,8 @@ fn runs_user_codex_sessions_on_the_app_server_unless_turned_off() {
     );
     assert_eq!(
         plain_args(Agent::Codex, &settings, false, true).unwrap(),
-        strings(&["--remote", "unix://"]),
-        "agent-started sessions are unchanged"
+        strings(&["--remote", "unix://", "--search"]),
+        "agent-started sessions still use the app server and native approvals"
     );
     assert_eq!(
         plain_preview(Agent::Codex, &settings, true),
@@ -967,6 +1046,7 @@ fn every_settings() -> Vec<SpawnSettings> {
         CodexApprovals::AutoReview,
         CodexApprovals::WorkspaceNever,
         CodexApprovals::Bypass,
+        CodexApprovals::Never,
     ];
     let mut all = Vec::new();
     for (i, approvals) in claude.into_iter().enumerate() {
@@ -1023,13 +1103,13 @@ fn an_empty_choice_changes_no_argument() {
 }
 
 /* REQ-045: AC-9, AC-10: the chosen model and effort follow the bridge's own
-flags for every session; a session an agent starts still gets no approvals
-and no extra flags; for a session the user starts, the chosen settings replace
-the same settings in the extra flags, so each appears once. */
+flags for every session. Issue #115: agent starts keep native approvals and
+skip saved Run flags; user starts replace any matching model and effort in
+the extra flags, so each appears once. */
 #[test]
 fn chosen_model_and_effort_become_one_flag_each() {
     use choice::{RoleDefaults, resolve};
-    // Claude: bypass; Codex: on-request, no app server preference.
+    // Claude: bypass; Codex: default approvals, no app server preference.
     let settings = &every_settings()[5];
     let claude = resolve(
         Some(Agent::Claude),
@@ -1071,7 +1151,7 @@ fn chosen_model_and_effort_become_one_flag_each() {
     .unwrap();
     assert_eq!(
         run_args(settings, false, true, &codex).unwrap(),
-        strings(&["--remote", "unix://", "-m", "gpt-5.5-codex"])
+        strings(&["--remote", "unix://", "-m", "gpt-5.5-codex", "--search"])
     );
     let user = run_args(settings, true, false, &codex).unwrap();
     assert_eq!(user.iter().filter(|w| *w == "-m").count(), 1);

@@ -718,3 +718,42 @@ passed 1/1 in 17.56s and verified all 240 production inputs, exact fixture
 source, executable and unchanged assertion-block hashes. Wingbox impact
 reported no external test dependents; fmt and diff checks passed. Native
 permissions were unchanged. Final composed-binary QA/CI remain separate.
+
+Issue #115 / Release #120 (0.8.0): bridge-managed Codex launches default to
+`--ask-for-approval never` and `--search`. The existing Run approval field
+gains `never`, with the configured Codex sandbox. Explicit saved approval
+choices and launch flag overrides continue to apply on authorized admin
+starts and restarts. Agent and senderless starts use the bridge defaults.
+Search defaults yield to explicit search choices. The existing REQ-041
+thread/start payload and Codex client resume path carry the same fields.
+
+On the pinned base the new launch unit tests failed before implementation.
+On the composition with independently reviewed #140 (9eb275b), launch
+units passed 55/55, the existing REQ-041 wire unit passed, and spawn and
+codex_remote passed 7/7 and 3/3. The headless Chrome Run tab check passed
+default display and explicit override save/readback after reload with no
+console errors. Formatter, diff, JavaScript syntax, and workspace
+all-target Clippy with -D warnings passed. A separate Codex wake restart
+diagnostic stopped before target assertions at its unchanged duplicate-qa
+setup. The PM has the preserved failure log for separate tracking.
+
+Installed Codex 0.172.0 CLI help and native schema generation passed.
+Authenticated native endpoint, effective approval and search settings, and
+delivery receipts remain pending after the isolated auth attempt expired.
+Evidence and pinned native source references are in the #115 handoff.
+
+Issue #115 / Release #120 (0.8.0) review correction: apply the Never
+approval default only to authorized admin Run starts and restarts. Agent
+and senderless command-line launches retain native approval behavior even
+when an admin has saved an explicit choice. Live search is independent of
+origin, and explicit admin Run settings still apply. The Codex sandbox
+selection and REQ-041 thread/start payload are unchanged.
+
+The failing-first origin test on 9886e77 observed `--ask-for-approval
+never` on a non-admin launch with saved Ask. After the correction, launch
+units passed 56/56, the REQ-041 wire unit passed, and the isolated spawn
+and codex_remote suites passed 7/7 and 3/3. The remote test captured a
+root-agent child without an approval override. Formatting, diff checks,
+and all-target Clippy passed. Authenticated native acceptance and release
+candidate CI remain pending. The separate duplicate-qa wake fixture is
+tracked in #143.
