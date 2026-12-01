@@ -772,3 +772,12 @@ Runtime and test blobs exactly match author manifest77462f6098ea; root
 impact was run before edits. Author RED, 58 spawn tests, REQ-041 wire,
 headless alias/default CDP and all-target Clippy passed. Independent delta
 review and final composed candidate verification remain pending.
+
+Issue #144 / Release #120 (0.8.0): update provisioned project-manager and
+developer test-role prompts with their current file versions in Issues and
+working-on fixtures. Preserve all behavior assertions and original RED
+(7 + 1 duplicate-role failures). Root independently replayed the exact
+frozen patch085b68db: Issues7/7 and working_on1/1 PASS, source/test/bridge
+hashes unchanged; author all-target Clippy passed. All 240 production/build
+inputs equal candidate b9f4500, so final binary85bc9aaa remains applicable.
+Independent source review and corrected exact-head CI remain pending.

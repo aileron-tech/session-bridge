@@ -111,10 +111,16 @@ async fn setup() -> Setup {
         })
         .await;
     }
-    // REQ-060: isolated homes install the roles before assigning live sessions.
+    /* REQ-060: Issue #144: Edit the provisioned roles with their current
+    file versions before assigning live sessions. */
     let page = AdminPage::open(&node).await;
+    let roles = page.ok(json!({"method":"roles"})).await;
     for role in ["project-manager", "developer"] {
-        page.ok(json!({"method":"save_role","name":role,"prompt":"Exercise issue assignments."}))
+        let version = roles["files"][role]["version"]
+            .as_str()
+            .expect("preset role has a file version");
+        page.ok(json!({"method":"save_role","name":role,"previous":role,
+            "prompt":"Exercise issue assignments.","version":version}))
             .await;
     }
     Setup {

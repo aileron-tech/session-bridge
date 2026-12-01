@@ -99,7 +99,8 @@ fn moving(sender: &str, number: u32, to: &str) -> Request {
 
 /* REQ-060: one current holder, sequential reassignment, release-aware WIP,
 queued future work, and the same working_on in listings and kickoff. Project
-goal access and display retain REQ-043 AC-50 behavior. */
+goal access and display retain REQ-043 AC-50 behavior. Issue #144 edits the
+provisioned test roles at their current file versions. */
 #[tokio::test]
 async fn sessions_show_their_issue_and_hold_one_at_a_time() {
     let mut node = Node::new("w", None);
@@ -173,8 +174,15 @@ async fn sessions_show_their_issue_and_hold_one_at_a_time() {
         .await;
     }
     let page = AdminPage::open(&node).await;
-    page.ok(json!({"method": "save_role", "name": "project-manager", "prompt": "Plan the board."}))
-        .await;
+    let roles = page.ok(json!({"method":"roles"})).await;
+    let version = roles["files"]["project-manager"]["version"]
+        .as_str()
+        .expect("project-manager preset has a file version");
+    page.ok(
+        json!({"method":"save_role","name":"project-manager","previous":"project-manager",
+        "prompt":"Plan the board.","version":version}),
+    )
+    .await;
     page.ok(json!({"method": "assign_role", "session_id": pm, "role": "project-manager"}))
         .await;
     page.ok(json!({"method": "assign_role", "session_id": root, "role": "root"}))
@@ -182,10 +190,12 @@ async fn sessions_show_their_issue_and_hold_one_at_a_time() {
 
     for (id, role) in [(&dev, "developer"), (&reviewer, "reviewer")] {
         if role == "developer" {
-            page.ok(
-                json!({"method":"save_role","name":role,"prompt":"Exercise current assignment."}),
-            )
-            .await;
+            let version = roles["files"][role]["version"]
+                .as_str()
+                .expect("developer preset has a file version");
+            page.ok(json!({"method":"save_role","name":role,"previous":role,
+                "prompt":"Exercise current assignment.","version":version}))
+                .await;
         }
         page.ok(json!({"method":"assign_role", "session_id":id, "role":role}))
             .await;
