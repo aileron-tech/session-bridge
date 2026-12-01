@@ -1967,10 +1967,15 @@ async fn restart_ends_a_codex_client_and_waits_for_the_new_one() {
     .unwrap();
     node.start().await;
     let page = AdminPage::open(&node).await;
-    for role in ["qa", "hold"] {
-        page.ok(json!({"method": "save_role", "name": role, "prompt": "Test it."}))
-            .await;
-    }
+    /* REQ-049: Issue #143: QA is a preset; edit its current version. */
+    let roles = page.ok(json!({"method": "roles"})).await;
+    page.ok(
+        json!({"method": "save_role", "name": "qa", "previous": "qa",
+        "prompt": "Test it.", "version": roles["files"]["qa"]["version"]}),
+    )
+    .await;
+    page.ok(json!({"method": "save_role", "name": "hold", "prompt": "Test it."}))
+        .await;
     wait_for_session(&page, &back_id).await;
     wait_for_session(&page, &lost_id).await;
     let preview_pid = async |id: &str| -> u32 {

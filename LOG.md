@@ -707,3 +707,14 @@ the new test file initially had no graph entry, then usages confirmed its
 two calls to a1Probe. LOG is non-source. Prior Rust Clippy evidence and the
 missing Bun/Node typings limitation remain as recorded; no new local Clippy
 or strict tsc PASS is claimed. Original failure/review packets are preserved.
+
+Issue #143 / Release #120: correct the Codex restart fixture to edit the
+provisioned qa role with its current file version, retaining the hold role,
+prompts and full restart/client/pending-delivery assertions. The pinned
+9886e77 baseline failed at duplicate-qa setup. The author sandbox run stopped
+on Unix socket permission before assertions; root independently replayed the
+unchanged compiled test and passed 1/1 in 17.53s. Independent reviewer replay
+passed 1/1 in 17.56s and verified all 240 production inputs, exact fixture
+source, executable and unchanged assertion-block hashes. Wingbox impact
+reported no external test dependents; fmt and diff checks passed. Native
+permissions were unchanged. Final composed-binary QA/CI remain separate.
