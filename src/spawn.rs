@@ -998,6 +998,20 @@ pub fn import_aliases(output: &str, settings: &mut SpawnSettings) {
                 (Agent::Codex, "--yolo" | "--dangerously-bypass-approvals-and-sandbox") => {
                     settings.codex.approvals = CodexApprovals::Bypass;
                 }
+                (Agent::Codex, "-a" | "--ask-for-approval")
+                    if iter
+                        .peek()
+                        .is_some_and(|value| value.as_str() == "on-request") =>
+                {
+                    iter.next();
+                    settings.codex.approvals = CodexApprovals::OnRequest;
+                }
+                (
+                    Agent::Codex,
+                    "-aon-request" | "-a=on-request" | "--ask-for-approval=on-request",
+                ) => {
+                    settings.codex.approvals = CodexApprovals::OnRequest;
+                }
                 (Agent::Codex, "--remote") => {
                     settings.codex.remote = true;
                     iter.next();

@@ -888,6 +888,63 @@ fn imports_the_users_aliases() {
     assert!(none.imported);
 }
 
+/* REQ-034: Issue #115: Import an explicit Codex approval into the Run
+choice, and apply it only to user-started sessions. */
+#[test]
+fn imports_codex_on_request_approval_into_user_launch_arguments() {
+    for approval in [
+        "--ask-for-approval on-request",
+        "--ask-for-approval=on-request",
+        "-a on-request",
+        "-a=on-request",
+        "-aon-request",
+    ] {
+        let mut settings = SpawnSettings::default();
+        import_aliases(
+            &format!("codex='codex {approval} --no-alt-screen'"),
+            &mut settings,
+        );
+        assert!(settings.imported);
+        assert_eq!(
+            settings.codex.approvals,
+            CodexApprovals::OnRequest,
+            "{approval}"
+        );
+        assert_eq!(settings.codex.flags, "--no-alt-screen", "{approval}");
+        assert_eq!(
+            plain_args(Agent::Codex, &settings, true, true).unwrap(),
+            strings(&[
+                "--remote",
+                "unix://",
+                "-a",
+                "on-request",
+                "--search",
+                "--no-alt-screen"
+            ]),
+            "{approval}"
+        );
+        assert_eq!(
+            plain_args(Agent::Codex, &settings, false, true).unwrap(),
+            strings(&["--remote", "unix://", "--search"]),
+            "{approval}"
+        );
+        assert!(check_flags(Agent::Codex, &split_flags(approval).unwrap()).is_err());
+    }
+}
+
+/* REQ-034: Issue #115: An alias without a policy keeps the admin Run default. */
+#[test]
+fn imports_codex_alias_without_changing_the_approval_default() {
+    let mut settings = SpawnSettings::default();
+    import_aliases("codex='codex --no-alt-screen'", &mut settings);
+    assert!(settings.imported);
+    assert_eq!(settings.codex.approvals, CodexApprovals::Never);
+    assert_eq!(
+        plain_args(Agent::Codex, &settings, true, false).unwrap(),
+        strings(&["--ask-for-approval", "never", "--search", "--no-alt-screen"])
+    );
+}
+
 /* REQ-041: Issue #115: Sessions the user starts run on the user's Codex app server
 (`--remote unix://`) by default, also for spawn settings saved before the
 choice existed; when the user turns it off they run plain codex, while

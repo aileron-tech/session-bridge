@@ -15,8 +15,9 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 - Codex enables live web search by default. For sessions you start or restart
   from the admin page, the approval default is now Never with the configured
-  sandbox. Explicit Run choices take precedence, and agent and command-line
-  starts keep their native approvals.
+  sandbox. Explicit Run choices take precedence, including On request imported
+  from a Codex shell alias. Agent and command-line starts keep their native
+  approvals.
 
 - Launched sessions proceed with already-authorized work without another
   procedural confirmation. The built-in root prompt drops routine resource

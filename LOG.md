@@ -764,3 +764,11 @@ and QA fixture fixes, the Issues layout correction, and the c6e4263c Codex
 user-default implementation whose independent review is still pending.
 Unstarted issue #139 is queued for 0.9.0 under the user small-release rule.
 No publication, installation, final QA or CI success is claimed here.
+
+Issue #115 / Release #120 (0.8.0): integrate importer correction c08c5517
+onto the composed candidate. Preserve explicit on-request aliases in the
+Run choice, including all installed-CLI short/long/attached spellings.
+Runtime and test blobs exactly match author manifest77462f6098ea; root
+impact was run before edits. Author RED, 58 spawn tests, REQ-041 wire,
+headless alias/default CDP and all-target Clippy passed. Independent delta
+review and final composed candidate verification remain pending.
