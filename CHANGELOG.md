@@ -9,6 +9,15 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Fixes
 
+## 0.8.1 - 2026-12-02
+
+### Changes
+
+### Fixes
+
+- Start and restart managed sessions in a new Terminal tab when a window is
+  already open. Both Terminal and iTerm create a window only when none is open.
+
 ## 0.8.0 - 2026-12-01
 
 ### Changes

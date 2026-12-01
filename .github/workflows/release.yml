@@ -17,7 +17,7 @@ jobs:
             target: aarch64-apple-darwin
             asset: session-bridge-aarch64-apple-darwin
             built: session-bridge
-          - os: macos-latest
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             asset: session-bridge-x86_64-apple-darwin
             built: session-bridge

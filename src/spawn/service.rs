@@ -100,8 +100,21 @@ impl Spawner for MacTerminal {
         }
     }
     fn open<'a>(&'a self, launch: &'a Launch) -> BoxFuture<'a, Result<()>> {
-        Box::pin(run_planned(Os::MacOs, self.terminal, launch))
+        Box::pin(run_mac_terminal(
+            self.terminal,
+            run_planned(Os::MacOs, self.terminal, launch),
+        ))
     }
+}
+
+async fn run_mac_terminal(terminal: Terminal, run: impl Future<Output = Result<()>>) -> Result<()> {
+    // Each Terminal script observes and changes the same UI while it identifies its tab.
+    static TERMINAL_OPEN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = match terminal {
+        Terminal::Terminal => Some(TERMINAL_OPEN.lock().await),
+        Terminal::Iterm => None,
+    };
+    run.await
 }
 
 pub struct WindowsConsole;
@@ -200,4 +213,44 @@ async fn run_with(planned: &Planned, drop: &[&str]) -> Result<()> {
         String::from_utf8_lossy(&output.stderr).trim()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+
+    /* REQ-028: Overlapping Terminal launches cannot observe each other's
+    new tab. iTerm's native creation can still proceed independently. */
+    #[test]
+    fn terminal_launches_wait_for_each_other() {
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let mut first = pin!(run_mac_terminal(Terminal::Terminal, async {
+            wait.await?;
+            Ok(())
+        }));
+        let mut second = pin!(run_mac_terminal(Terminal::Terminal, async { Ok(()) }));
+        let mut iterm = pin!(run_mac_terminal(Terminal::Iterm, async { Ok(()) }));
+        let mut context = Context::from_waker(Waker::noop());
+
+        assert!(first.as_mut().poll(&mut context).is_pending());
+        assert!(second.as_mut().poll(&mut context).is_pending());
+        assert!(matches!(
+            iterm.as_mut().poll(&mut context),
+            Poll::Ready(Ok(()))
+        ));
+
+        release.send(()).unwrap();
+        assert!(matches!(
+            first.as_mut().poll(&mut context),
+            Poll::Ready(Ok(()))
+        ));
+        assert!(matches!(
+            second.as_mut().poll(&mut context),
+            Poll::Ready(Ok(()))
+        ));
+    }
 }

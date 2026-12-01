@@ -178,14 +178,111 @@ fn never_types_the_launch_into_a_starting_shell() {
     let script = &terminal.args[1];
     let wait = script.find("not (busy of t) then exit repeat").unwrap();
     let send = script.find("do script \"exec ").unwrap();
-    assert!(script.starts_with("tell application \"Terminal\"\nset t to do script \"\"\n"));
+    assert!(script.starts_with(
+        "tell application \"Terminal\"\nif (count of windows) = 0 then\nset t to do script \"\"\n"
+    ));
     assert!(wait < send, "{script}");
 }
 
-/* REQ-028: #91: a start opens its window or tab without taking the user's
-focus: neither macOS script activates the terminal app, and iTerm selects
-again the tab that was current before the new tab, where a closed tab does
-not fail the launch. */
+/* REQ-028: A Terminal start creates a tab when a window exists and a
+window otherwise. A new TTY in another window cannot receive the launch. */
+#[test]
+fn terminal_uses_a_new_tab_when_a_window_exists() {
+    let argv = launch_argv(Path::new("/x/session-bridge"), uuid::Uuid::nil(), None);
+    let planned =
+        terminal_command(Os::MacOs, Terminal::Terminal, &argv, "p-qa-1", "/bin/zsh").unwrap();
+    let script = &planned.args[1];
+    assert!(
+        script.contains("if (count of windows) = 0 then"),
+        "{script}"
+    );
+    assert!(
+        script.contains("keystroke \"t\" using command down"),
+        "{script}"
+    );
+    let capture_window = script
+        .find("set targetWindowID to id of front window")
+        .unwrap();
+    let snapshot = script
+        .find("set oldTTYs to tty of every tab of targetWindow")
+        .unwrap();
+    let focus = script.find("if not frontmost then error").unwrap();
+    let shortcut = script.find("keystroke \"t\" using command down").unwrap();
+    let check_window = script
+        .find("if id of front window is not targetWindowID then error")
+        .unwrap();
+    let selected = script
+        .find("set newTab to selected tab of targetWindow")
+        .unwrap();
+    assert!(
+        capture_window < focus && focus < snapshot && snapshot < check_window,
+        "{script}"
+    );
+    assert!(check_window < shortcut && shortcut < selected, "{script}");
+    assert!(!script.contains("in windows"), "{script}");
+    assert!(
+        script.contains("if (count of currentTTYs) > (count of oldTTYs) + 1 then error"),
+        "{script}"
+    );
+    let bind = script
+        .find("first tab of (window id targetWindowID) whose tty is targetTTY")
+        .unwrap();
+    assert!(
+        script.contains("Could not identify the new Terminal tab"),
+        "{script}"
+    );
+    let identify = script
+        .find("Could not identify the new Terminal tab")
+        .unwrap();
+    let restore = script
+        .rfind("set frontmost of previousApp to true")
+        .unwrap();
+    let send = script.find("do script \"exec ").unwrap();
+    assert!(
+        selected < identify && identify < restore && restore < bind && bind < send,
+        "{script}"
+    );
+}
+
+/* REQ-028: Terminal reselects the previously selected tab when the tab
+still exists, and the command still targets the new tab by its TTY. */
+#[test]
+fn terminal_restores_the_original_selection_before_launch() {
+    let argv = launch_argv(Path::new("/x/session-bridge"), uuid::Uuid::nil(), None);
+    let script = &terminal_command(Os::MacOs, Terminal::Terminal, &argv, "t", "/bin/zsh")
+        .unwrap()
+        .args[1];
+    let remember = script
+        .find("set previousTTY to tty of selected tab of targetWindow")
+        .unwrap();
+    let create = script.find("keystroke \"t\" using command down").unwrap();
+    let capture = script.find("set targetTTY to newTTY").unwrap();
+    let restore = "if exists oldTab then set selected of oldTab to true";
+    let catch = script
+        .find("on error errorText number errorNumber")
+        .unwrap();
+    let reselect = script.find(restore).unwrap();
+    let restore_app = script.find("set frontmost of previousApp to true").unwrap();
+    let propagate = script
+        .find("if failureNumber is not 0 then error failureText number failureNumber")
+        .unwrap();
+    let bind = script
+        .find("first tab of (window id targetWindowID) whose tty is targetTTY")
+        .unwrap();
+    let send = script.find("do script \"exec ").unwrap();
+    assert!(
+        remember < create && create < capture && capture < catch,
+        "{script}"
+    );
+    assert!(
+        catch < reselect && reselect < restore_app && restore_app < propagate,
+        "{script}"
+    );
+    assert!(propagate < bind && bind < send, "{script}");
+}
+
+/* REQ-028: #91: neither macOS script uses the activate command, and iTerm
+reselects its previous tab if it still exists. */
 #[test]
 fn starts_terminals_without_taking_focus() {
     let argv = launch_argv(Path::new("/x/session-bridge"), uuid::Uuid::nil(), None);
@@ -233,13 +330,11 @@ fn opens_terminals_with_the_launch_command_only() {
     )
     .unwrap();
     assert_eq!(mac.program, "/usr/bin/osascript");
-    assert_eq!(
-        mac.args[1],
-        format!(
-            "tell application \"Terminal\"\nset t to do script \"\"\nset custom title of t to \"mono-qa-1\"\nrepeat 100 times\nif (contents of t) is not \"\" and not (busy of t) then exit repeat\ndelay 0.1\nend repeat\ndelay 0.3\ndo script \"exec {}\" in t\nend tell",
-            line.replace('\\', "\\\\")
-        )
-    );
+    assert!(mac.args[1].contains("set custom title of t to \"mono-qa-1\"\n"));
+    assert!(mac.args[1].ends_with(&format!(
+        "do script \"exec {}\" in t\nend tell",
+        line.replace('\\', "\\\\")
+    )));
     let iterm = terminal_command(Os::MacOs, Terminal::Iterm, &argv, "t", "/bin/zsh").unwrap();
     assert!(iterm.args[1].starts_with("tell application \"iTerm\""));
     // The tab is created with the command; the session is named in that tab.

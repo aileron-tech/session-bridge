@@ -781,3 +781,70 @@ frozen patch085b68db: Issues7/7 and working_on1/1 PASS, source/test/bridge
 hashes unchanged; author all-target Clippy passed. All 240 production/build
 inputs equal candidate b9f4500, so final binary85bc9aaa remains applicable.
 Independent source review and corrected exact-head CI remain pending.
+
+## 2026-12-01 - Terminal tabs for managed starts (Issue #147, Release #146 / 0.8.1)
+
+- User clarified the hotfix: reuse an existing terminal window with a new tab;
+  create a window only when none is open. iTerm already follows this policy.
+- Terminal now uses its standard New Tab shortcut, waits until it is frontmost,
+  identifies exactly one new TTY before sending the launch command, and restores
+  the previous application on success and failure. Shell readiness, quoting,
+  title, role/model choice, native approval settings and root protections stay
+  on their existing paths. Terminal tab creation needs OS Accessibility access;
+  a refused or ambiguous creation fails before typing into an existing tab.
+- Use the dedicated macos-15-intel pool for Intel release builds. The 0.8.0
+  release's Intel job twice failed runner acquisition on the ARM pool; the
+  dedicated Intel recovery succeeded. All three 0.8.1 binaries will be rebuilt.
+- Failing-first Terminal-tab regression: 0 passed / 1 failed on d040's old
+  window-only command. Candidate checks: 59 spawn/restart unit tests, 7 spawn
+  integrations and 3 remote Codex integrations passed; fmt, diff checks,
+  all-target workspace Clippy with -D warnings and the local build passed.
+  The generated AppleScript compiled with osacompile (compile only).
+- Wingbox impact was captured before edits. The changed production function is
+  terminal_command, reached by spawn/service::run_planned and direct tests in
+  spawn_tests; the file-level graph lists 26 direct / 91 total dependents.
+  Markdown, manifests and release YAML are non-source in the graph. Deeper
+  unrelated file-level dependents were not separately replayed.
+- Actual Terminal UI verification is still open: Computer Use explicitly
+  refused access to com.apple.Terminal. No substitute UI route was used after
+  that refusal. Independent review and hosted CI are also pending; this log
+  records a candidate, not publication or a release-wide PASS.
+
+## 2026-12-02 - Correct Terminal targeting and verify native Codex (Issue #147, Release #146 / 0.8.1)
+
+- Independent source review found global first-new-TTY selection could target
+  another start, and restoring the app did not restore its selected tab.
+  The correction binds the target to a captured window and new TTY, verifies
+  the expected tab count, restores the prior selection, and serializes Terminal
+  starts in the process. iTerm retains its native tab creation path.
+- Three regression checks failed before the correction; the affected spawn
+  suite then passed 61/61. Root formatter, diff check, all-target workspace
+  Clippy with -D warnings and AppleScript syntax compilation passed. The
+  syntax check is not execution of Apple Terminal.
+- An actual candidate Codex client opened in a new iTerm tab with ChatGPT
+  remaining frontmost, and the previous iTerm selection unchanged. It called
+  the existing bridge MCP list_sessions and send_message tools with its exact
+  native UUID and a delivered correlated private reply. A managed restart
+  retained that UUID, changed PID 86243 to 91094, and delivered another MCP
+  reply while Telegram stayed frontmost and the old iTerm selection remained.
+  This runtime evidence binds to original candidate binary 128ecfb1 and the
+  unchanged iTerm path; the final corrected source must be bound separately.
+- Native report: .scratch/hotfix-081-evidence/focus-qa/native-focus-qa.
+  43714b1fee10786f802a2ccee21e220700487dbc2dac9f54930fa1abdc43da8b.json.
+  The owned QA client and private daemon were closed normally; the shared
+  native app server and existing sessions survived.
+- Actual Apple Terminal UI remains unverified because Computer Use denied
+  access. The corrected script fails on ambiguous tab counts; outside activity
+  in the same window cannot be attributed through Command-T's return value.
+  Root owns final source review, exact-candidate CI, publication and update
+  verification; none is implied by these component results.
+
+- Coordinator shipping decision after correction review b9e55707: retain the
+  reviewer's residual same-window manual-interference finding, without
+  relabeling it an independent ACCEPT. Captured-window targeting, per-process
+  serialization and prior-tab restoration fix the observed bridge cases.
+  The remaining scenario requires the shortcut to fail while the user creates
+  a new tab in that same window during the five-second wait. Document this
+  interaction limit; iTerm's direct object-returning creation is the verified
+  default on this host. User explicitly directed publication. This decision
+  does not claim Apple Terminal UI QA or concurrent manual-input attribution.
