@@ -610,3 +610,19 @@ helper, which routing actually defines locally. The named routing tests were
 still run. LOG.md is not source and has no graph dependents. No changelog entry
 is needed for this test-only change. Independent review, exact final-candidate
 CI and broader release acceptance remain separate.
+
+Issue #140 / Release #120 (0.8.0): the Codex app-server integration fixture
+assumed `qa` did not exist. On pinned base 92adb458, `role_files::load`
+already offers `qa` via `RoleBook::with_presets`. The standalone baseline
+stopped all three tests at setup with "A role named qa already exists".
+Read the preset's current version and edit its prompt through the admin
+page. This preserves the fixture's prompt and all downstream assertions
+about thread creation, identity, role, and close behavior.
+
+Standalone verification on 92adb458: `cargo test --test codex_remote --
+--test-threads=1` returned 0 passed, 3 failed before the edit and 3 passed,
+0 failed after. The bridge executable hash stayed identical across both
+runs. `cargo fmt --check`, `git diff --check`, and workspace all-target
+Clippy with `-D warnings` passed. Wingbox reports that the three executed
+tests call the only changed function, the fixture's `bridge` helper.
+Baseline and passing logs are preserved separately for review.

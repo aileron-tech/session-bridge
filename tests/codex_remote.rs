@@ -308,10 +308,16 @@ async fn bridge(prefix: &str) -> Bridge {
     );
     node.start().await;
     let page = AdminPage::open(&node).await;
-    for role in ["dev", "qa"] {
-        page.ok(json!({"method": "save_role", "name": role, "prompt": format!("Work as {role}.")}))
-            .await;
-    }
+    page.ok(json!({"method": "save_role", "name": "dev", "prompt": "Work as dev."}))
+        .await;
+    /* REQ-060: Issue #140: QA is a preset, so edit its prompt using the
+    current version to keep the launch fixture's custom text. */
+    let roles = page.ok(json!({"method": "roles"})).await;
+    page.ok(
+        json!({"method": "save_role", "name": "qa", "previous": "qa",
+        "prompt": "Work as qa.", "version": roles["files"]["qa"]["version"]}),
+    )
+    .await;
     Bridge {
         node,
         page,
