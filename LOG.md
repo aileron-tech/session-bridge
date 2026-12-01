@@ -640,3 +640,70 @@ Issue: #137 / Release: #120. The layout QA action now restores the shared
 headless browser viewport in `finally`. Its added assertion failed first at
 900x900; the paired `issues-layout.table workflow.graph` run then passed 2/2,
 and the following workflow screenshot returned to the harness's 1440x900.
+
+Issue #132 / Release #120 (0.8.0), 2026-12-01: corrected the isolated
+browser QA issues/workflow fixtures for the release-linked/single-assignee
+contract. PM assignment, default phase roles and real session completion
+replace obsolete owner/reviewer/qa_owner requests; presentation checks retain
+search, sorting, markup safety, focus, history, missing-folder, session-state,
+exact-ID chat and cross-project assertions. Three session states use separate
+assigned cards. The current list has seven columns, including Assigned and
+Release. No production contract or guard changed.
+
+Source-backed judging-check correction: the single Assigned rule disables
+adding another rule through the UI. A malformed draft still proves per-rule
+error placement, canonical validation and rejected-save/no-mutation behavior.
+Default phase completion without a selected successor now queues unassigned
+QA work; the checks additionally refuse an explicit wrong-role assignment
+without any issue/history mutation, then verify atomic QA assignment-plus-move
+on another completed issue. These expectations follow src/admin/workflow.js,
+src/admin/admin.js and src/issues/phase_tests.rs rather than restoring old wire
+fields. Original CI and local failures are retained.
+
+Verification on exact PR49 dad56e886db30367018d431069b168b2bbaf3d17:
+headless CDP `bun qa/run.ts issues workflow` reproduced 4 PASS / 9 FAIL, then
+passed all 13 affected cases with 0 FAIL / 0 SKIP after the fixture correction.
+The immutable 6ff79184deff780358bcc54eb433c8e8ef743e960db384a23417246fa1de8c90
+candidate was reused: 240 production src/Cargo/build inputs match its manifest;
+all 398 non-vendor manifest entries were compared. Before/after QA and binary
+hashes match for the final run. `cargo fmt --all -- --check` and
+`git diff --check` pass. Standalone strict tsc was attempted but cannot pass
+without the repository's missing Bun/Node ambient definitions; no dependencies
+were added. Fresh single-job Wingbox build and pre-edit impact cover both QA
+files through qa/domains/index.ts and qa/run.ts; actual runner execution covers
+both dependents and each fixture helper. LOG.md is not source in the graph.
+Evidence: isolated .scratch/issue-132-ui-ca307/.wingbox/issue-132-evidence.
+Clippy is deferred while actual peer cargo/rustc jobs run; it is not a PASS.
+Independent review, final integration CI, native acceptance and release
+publication remain outside this fixture-only result.
+
+Issue #132 / Release #120 (0.8.0), review correction, 2026-12-01: removed
+the obsolete QA_A1_STUB page override from workflow.rules. The override
+indexed live sessions by display names while the current fixture uses stable
+session IDs, stripped rules before sending saves to the real bridge, and
+fabricated assignment responses. The scenario now exercises the current
+backend with or without the legacy environment flag and checks the chosen
+QA assignee plus persisted move history. The wrong-role refusal, duplicate
+rule rejected save with unchanged workflow, unassigned queue transition,
+and browser editor assertions remain. Review1's flagged failure and the
+original nine QA failures remain in their separate evidence logs. Affected
+headless CDP and check results are in the immutable revision evidence under
+.scratch/issue-132-ui-ca307/.wingbox/issue-132-evidence.
+
+Issue #132 / Release #120 (0.8.0), probe review correction, 2026-12-01:
+required release metadata missing from workflow.rules now fails its QA
+assertion instead of reporting Skip. Removed the obsolete skip import and
+comment. A focused regression calls the real probe with boundary replies:
+before the correction it received Skip instead of QaError (1 PASS/1 FAIL);
+afterward both missing-metadata and valid-metadata checks pass. The probe
+exports its narrow pageOk/expect context for this regression. No browser,
+assignment, refusal or successor assertions were removed.
+Headless real-backend CDP on the unchanged immutable 6ff79184 binary passed
+all five workflow cases, then QA_A1_STUB=1 workflow.rules passed 1/1; both
+runs had 0 FAIL/0 SKIP and identical before/after source/binary hashes.
+`bun test qa/domains/workflow.test.ts`, `cargo fmt --all -- --check` and
+`git diff --check` passed. Pre-edit Wingbox impact named index.ts and run.ts;
+the new test file initially had no graph entry, then usages confirmed its
+two calls to a1Probe. LOG is non-source. Prior Rust Clippy evidence and the
+missing Bun/Node typings limitation remain as recorded; no new local Clippy
+or strict tsc PASS is claimed. Original failure/review packets are preserved.

@@ -1,28 +1,63 @@
 // The workflow on the Issues tab (REQ-048, AC-11..AC-14): the graph, the
 // editor with the bridge's check, the mapping of a removed state's issues,
-// and "Save as SVG". Skipped while the bridge has no `workflow` method.
+// and "Save as SVG".
 import type { Ctx, Domain } from "../framework/context";
-import { Skip } from "../framework/context";
 
 type Json = Record<string, any>;
 
-/** A live stand-in in a new project; its issues and moves over the socket. */
+type IssueInput = {
+  title: string;
+  assigned?: string;
+  release?: string;
+  requirements?: string[];
+  blocker?: string;
+  next_step?: string;
+};
+type MoveInput = { note?: string; result?: "pass" | "not_pass"; evidence?: string; commit?: string };
+
+
+/* REQ-060: create and hand off through the real default pipeline and stable IDs. */
 async function project(ctx: Ctx) {
   const name = ctx.uid("wfdev");
-  const s = await ctx.bridge.addClaude(name, ctx.uid("wfp"));
+  const projectName = ctx.uid("wfp");
+  const s = await ctx.bridge.addClaude(name, projectName);
   const sender = s.session_id as string;
-  const reply = await ctx.bridge.page({ method: "workflow", project: s.cwd }).catch((e: Error) => ({ result: "error", message: e.message }));
-  if (reply.result !== "workflow") throw new Skip(`the bridge has no workflow yet (${String(reply.message ?? reply.result).split(", expected")[0]})`);
-  const create = async (fields: Json) => {
-    const r = await ctx.bridge.rpc({ method: "create_issue", sender, criteria: ["It works"], owner: name, ...fields });
+  const reply = await ctx.bridge.page({ method: "workflow", project: s.cwd });
+  ctx.expect(reply.result === "workflow", `workflow: ${JSON.stringify(reply)}`);
+  const actors = new Map<string, { session_id: string; name: string }>();
+  const actor = async (role: string) => {
+    const known = actors.get(role);
+    if (known) return known;
+    const added = await ctx.bridge.addClaude(ctx.uid(role), projectName);
+    await ctx.pageOk({ method: "assign_role", session_id: added.session_id, role });
+    const value = { session_id: String(added.session_id), name: String(added.name) };
+    actors.set(role, value);
+    return value;
+  };
+  const create = async (fields: IssueInput) => {
+    const manager = await actor("project-manager");
+    if (!actors.has("clarify")) {
+      await ctx.pageOk({ method: "assign_role", session_id: sender, role: "clarify" });
+      actors.set("clarify", { session_id: sender, name });
+      await ctx.pageOk({ method: "user_create_release", project: s.cwd, version: "0.8.0", title: "Release 0.8.0" });
+    }
+    const r = await ctx.bridge.rpc({ method: "create_issue", sender: manager.session_id, criteria: ["It works"], assigned: sender, release: "0.8.0", ...fields });
     ctx.expect(r.result === "issue_shown", `create_issue: ${JSON.stringify(r)}`);
     return r.issue.number as number;
   };
-  const move = async (number: number, to: string, extra: Json = {}) => {
-    const r = await ctx.bridge.rpc({ method: "move_issue", sender, number, to, note: `to ${to}`, ...extra });
+  const move = async (number: number, to: string, extra: MoveInput = {}) => {
+    const issue = (await ctx.pageOk({ method: "issue", project: s.cwd, number })).issue;
+    const r = await ctx.bridge.rpc({ method: "move_issue", sender: issue.assigned, number, to, note: `to ${to}`, ...extra });
     ctx.expect(r.result === "issue_shown", `move_issue ${to}: ${JSON.stringify(r)}`);
+    const role = to === "in-progress" || to === "fix" ? "developer" : to === "review" ? "reviewer" : to === "qa" ? "qa" : null;
+    if (role) {
+      const target = await actor(role);
+      const manager = await actor("project-manager");
+      const assigned = await ctx.bridge.rpc({ method: "update_issue", sender: manager.session_id, number, assigned: target.session_id });
+      ctx.expect(assigned.result === "issue_shown", `assign successor: ${JSON.stringify(assigned)}`);
+    }
   };
-  return { name, folder: s.cwd as string, create, move };
+  return { name, sender, folder: s.cwd as string, create, move, actor };
 }
 
 async function openWorkflow(ctx: Ctx, folder: string) {
@@ -44,100 +79,10 @@ const graph = (ctx: Ctx) => ctx.page.evaluate(() => {
   };
 });
 
-// REQ-048 A-1 (assignment rules, the release mark). With QA_A1_STUB=1, a
-// page stand-in keeps the rules and the mark the bridge does not know yet:
-// it adds them to the workflow, check, board and issue replies, checks the
-// target's rules and `assign` on the user's moves as the agreed contract
-// says, and forwards the rest without them.
-const a1Stubbed = process.env.QA_A1_STUB === "1";
-
-async function a1Stub(ctx: Ctx, roles: Record<string, string>) {
-  if (!a1Stubbed) return;
-  await ctx.page.evaluate((roles: Record<string, string>) => {
-    const W = window as any;
-    W.__realCall ??= W.call;
-    const real = W.__realCall;
-    // The page's own globals, read when a call comes: made here, since the
-    // page's policy refuses eval at run time.
-    const page = (0, eval)("() => ({ sessions, roleBook })");
-    const state = (W.__a1 = { rules: {} as Record<string, Json[]>, release: "released" as string | null, assigned: {} as Record<string, Json>, calls: [] as Json[] });
-    const fail = (text: string) => Object.assign(new Error(text), { status: 400 });
-    const dress = (states: Json[]) => states.map((s: Json) => ({ ...s, ...(state.rules[s.id]?.length ? { rules: state.rules[s.id] } : {}), ...(state.release === s.id ? { release: true } : {}) }));
-    const strip = (wf: Json) => ({ ...wf, states: wf.states.map(({ rules, release, ...s }: Json) => s) });
-    const movesOf = (moves: Json[] = []) => moves.map((m: Json) => ({ ...m, ...(state.rules[m.to]?.length ? { rules: state.rules[m.to] } : {}) }));
-    const roster = (folder: string) => (page().sessions as Json[]).filter((s) => s.cwd === folder && !s.host).map((s) => ({ name: s.name, role: roles[s.name] ?? null }));
-    const check = (wf: Json) => {
-      const errors: Json[] = [];
-      const warnings: Json[] = [];
-      const marked = wf.states.filter((s: Json) => s.release);
-      if (marked.length > 1) errors.push({ text: `State ${marked[1].id}: only one state can be the release state`, state: marked[1].id });
-      for (const s of wf.states) {
-        if (s.start && s.rules?.length) errors.push({ text: `State ${s.id}: the start state cannot carry assignment rules`, state: s.id });
-        (s.rules ?? []).forEach((r: Json, i: number) => {
-          if (s.rules.findIndex((o: Json) => o.field === r.field) !== i) errors.push({ text: `State ${s.id}: the rule for ${r.field} is listed twice`, state: s.id, rule: i });
-          for (const role of r.roles) if (!page().roleBook.roles.some((b: Json) => b.name === role) && role !== "root") warnings.push({ text: `State ${s.id}: the rule for ${r.field}: no role ${role} exists`, state: s.id, rule: i });
-        });
-      }
-      return { errors, warnings };
-    };
-    const overlay = (issue: Json) => ({ ...issue, ...(state.assigned[issue.number] ?? {}), moves: movesOf(issue.moves) });
-    W.call = async (body: Json) => {
-      const m = body.method;
-      if (m === "workflow") {
-        const reply = await real(body);
-        return { ...reply, workflow: { ...reply.workflow, states: dress(reply.workflow.states) } };
-      }
-      if (m === "workflow_check") {
-        const reply = await real({ ...body, workflow: strip(body.workflow) });
-        const mine = check(body.workflow);
-        return { ...reply, errors: [...(reply.errors ?? []), ...mine.errors], warnings: [...(reply.warnings ?? []), ...mine.warnings] };
-      }
-      if (m === "user_save_workflow") {
-        const mine = check(body.workflow);
-        if (mine.errors.length) throw fail(mine.errors.map((e) => e.text).join("; "));
-        const reply = await real({ ...body, workflow: strip(body.workflow) });
-        state.rules = Object.fromEntries(body.workflow.states.filter((s: Json) => s.rules?.length).map((s: Json) => [s.id, s.rules]));
-        state.release = body.workflow.states.find((s: Json) => s.release)?.id ?? null;
-        state.calls.push(body);
-        return { ...reply, workflow: { ...reply.workflow, states: dress(reply.workflow.states) } };
-      }
-      if (m === "issues") {
-        const reply = await real(body);
-        return { ...reply, states: dress(reply.states ?? []), roster: roster(reply.project), cards: (reply.cards ?? []).map(overlay) };
-      }
-      if (m === "issue") {
-        const reply = await real(body);
-        return { ...reply, issue: overlay(reply.issue) };
-      }
-      if (m === "user_move_issue") {
-        state.calls.push(body);
-        const current = overlay((await real({ method: "issue", project: body.project, number: body.number })).issue);
-        const live = roster(body.project);
-        for (const [field, name] of Object.entries(body.assign ?? {})) {
-          if (name !== null && !live.some((s) => s.name === name)) throw fail(`${field}: ${name} is not a live session of this project`);
-        }
-        const next = { ...current, ...(body.assign ?? {}) };
-        for (const rule of state.rules[body.to] ?? []) {
-          const name = next[rule.field];
-          const who = live.find((s) => s.name === name);
-          if (!name) throw fail(`State ${body.to}: ${rule.field} is not set`);
-          if (!who) throw fail(`State ${body.to}: ${rule.field} ${name} is not a live session`);
-          if (rule.roles.length && !rule.roles.includes(who.role)) throw fail(`State ${body.to}: ${rule.field} ${name} holds ${who.role ?? "no role"}, needs one of ${rule.roles.join(", ")}`);
-        }
-        const { assign, ...rest } = body;
-        const reply = await real(rest);
-        if (assign) state.assigned[body.number] = { ...(state.assigned[body.number] ?? {}), ...assign };
-        return { ...reply, issue: overlay(reply.issue) };
-      }
-      return real(body);
-    };
-  }, roles);
-}
-
-async function a1Probe(ctx: Ctx, folder: string) {
-  if (a1Stubbed) return;
+/* REQ-060: assignment rules and release marks are checked by the real bridge. */
+export async function a1Probe(ctx: Pick<Ctx, "pageOk" | "expect">, folder: string) {
   const reply = await ctx.pageOk({ method: "workflow", project: folder });
-  if (!reply.workflow.states.some((s: Json) => "release" in s)) throw new Skip("the bridge has no assignment rules yet (QA_A1_STUB=1 checks the page)");
+  ctx.expect(reply.workflow.states.some((s: Json) => "release" in s), "the workflow reply is missing required release metadata");
 }
 
 export const workflow: Domain = {
@@ -235,6 +180,7 @@ export const workflow: Domain = {
 
     /** AC-13: removing a state that holds issues asks, on the page, where its
      * issues go and how many; the save moves them. */
+    /* REQ-060: removed retains real workflow validation under the assigned contract. */
     removed: async (ctx) => {
       const p = await ctx.step("an issue in Fix", () => project(ctx));
       const n = await ctx.step("move it there", async () => {
@@ -270,23 +216,18 @@ export const workflow: Domain = {
      * its rule, no rules on the start state, one release mark; the graph
      * and the list show the rules; a move into a ruled state offers the
      * live sessions holding the role and assigns in the same move (D-11),
-     * and a move without the assignee is refused with the rule's reason. */
+     * an explicit wrong role is refused; completion may queue an unassigned successor. */
+    /* REQ-060: rules retains real workflow validation under the assigned contract. */
     rules: async (ctx) => {
       const p = await ctx.step("a project with a developer, a reviewer and a qa session", async () => {
         const base = await project(ctx);
-        const [qa, rv] = [ctx.uid("wfqa"), ctx.uid("wfrv")];
-        const key = base.folder.split("/").pop()!;
-        for (const [name, role, prompt] of [[qa, "qa", "You test."], [rv, "reviewer", "You review."]]) {
-          const added = await ctx.bridge.addClaude(name, key);
-          await ctx.pageOk({ method: "save_role", name: role, prompt, previous: null }).catch(() => null);
-          await ctx.pageOk({ method: "assign_role", session_id: added.session_id, role });
-        }
-        return { ...base, qa, rv };
+        const qa = await base.actor("qa");
+        await base.actor("reviewer");
+        return { ...base, qa: qa.session_id };
       });
       await ctx.step("open the editor; the start state takes no rules", async () => {
         await a1Probe(ctx, p.folder);
         await openWorkflow(ctx, p.folder);
-        await a1Stub(ctx, { [p.qa]: "qa", [p.rv]: "reviewer" });
         await ctx.page.evaluate(() => { (0, eval)("refreshWorkflow(true)"); });
         // The default workflow marks Released (D-14).
         await ctx.eventually("the release mark", async () => ctx.page.evaluate(() => !!(0, eval)("wfReply")?.workflow.states.some((s: Json) => s.release)));
@@ -298,18 +239,25 @@ export const workflow: Domain = {
       await ctx.step("the example rules, shown on the graph and in the list", async () => {
         await ctx.page.click('[data-qa="wf-example-rules"]');
         await ctx.page.textContains('[data-qa="wf-example-note"]', "Example rules set on In progress, Review, QA");
-        await ctx.page.textContains('[data-qa="wf-graph"]', "needs qa_owner: qa", 5_000);
-        await ctx.page.textContains('[data-qa="wf-list"]', "needs reviewer: reviewer or architect");
+        await ctx.page.textContains('[data-qa="wf-graph"]', "needs assigned: qa", 5_000);
+        await ctx.page.textContains('[data-qa="wf-list"]', "needs assigned: reviewer or architect");
         await ctx.page.textContains('[data-qa="wf-state:4"] [data-qa="wf-rule-roles"]', "qa");
       });
-      await ctx.step("a field ruled twice: the error at that rule; removed, no problems", async () => {
-        await ctx.page.click('[data-qa="wf-state:4"] [data-qa="wf-rule-add"]');
-        await ctx.page.select('[data-qa="wf-state:4"] [data-qa="wf-rule:1"] [data-qa="wf-rule-field"]', "qa_owner");
+      await ctx.step("the single assigned field cannot be added twice; canonical validation rejects duplicate rules", async () => {
+        ctx.expect(await ctx.page.evaluate(() => (document.querySelector('[data-qa="wf-state:4"] [data-qa="wf-rule-add"]') as HTMLButtonElement).disabled), "Add rule permits a duplicate assigned field");
+        // An imported malformed draft still reports its error at the rule.
+        await ctx.page.evaluate(() => { (0, eval)('wfDraft.states.find((s) => s.id === "qa").rules.push({ field: "assigned", roles: ["qa"] }); changed(true)'); });
         await ctx.page.textContains('[data-qa="wf-state:4"] [data-qa="wf-rule:1"] [data-qa="wf-rule-problem"]', "listed twice", 10_000);
+        const before = await ctx.pageOk({ method: "workflow", project: p.folder });
+        const draft = await ctx.page.evaluate(() => (0, eval)("draftOut()"));
+        const checked = await ctx.pageOk({ method: "workflow_check", project: p.folder, workflow: draft, moves: {} });
+        ctx.expect(checked.errors.some((problem: { state?: string; rule?: number; text: string }) => problem.state === "qa" && problem.rule === 1 && problem.text.includes("listed twice")), JSON.stringify(checked));
+        const refused = await ctx.bridge.page({ method: "user_save_workflow", project: p.folder, version: before.version, workflow: draft, moves: {} });
+        ctx.expect(refused.result === "error", `duplicate rules saved: ${JSON.stringify(refused)}`);
+        const after = await ctx.pageOk({ method: "workflow", project: p.folder });
+        ctx.expect(JSON.stringify(after) === JSON.stringify(before), "duplicate-rule refusal changed the saved workflow");
         await ctx.page.click('[data-qa="wf-state:4"] [data-qa="wf-rule:1"] [data-qa="wf-rule-remove"]');
-        // No error left; a role that does not exist (architect here) is a
-        // note at its rule, not an error (V-7, as V-6).
-        await ctx.eventually("no errors", async () => ctx.page.evaluate(() => !document.querySelector('[data-qa="wf-errors"] .wf-editor__error') && !document.querySelector('[data-qa="wf-state:4"] .wf-rule[data-error]')), 10_000);
+        await ctx.eventually("no errors after removing the invalid rule", async () => ctx.page.evaluate(() => !document.querySelector('[data-qa="wf-errors"] .wf-editor__error') && !document.querySelector('[data-qa="wf-state:4"] .wf-rule[data-error]')), 10_000);
         if (!(await ctx.page.evaluate(() => (0, eval)("roleBook").roles.some((r: Json) => r.name === "architect")))) {
           await ctx.page.textContains('[data-qa="wf-state:2"] [data-qa="wf-rule-problem"]', "Note:", 10_000);
         }
@@ -325,41 +273,60 @@ export const workflow: Domain = {
         await ctx.page.hidden('[data-qa="wf-editor"]', 10_000);
         const saved = await ctx.page.evaluate(async (f: string) => (await (window as any).call({ method: "workflow", project: f })).workflow.states, p.folder);
         const qa = saved.find((s: Json) => s.id === "qa");
-        ctx.expect(JSON.stringify(qa.rules) === JSON.stringify([{ field: "qa_owner", roles: ["qa"] }]), JSON.stringify(qa));
+        ctx.expect(JSON.stringify(qa.rules) === JSON.stringify([{ field: "assigned", roles: ["qa"] }]), JSON.stringify(qa));
         ctx.expect(saved.find((s: Json) => s.id === "released")?.release === true && saved.filter((s: Json) => s.release).length === 1, JSON.stringify(saved));
-        await ctx.page.textContains('[data-qa="wf-graph"]', "needs qa_owner: qa");
+        await ctx.page.textContains('[data-qa="wf-graph"]', "needs assigned: qa");
       });
-      const n = await ctx.step("an issue in review, its owner and reviewer set as the rules ask", async () => {
-        const n = await p.create({ title: "Ready for QA", reviewer: p.rv });
+      const n = await ctx.step("an issue completed by a developer and assigned to its reviewer", async () => {
+        const n = await p.create({ title: "Ready for QA" });
         await p.move(n, "in-progress");
         await p.move(n, "review");
         return n;
       });
-      await ctx.step("moving it to QA offers the qa sessions; without one it is refused, saying why", async () => {
+      await ctx.step("moving it to QA offers QA sessions; an explicit wrong role is refused without mutation", async () => {
         await ctx.nav("issues", "lane:review");
         await ctx.eventually("the card", async () => ctx.page.isVisible(`article[data-qa="issue:${n}"]`), 15_000);
         await ctx.page.click(`article[data-qa="issue:${n}"] .issue__open`);
         await ctx.page.visible('[data-qa="issue-detail"]');
         await ctx.page.click('[data-qa="issue-move:qa"]');
-        await ctx.page.visible('[data-qa="issue-move-assign:qa_owner"]');
-        const offered = await ctx.page.evaluate(() => [...document.querySelectorAll('[data-qa="issue-move-assign:qa_owner"] option')].map((o) => (o as HTMLOptionElement).value));
-        ctx.expect(offered.includes(p.qa) && !offered.includes(p.name), `offered: ${offered.join(", ")}`);
+        await ctx.page.visible('[data-qa="issue-move-assign:assigned"]');
+        const offered = await ctx.page.evaluate(() => [...document.querySelectorAll('[data-qa="issue-move-assign:assigned"] option')].map((o) => (o as HTMLOptionElement).value));
+        ctx.expect(offered.includes(p.qa) && !offered.includes(p.sender), `offered: ${offered.join(", ")}`);
         await ctx.page.textContains('[data-qa="issue-move-assign"]', "holding qa");
+        const before = (await ctx.pageOk({ method: "issue", project: p.folder, number: n })).issue;
+        const refused = await ctx.bridge.page({ method: "user_move_issue", project: p.folder, number: n, version: before.version, to: "qa", note: "Reviewed.", result: "pass", evidence: "Read the diff.", assign: { assigned: p.sender } });
+        ctx.expect(refused.result === "error" && refused.message.includes("assigned"), `wrong-role move: ${JSON.stringify(refused)}`);
+        const after = (await ctx.pageOk({ method: "issue", project: p.folder, number: n })).issue;
+        ctx.expect(JSON.stringify(after) === JSON.stringify(before), "wrong-role refusal changed the issue or its history");
+      });
+      await ctx.step("completing review without a new assignee queues QA unassigned", async () => {
         await ctx.page.type('[data-qa="issue-move-note"]', "Reviewed.");
         await ctx.page.type('[data-qa="issue-move-evidence"]', "Read the diff.");
         await ctx.page.click('[data-qa="issue-move-submit"]');
-        await ctx.page.textContains('[data-qa="issue-move-problem"]', "qa_owner", 10_000);
+        await ctx.page.textContains("#issues-note", `#${n} moved to QA`, 10_000);
+        const issue = (await ctx.pageOk({ method: "issue", project: p.folder, number: n })).issue;
+        ctx.expect(issue.state === "qa" && !issue.assigned, JSON.stringify(issue));
+        ctx.expect(issue.history.at(-1)?.to === "qa", JSON.stringify(issue.history.at(-1)));
+        await ctx.page.click('[data-qa="issue-detail-close"]');
+      });
+      const chosen = await ctx.step("another completed issue in review", async () => {
+        const number = await p.create({ title: "Ready for assigned QA" });
+        await p.move(number, "in-progress");
+        await p.move(number, "review");
+        return number;
       });
       await ctx.step("chosen in the same move: assigned and moved together", async () => {
-        await ctx.page.select('[data-qa="issue-move-assign:qa_owner"] select', p.qa);
+        await ctx.eventually("the next reviewed card", async () => ctx.page.isVisible(`article[data-qa="issue:${chosen}"]`), 15_000);
+        await ctx.page.click(`article[data-qa="issue:${chosen}"] .issue__open`);
+        await ctx.page.click('[data-qa="issue-move:qa"]');
+        await ctx.page.type('[data-qa="issue-move-note"]', "Reviewed with a QA assignee.");
+        await ctx.page.type('[data-qa="issue-move-evidence"]', "Read the second diff.");
+        await ctx.page.select('[data-qa="issue-move-assign:assigned"] select', p.qa);
         await ctx.page.click('[data-qa="issue-move-submit"]');
-        await ctx.page.textContains("#issues-note", `#${n} moved to QA`, 10_000);
-        const issue = (await ctx.page.evaluate(async (a: Json) => (await (window as any).call({ method: "issue", project: a.f, number: a.n })).issue, { f: p.folder, n }));
-        ctx.expect(issue.state === "qa" && issue.qa_owner === p.qa, JSON.stringify({ state: issue.state, qa_owner: issue.qa_owner }));
-        if (a1Stubbed) {
-          const sent = await ctx.page.evaluate(() => (window as any).__a1.calls.filter((c: Json) => c.method === "user_move_issue").at(-1));
-          ctx.expect(sent.assign?.qa_owner === p.qa && sent.to === "qa", JSON.stringify(sent));
-        }
+        await ctx.page.textContains("#issues-note", `#${chosen} moved to QA`, 10_000);
+        const issue = (await ctx.page.evaluate(async (a: Json) => (await (window as any).call({ method: "issue", project: a.f, number: a.n })).issue, { f: p.folder, n: chosen }));
+        ctx.expect(issue.state === "qa" && issue.assigned === p.qa, JSON.stringify({ state: issue.state, assigned: issue.assigned }));
+        ctx.expect(issue.history.at(-1)?.to === "qa", JSON.stringify(issue.history.at(-1)));
         ctx.expect((await ctx.page.dialogs()).length === 0, "a browser dialog opened");
       });
     },
