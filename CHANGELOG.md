@@ -46,6 +46,7 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Fixes
 
+- Keep Issues List titles readable beside an open issue, with horizontal scrolling for the remaining columns and a detail pane that leaves room for the list on narrower windows.
 - A Codex session the bridge starts on your Codex app server, by you or by
   an agent, carries the name the start returned and acts in its role, root
   included, from its first request. Two starts in one folder get their own

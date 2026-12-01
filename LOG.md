@@ -626,3 +626,17 @@ runs. `cargo fmt --check`, `git diff --check`, and workspace all-target
 Clippy with `-D warnings` passed. Wingbox reports that the three executed
 tests call the only changed function, the fixture's `bridge` helper.
 Baseline and passing logs are preserved separately for review.
+
+Issue: #137 / Release: #120. The Issues List now reserves readable Title width and
+scrolls its other columns inside the list. The open issue pane scales with the
+window so the list controls remain usable at narrower widths. A pinned PR49
+headless CDP check first reproduced the narrow Title (169px, no horizontal
+overflow), then passed after the CSS change. The registered headless QA action
+`issues-layout.table` passed at 1440px, 1100px and 900px with detail open and
+closed; it verifies restored table width, keyboard scrolling, search and row
+navigation. Release integration and independent review remain separate.
+
+Issue: #137 / Release: #120. The layout QA action now restores the shared
+headless browser viewport in `finally`. Its added assertion failed first at
+900x900; the paired `issues-layout.table workflow.graph` run then passed 2/2,
+and the following workflow screenshot returned to the harness's 1440x900.
