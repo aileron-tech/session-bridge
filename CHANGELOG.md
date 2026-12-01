@@ -7,6 +7,12 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Changes
 
+### Fixes
+
+## 0.8.0 - 2026-12-01
+
+### Changes
+
 - Codex enables live web search by default. For sessions you start or restart
   from the admin page, the approval default is now Never with the configured
   sandbox. Explicit Run choices take precedence, and agent and command-line

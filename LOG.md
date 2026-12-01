@@ -757,3 +757,10 @@ root-agent child without an approval override. Formatting, diff checks,
 and all-target Clippy passed. Authenticated native acceptance and release
 candidate CI remain pending. The separate duplicate-qa wake fixture is
 tracked in #143.
+
+Issue #35 / Release #120: prepare the 0.8.0 package and dated changelog for
+source-bound candidate verification. The local tree composes reviewed role
+and QA fixture fixes, the Issues layout correction, and the c6e4263c Codex
+user-default implementation whose independent review is still pending.
+Unstarted issue #139 is queued for 0.9.0 under the user small-release rule.
+No publication, installation, final QA or CI success is claimed here.
