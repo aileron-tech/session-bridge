@@ -781,3 +781,13 @@ frozen patch085b68db: Issues7/7 and working_on1/1 PASS, source/test/bridge
 hashes unchanged; author all-target Clippy passed. All 240 production/build
 inputs equal candidate b9f4500, so final binary85bc9aaa remains applicable.
 Independent source review and corrected exact-head CI remain pending.
+
+Issue #35 / Release #120 (0.8.0) Intel packaging recovery branch. Two
+release attempts on the ARM runner pool never assigned the Intel job.
+This dispatch-only workflow builds Intel on macos-15-intel from frozen
+commit d0405ef4, retaining the Windows and ARM binaries from run
+46666854542. It checks the build, retained run and release tag commits,
+then attaches the three exact binaries and SHA256SUMS to v0.8.0.
+All 240 production/build inputs match the frozen release. Offline YAML,
+Bash and simulated guard checks passed. Hosted build, artifact retrieval
+and publication are release-manager verification steps.

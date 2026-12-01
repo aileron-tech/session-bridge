@@ -1,62 +1,107 @@
 name: release
 # Attaches prebuilt binaries and SHA256SUMS to a published release (REQ-023).
-# Run by hand, it only builds: a dry run of the release build.
+# Issue #35 / Release #120: dispatch from the Intel recovery branch only.
 on:
-  release:
-    types: [published]
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  RELEASE_COMMIT: d0405ef4a2689f67564dac647dc070d7be6a7698
+  RELEASE_TAG: v0.8.0
+  SOURCE_RUN_ID: '46666854542'
+  INTEL_ASSET: session-bridge-x86_64-apple-darwin
+  ARM_ASSET: session-bridge-aarch64-apple-darwin
+  WINDOWS_ASSET: session-bridge-x86_64-pc-windows-msvc.exe
 jobs:
   build:
-    strategy:
-      fail-fast: true
-      matrix:
-        include:
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            asset: session-bridge-aarch64-apple-darwin
-            built: session-bridge
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            asset: session-bridge-x86_64-apple-darwin
-            built: session-bridge
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            asset: session-bridge-x86_64-pc-windows-msvc.exe
-            built: session-bridge.exe
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_COMMIT }}
+          persist-credentials: false
+      - name: Verify the frozen source
+        shell: bash
+        run: |
+          head=$(git rev-parse HEAD)
+          if [[ "$head" != "$RELEASE_COMMIT" ]]; then
+            printf 'Expected checkout %s, got %s\n' "$RELEASE_COMMIT" "$head" >&2
+            exit 1
+          fi
       - run: rustup toolchain install
-      - run: rustup target add ${{ matrix.target }}
-      - run: cargo build --locked --release --target ${{ matrix.target }}
+      - run: rustup target add x86_64-apple-darwin
+      - run: cargo build --locked --release --target x86_64-apple-darwin
       - name: Name the binary after its platform
         shell: bash
-        run: cp "target/${{ matrix.target }}/release/${{ matrix.built }}" "${{ matrix.asset }}"
+        run: cp target/x86_64-apple-darwin/release/session-bridge "$INTEL_ASSET"
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.asset }}
-          path: ${{ matrix.asset }}
+          name: ${{ env.INTEL_ASSET }}
+          path: ${{ env.INTEL_ASSET }}
           if-no-files-found: error
   publish:
     needs: build
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-      - name: Checksums
-        working-directory: dist
-        run: |
-          sha256sum session-bridge-* > SHA256SUMS
-          cat SHA256SUMS
-      - name: Attach to the release
-        if: github.event_name == 'release'
+      - name: Verify the retained workflow source
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+        shell: bash
+        run: |
+          run_head=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID" --jq .head_sha)
+          if [[ "$run_head" != "$RELEASE_COMMIT" ]]; then
+            printf 'Expected run source %s, got %s\n' "$RELEASE_COMMIT" "$run_head" >&2
+            exit 1
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.INTEL_ASSET }}
+          path: dist/incoming/${{ env.INTEL_ASSET }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.ARM_ASSET }}
+          path: dist/incoming/${{ env.ARM_ASSET }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ env.SOURCE_RUN_ID }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.WINDOWS_ASSET }}
+          path: dist/incoming/${{ env.WINDOWS_ASSET }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ env.SOURCE_RUN_ID }}
+      - name: Check and attach the complete package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: dist
+        shell: bash
+        run: |
+          shopt -s dotglob nullglob
+          assets=("$INTEL_ASSET" "$ARM_ASSET" "$WINDOWS_ASSET")
+          folders=(incoming/*)
+          if [[ ${#folders[@]} -ne ${#assets[@]} ]]; then
+            printf 'Expected exactly three downloaded artifacts\n' >&2
+            exit 1
+          fi
+          for asset in "${assets[@]}"; do
+            folder="incoming/$asset"
+            binary="$folder/$asset"
+            files=("$folder"/*)
+            if [[ ${#files[@]} -ne 1 || -L "$folder" || ! -f "$binary" || -L "$binary" || ! -s "$binary" ]]; then
+              printf 'Expected one nonempty binary named %s in %s\n' "$asset" "$folder" >&2
+              exit 1
+            fi
+            mv -- "$binary" "$asset"
+          done
+          sha256sum -- "${assets[@]}" > SHA256SUMS
+          cat SHA256SUMS
+          tag_head=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$RELEASE_TAG" --jq .sha)
+          if [[ "$tag_head" != "$RELEASE_COMMIT" ]]; then
+            printf 'Expected release tag source %s, got %s\n' "$RELEASE_COMMIT" "$tag_head" >&2
+            exit 1
+          fi
+          gh release upload "$RELEASE_TAG" "${assets[@]}" SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
