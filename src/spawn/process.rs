@@ -54,21 +54,27 @@ pub async fn command_line(_pid: u32) -> Result<String> {
     Ok(String::new())
 }
 
-/// Asks `pid` to end (SIGTERM; on Windows, taskkill).
+/// Asks the process of `stop` to end (SIGTERM; on Windows, taskkill). Only
+/// a [`Stoppable`](super::stop::Stoppable), the proof that the session does
+/// not hold root (REQ-057), can be signalled.
 #[cfg(unix)]
-pub async fn terminate(pid: u32) -> Result<()> {
-    let pid = libc::pid_t::try_from(pid).context("Invalid process id")?;
+pub async fn terminate(stop: super::stop::Stoppable) -> Result<()> {
+    let pid = libc::pid_t::try_from(stop.pid()).context("Invalid process id")?;
     anyhow::ensure!(pid > 1, "Refusing to signal process {pid}");
-    // SAFETY: kill(2) only sends a signal to a validated process id.
-    if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
+    // SAFETY: getpgid(2) only reads the group of a validated process id.
+    let pgid = u32::try_from(unsafe { libc::getpgid(pid) }).ok();
+    // A negative id signals the group that `pid` leads (kill(2)).
+    let target = if stop.ends_group(pgid) { -pid } else { pid };
+    // SAFETY: kill(2) only sends a signal to a validated process or group.
+    if unsafe { libc::kill(target, libc::SIGTERM) } != 0 {
         return Err(std::io::Error::last_os_error()).context("Could not end the session");
     }
     Ok(())
 }
 #[cfg(not(unix))]
-pub async fn terminate(pid: u32) -> Result<()> {
+pub async fn terminate(stop: super::stop::Stoppable) -> Result<()> {
     let output = Command::new("taskkill")
-        .args(["/PID", &pid.to_string()])
+        .args(["/PID", &stop.pid().to_string()])
         .output()
         .await?;
     anyhow::ensure!(

@@ -907,10 +907,15 @@ async fn posts_without_a_mention_go_to_the_root_session() {
         reply["message"], "Mention @channel or a session (@name) to post in #mono",
         "{reply}"
     );
-    page.ok(json!({"method": "assign_role", "session_id": second_id, "role": "root"}))
-        .await;
-    // Assigning a role sends its instructions first (REQ-026).
-    let role = receive(&second).await.message.unwrap().content;
+    // Assigning a role sends its instructions first (REQ-026). Read while
+    // the assignment runs, as a live session does: the root role's frame is
+    // larger than a macOS socket buffer (8192 bytes), so its delivery waits
+    // for the reader.
+    let (_, frame) = tokio::join!(
+        page.ok(json!({"method": "assign_role", "session_id": second_id, "role": "root"})),
+        receive(&second)
+    );
+    let role = frame.message.unwrap().content;
     assert!(role.contains("Your role in this workspace: root"), "{role}");
     let posted = page.ok(post).await;
     assert_eq!(posted["receipts"].as_array().unwrap().len(), 1, "{posted}");
@@ -979,7 +984,8 @@ async fn channel_kickoffs_carry_the_team_and_roles_can_be_resent() {
     a.stop().await;
 }
 
-/* REQ-026: The user keeps roles on the admin page; assigning one sends its
+/* REQ-060: Pipeline presets remain while a custom role is renamed and deleted.
+REQ-026: The user keeps roles on the admin page; assigning one sends its
 prompt to the session once; @role in a channel reaches the sessions holding
 it; renaming keeps the assignment; deleting removes it; only the page
 changes roles. */
@@ -1037,12 +1043,23 @@ async fn roles_reach_their_sessions() {
     nothing_arrives(&first).await;
 
     let version = saved["files"]["auditor"]["version"].clone();
+    let (_, duplicate) = page
+        .call(json!({"method": "save_role", "name": "qa", "prompt": prompt, "previous": "auditor", "version": version}))
+        .await;
+    assert_eq!(duplicate["result"], "error");
+    assert_eq!(duplicate["message"], "A role named qa already exists");
+    let unchanged = page.ok(json!({"method": "roles"})).await;
+    assert_eq!(unchanged["assignments"]["second"], "auditor");
+    assert_eq!(unchanged["files"], saved["files"]);
+
     let renamed = page
-        .ok(json!({"method": "save_role", "name": "qa", "prompt": prompt, "previous": "auditor", "version": version}))
+        .ok(json!({"method": "save_role", "name": "release-auditor", "prompt": prompt, "previous": "auditor", "version": version}))
         .await;
-    assert_eq!(renamed["assignments"]["second"], "qa");
-    page.ok(json!({"method": "channel_send", "project": PROJECT, "message": "@qa again"}))
-        .await;
+    assert_eq!(renamed["assignments"]["second"], "release-auditor");
+    page.ok(
+        json!({"method": "channel_send", "project": PROJECT, "message": "@release-auditor again"}),
+    )
+    .await;
     assert!(
         receive(&second)
             .await
@@ -1052,13 +1069,17 @@ async fn roles_reach_their_sessions() {
             .contains("again")
     );
 
-    let refused = a.rpc(Request::DeleteRole { name: "qa".into() }).await;
+    let refused = a
+        .rpc(Request::DeleteRole {
+            name: "release-auditor".into(),
+        })
+        .await;
     assert!(
         matches!(&refused, Reply::Error { message } if message.contains("Only the admin page")),
         "{refused:?}"
     );
     let deleted = page
-        .ok(json!({"method": "delete_role", "name": "qa"}))
+        .ok(json!({"method": "delete_role", "name": "release-auditor"}))
         .await;
     // The preset roles (REQ-026) and the built-in root role (REQ-028) remain;
     // no master preset (#28 R-1).
@@ -1068,14 +1089,25 @@ async fn roles_reach_their_sessions() {
         .iter()
         .map(|r| r["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["researcher", "reviewer", "root"]);
+    assert_eq!(
+        names,
+        [
+            "clarify",
+            "developer",
+            "project-manager",
+            "qa",
+            "researcher",
+            "reviewer",
+            "root"
+        ]
+    );
     assert_eq!(deleted["assignments"], json!({}));
     let (_, gone) = page
-        .call(json!({"method": "channel_send", "project": PROJECT, "message": "@qa hello"}))
+        .call(json!({"method": "channel_send", "project": PROJECT, "message": "@release-auditor hello"}))
         .await;
     assert_eq!(
         gone["message"],
-        "No session or role holder named @qa in #mono"
+        "No session or role holder named @release-auditor in #mono"
     );
     a.stop().await;
 }
@@ -1089,7 +1121,8 @@ fn role_names(reply: &Value) -> Vec<String> {
         .collect()
 }
 
-/* REQ-037: Roles are Markdown files in the roles folder: roles.json from
+/* REQ-060: Upgrade offers new pipeline presets and preserves migrated role text.
+REQ-037: Roles are Markdown files in the roles folder: roles.json from
 before is migrated on start; a file created, edited or deleted in another
 editor changes the roles within a few seconds; a file that is not a role is
 listed with the reason; a page save over a file changed on disk since the
@@ -1112,7 +1145,10 @@ async fn roles_follow_their_files() {
     let folder = state.join("roles");
 
     let roles = page.ok(json!({"method": "roles"})).await;
-    assert_eq!(role_names(&roles), ["qa", "root"]);
+    assert_eq!(
+        role_names(&roles),
+        ["clarify", "developer", "project-manager", "qa", "root"]
+    );
     assert_eq!(roles["assignments"]["a-session"], "qa");
     assert_eq!(roles["folder"], folder.to_string_lossy().as_ref());
     assert_eq!(
@@ -1212,7 +1248,10 @@ async fn roles_follow_their_files() {
         .then_some(roles)
     })
     .await;
-    assert_eq!(role_names(&roles), ["qa", "root"]);
+    assert_eq!(
+        role_names(&roles),
+        ["clarify", "developer", "project-manager", "qa", "root"]
+    );
     assert_eq!(roles["not_loaded"][0]["file"], "empty.md");
     assert!(
         roles["not_loaded"][0]["reason"]
@@ -1228,4 +1267,75 @@ async fn roles_follow_their_files() {
         "{refused:?}"
     );
     a.stop().await;
+}
+
+/* REQ-060: strict assignment decoding preserves REQ-036 HTTP replay metadata;
+a repeated send delivers once and a changed body cannot reuse its client_id. */
+#[tokio::test]
+async fn strict_requests_preserve_admin_send_replay() {
+    let (_sockets, dir) = private_dir();
+    let target = inbox(&dir, "replay.sock");
+    let mut node = Node::new("replay", Some(&target.path));
+    node.start().await;
+    let page = AdminPage::open(&node).await;
+    let request = json!({"method":"user_send","session_id":node.session,
+        "message":"One delivery","client_id":Uuid::new_v4().to_string()});
+    let first = page.ok(request.clone()).await;
+    let _frame = receive(&target).await;
+    let second = page.ok(request.clone()).await;
+    assert_eq!(first, second);
+    let mut changed = request.clone();
+    changed["message"] = json!("Different body");
+    assert_eq!(page.call(changed).await.0, 409);
+    let mut forged = request;
+    forged["attached"] = json!([]);
+    assert_eq!(page.call(forged).await.0, 400);
+    assert!(
+        timeout(Duration::from_millis(150), target.listener.accept())
+            .await
+            .is_err()
+    );
+    node.stop().await;
+}
+
+/* REQ-060: the existing ChannelSend envelope also preserves REQ-036 replay
+metadata through strict command decoding, without duplicate native delivery. */
+#[tokio::test]
+async fn strict_requests_preserve_admin_channel_replay() {
+    let (_sockets, dir) = private_dir();
+    let target = inbox(&dir, "channel-replay.sock");
+    let mut node = Node::new("channel-replay", None);
+    add_session(
+        &node,
+        "replay-recipient",
+        &format!("/work/{PROJECT}"),
+        &target.path,
+    );
+    node.start().await;
+    let page = AdminPage::open(&node).await;
+    let request = json!({"method":"channel_send","project":PROJECT,
+        "message":"@replay-recipient One channel delivery","client_id":Uuid::new_v4().to_string()});
+    let first = page.ok(request.clone()).await;
+    assert_eq!(first["receipts"].as_array().unwrap().len(), 1);
+    let frame = receive(&target).await;
+    assert!(
+        frame
+            .message
+            .unwrap()
+            .content
+            .contains("One channel delivery")
+    );
+    assert_eq!(page.ok(request.clone()).await, first);
+    let mut changed = request.clone();
+    changed["message"] = json!("@replay-recipient Different channel body");
+    assert_eq!(page.call(changed).await.0, 409);
+    let mut forged = request;
+    forged["attached"] = json!([]);
+    assert_eq!(page.call(forged).await.0, 400);
+    assert!(
+        timeout(Duration::from_millis(150), target.listener.accept())
+            .await
+            .is_err()
+    );
+    node.stop().await;
 }

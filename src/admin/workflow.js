@@ -55,20 +55,19 @@
 
   // The assignee fields a state's rules name (REQ-048 A-1), with how the
   // page says them.
-  const ASSIGNEE_FIELDS = [["owner", "Owner"], ["reviewer", "Reviewer"], ["qa_owner", "QA owner"]];
+  const ASSIGNEE_FIELDS = [["assigned", "Assigned"]];
 
-  // A state's assignment rules as the board says them: "owner, reviewer:
-  // reviewer or architect, qa_owner: qa" (a rule with no roles: any live
-  // session of the project).
+  // A state's assignment rules as the board says them; no roles means any
+  // live session of the project.
   function ruleWords(rules) {
     return (rules || []).map((r) => (r.roles && r.roles.length ? `${r.field}: ${r.roles.join(" or ")}` : r.field));
   }
 
   // The example rules (A-1, D-9), for the states of `workflow` that have the
-  // example's ids: in-progress needs an owner; review a reviewer acting as
-  // reviewer or architect; qa a QA owner acting as qa. Returns the states
+  // example's ids: in-progress needs a developer, review a reviewer or
+  // architect, and qa a QA session. Returns the states
   // with those rules set (other rules kept) and the ids it changed.
-  const EXAMPLE_RULES = [["in-progress", { field: "owner", roles: [] }], ["review", { field: "reviewer", roles: ["reviewer", "architect"] }], ["qa", { field: "qa_owner", roles: ["qa"] }]];
+  const EXAMPLE_RULES = [["in-progress", { field: "assigned", roles: ["developer"] }], ["review", { field: "assigned", roles: ["reviewer", "architect"] }], ["qa", { field: "assigned", roles: ["qa"] }]];
   function withExampleRules(states) {
     const changed = [];
     const next = states.map((s) => {
@@ -283,7 +282,18 @@
     return { width: round(total), height: round(height), nodes, edges: drawn };
   }
 
-  const api = { ANY_OPEN, ASSIGNEE_FIELDS, LABEL_CHAR, guardWords, ruleWords, withExampleRules, finals, expand, labelLines, layout };
+  // REQ-059: diagram and delivery fields share one serializable configuration.
+  function toConfiguration(draft) {
+    const ids = new Map(draft.states.filter((s) => s._key).map((s) => [s._key, s.id]));
+    const id = (value) => ids.get(value) ?? value;
+    return {
+      states: draft.states.map(({ _key, ...state }) => structuredClone(state)),
+      transitions: draft.transitions.map((t) => ({ ...structuredClone(t), from: id(t.from), to: id(t.to) })),
+      delivery: (draft.delivery ?? []).map((step) => ({ ...structuredClone(step), state: id(step.state) })),
+    };
+  }
+
+  const api = { toConfiguration, ANY_OPEN, ASSIGNEE_FIELDS, LABEL_CHAR, guardWords, ruleWords, withExampleRules, finals, expand, labelLines, layout };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Workflow = api;
 })(globalThis);

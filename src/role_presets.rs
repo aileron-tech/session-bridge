@@ -30,7 +30,23 @@ pub const REVIEWER_PROMPT: &str = r#"Independent Code Review
 Principle: The reviewer gives an independent second reading; the coordinator decides what ships."#;
 
 /// The preset roles, by name.
-pub const PRESETS: [(&str, &str); 2] = [
+pub const PRESETS: [(&str, &str); 6] = [
+    (
+        "clarify",
+        "Clarify the assigned issue's goal, scope, context and verification before implementation. Coordinate with the project manager; preserve the project's configured workflow.",
+    ),
+    (
+        "developer",
+        "Implement the assigned issue, verify affected behavior and report evidence. Follow the project's configured workflow and preserve other work.",
+    ),
+    (
+        "qa",
+        "Verify the assigned issue against its acceptance criteria and report evidence and failures independently.",
+    ),
+    (
+        "project-manager",
+        "Prioritize and assign issues under the project's configured workflow and active release. Preserve history and report current status.",
+    ),
     ("researcher", RESEARCHER_PROMPT),
     ("reviewer", REVIEWER_PROMPT),
 ];

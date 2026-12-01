@@ -185,6 +185,7 @@ fn allowed(request: &Request) -> bool {
             | Request::Workflow { .. }
             | Request::WorkflowCheck { .. }
             | Request::UserSaveWorkflow { .. }
+            | Request::UserUpdatePlaybook { .. }
             | Request::UserSetProjectGoal { .. }
             | Request::Requirements { .. }
             | Request::Requirement { .. }
@@ -392,7 +393,7 @@ async fn call(State(page): State<Page>, headers: HeaderMap, body: Bytes) -> Resp
         Ok(value) => value,
         Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     };
-    let request: Request = match serde_json::from_value(value.clone()) {
+    let request: Request = match crate::phone::replay::decode_request(&value) {
         Ok(request) => request,
         Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     };
@@ -463,7 +464,11 @@ mod tests {
     #[test]
     fn finds_unknown_spawn_fields() {
         let raw = serde_json::json!({"method": "spawn", "project": "/w", "role": "qa", "bogus": 1});
-        let request: Request = serde_json::from_value(raw.clone()).unwrap();
+        // REQ-060: strict request decoding rejects extras before dispatch.
+        assert!(serde_json::from_value::<Request>(raw.clone()).is_err());
+        let mut valid = raw.clone();
+        valid.as_object_mut().unwrap().remove("bogus");
+        let request: Request = serde_json::from_value(valid).unwrap();
         assert_eq!(crate::protocol::unknown_fields(&raw, &request), ["bogus"]);
         let raw = serde_json::json!({"method": "spawn", "project": "/w", "agent": "claude",
             "role": "qa", "model": "opus", "effort": "max", "note": null});
@@ -640,14 +645,14 @@ mod tests {
         }));
     }
 
-    /* REQ-043: A-1: the page reads the Issues tab's List. */
+    /* REQ-060: the assigned Issues list retains admin-only page access. */
     #[test]
     fn allows_the_issue_list() {
         assert!(allowed(&Request::IssueRows {
             project: std::path::PathBuf::from("/w/shop"),
             query: Some("cart".into()),
             state: vec!["qa".into()],
-            owner: Some("-".into()),
+            assigned: Some("-".into()),
             requirement: None,
             release: None,
             sort: None,

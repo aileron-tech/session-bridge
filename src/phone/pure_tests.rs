@@ -407,3 +407,36 @@ fn limited_phone_signs_in_without_starving() {
     assert!(fixed <= 10, "signed in after {fixed} s");
     assert!(sign_in_after(false, false).is_some());
 }
+
+/* REQ-060: HTTP replay metadata stays outside strict command decoding;
+REQ-036: the unchanged raw body retains the id and body-mismatch digest. */
+#[test]
+fn strict_send_decoding_preserves_replay_metadata() {
+    use super::replay::decode_request;
+    let id = uuid::Uuid::new_v4();
+    let raw = serde_json::json!({"method":"user_send","session_id":"claude:x",
+        "message":"hello","client_id":id.to_string(),"attachments":[]});
+    let original = raw.clone();
+    assert!(decode_request(&raw).is_ok());
+    assert_eq!(raw, original);
+    assert_eq!(client_id(&raw), Some(id));
+    let mut forged = raw.clone();
+    forged["attached"] = serde_json::json!([]);
+    assert!(decode_request(&forged).is_err());
+    let channel = serde_json::json!({"method":"channel_send","project":"mono",
+        "message":"hello","client_id":id.to_string()});
+    assert!(decode_request(&channel).is_ok());
+    for valid in [
+        serde_json::json!({"method":"create_issue","sender":"claude:x","title":"task","assigned":"claude:y"}),
+        serde_json::json!({"method":"update_issue","sender":"claude:x","number":1,"assigned":"claude:y"}),
+    ] {
+        assert!(decode_request(&valid).is_ok());
+        for key in ["owner", "reviewer", "qa_owner"] {
+            let mut legacy = valid.clone();
+            legacy[key] = serde_json::json!("old");
+            assert!(decode_request(&legacy).is_err());
+            legacy.as_object_mut().unwrap().remove("assigned");
+            assert!(decode_request(&legacy).is_err());
+        }
+    }
+}

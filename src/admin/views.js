@@ -27,9 +27,9 @@
   const STATUS = ["draft", "approved", "deprecated"];
 
   // Which tab each filter applies to (C-2); absent means both.
-  const ONLY = { state: "issues", lane: "requirements", status: "requirements", level: "requirements", gap: "requirements", mode: "requirements" };
-  const KEYS = ["project", "view", "mode", "q", "state", "lane", "owner", "requirement", "issue", "release", "status", "level", "gap", "sort", "sel"];
-  const FILTERS = ["state", "lane", "owner", "requirement", "issue", "release", "status", "level", "gap"];
+  const ONLY = { state: "issues", assigned: "issues", owner: "requirements", lane: "requirements", status: "requirements", level: "requirements", gap: "requirements", mode: "requirements" };
+  const KEYS = ["project", "view", "mode", "q", "state", "lane", "assigned", "owner", "requirement", "issue", "release", "status", "level", "gap", "sort", "sel"];
+  const FILTERS = ["state", "lane", "assigned", "owner", "requirement", "issue", "release", "status", "level", "gap"];
   const LISTS = new Set(["state", "lane", "issue", "status"]);
 
   /** A state with nothing set, for `tab`. */
@@ -40,7 +40,7 @@
       view: null,
       mode: null,
       q: null,
-      filters: { state: [], lane: [], owner: null, requirement: null, issue: [], release: null, status: [], level: null, gap: null },
+      filters: { state: [], lane: [], assigned: null, owner: null, requirement: null, issue: [], release: null, status: [], level: null, gap: null },
       sort: null,
       sel: null,
     };
@@ -57,6 +57,7 @@
       case "q": return value.length <= 200 && !/[\u0000-\u001f]/.test(value);
       case "state": case "lane": return ID.test(value);
       case "owner": return value === "-" || NAME.test(value);
+      case "assigned": return value === "-" || /^[A-Za-z0-9._:-]{1,256}$/.test(value);
       case "requirement": return REQ.test(value);
       case "issue": return value === "-" || NUMBER.test(value);
       case "release": return value === "-" || VERSION.test(value);
@@ -594,9 +595,19 @@
     return button;
   }
 
+  /** A current assignment resolves only by exact identity in this project. */
+  function assignedSession(sessions, project, assigned) {
+    return sessions.find((s) => s.session_id === assigned && !s.host && s.cwd === project) ?? null;
+  }
+
+  function issueMatches(issue, assigned, release) {
+    return (!assigned || (assigned === "-" ? !issue.assigned : issue.assigned === assigned))
+      && (!release || (release === "-" ? !issue.release : issue.release === release));
+  }
+
   const api = {
     KEYS, emptyState, parseHash, formatHash, go, onState, restoreScroll, openedByLink,
-    sortRows, label, relative, whoText,
+    sortRows, label, relative, whoText, assignedSession, issueMatches,
     switcher, filterBar, table, board, card, detail, issueLink, reqLink,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;

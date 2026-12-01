@@ -187,27 +187,35 @@ describe("sizes from text", () => {
 /* REQ-048: A-1 AC-21: the rules of a state as the board and the graph say
 them, and the example preset (D-9) the editor offers. */
 describe("assignment rules", () => {
+  /* REQ-060: Workflow choices and example rules use the single current assignee. */
+  test("offers only the current assigned field", () => {
+    expect(W.ASSIGNEE_FIELDS).toEqual([["assigned", "Assigned"]]);
+    const { states: next } = W.withExampleRules([state("in-progress"), state("review"), state("qa")]);
+    expect(next.flatMap((s: { rules: { field: string }[] }) => s.rules.map((r) => r.field))).toEqual(["assigned", "assigned", "assigned"]);
+  });
   test("say each field with its roles, or alone for any session", () => {
     expect(W.ruleWords([{ field: "owner", roles: [] }, { field: "reviewer", roles: ["reviewer", "architect"] }, { field: "qa_owner", roles: ["qa"] }]))
       .toEqual(["owner", "reviewer: reviewer or architect", "qa_owner: qa"]);
     expect(W.ruleWords(undefined)).toEqual([]);
   });
 
-  test("the example sets its three rules, keeps others, skips the start and missing states", () => {
-    const states = [state("defined", { start: true }), state("in-progress", { rules: [{ field: "reviewer", roles: ["lead"] }] }), state("review"), state("done")];
+  /* REQ-060: The example replaces the current assignee rule and skips the start and missing states. */
+  test("the example sets its three rules and skips the start and missing states", () => {
+    const states = [state("defined", { start: true }), state("in-progress", { rules: [{ field: "assigned", roles: ["lead"] }] }), state("review"), state("done")];
     const { states: next, changed } = W.withExampleRules(states);
     expect(changed).toEqual(["in-progress", "review"]);
     expect(next[0]).toBe(states[0]);
-    expect(next[1].rules).toEqual([{ field: "reviewer", roles: ["lead"] }, { field: "owner", roles: [] }]);
-    expect(next[2].rules).toEqual([{ field: "reviewer", roles: ["reviewer", "architect"] }]);
+    expect(next[1].rules).toEqual([{ field: "assigned", roles: ["developer"] }]);
+    expect(next[2].rules).toEqual([{ field: "assigned", roles: ["reviewer", "architect"] }]);
     expect(next[3]).toBe(states[3]);
     // The input is never changed.
     expect(states[2].rules).toBeUndefined();
   });
 
+  /* REQ-060: The example replaces the existing current assignee rule. */
   test("the example replaces a rule for the same field", () => {
-    const { states: next } = W.withExampleRules([state("qa", { rules: [{ field: "qa_owner", roles: [] }] })]);
-    expect(next[0].rules).toEqual([{ field: "qa_owner", roles: ["qa"] }]);
+    const { states: next } = W.withExampleRules([state("qa", { rules: [{ field: "assigned", roles: [] }] })]);
+    expect(next[0].rules).toEqual([{ field: "assigned", roles: ["qa"] }]);
   });
 
   test("the layout carries each node's rules and release mark", () => {

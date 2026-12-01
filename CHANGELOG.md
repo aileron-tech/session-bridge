@@ -5,8 +5,67 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ## Unreleased
 
+### Changes
+
 ### Fixes
 
+## 0.8.0 - 2026-12-01
+
+### Changes
+
+- Codex enables live web search by default. For sessions you start or restart
+  from the admin page, the approval default is now Never with the configured
+  sandbox. Explicit Run choices take precedence, including On request imported
+  from a Codex shell alias. Agent and command-line starts keep their native
+  approvals.
+
+- Launched sessions proceed with already-authorized work without another
+  procedural confirmation. The built-in root prompt drops routine resource
+  preflights and session-maintenance requirements; native Run settings stay
+  under your existing choices.
+
+- Never kill root: the bridge no longer closes or restarts the session that
+  holds root, from the admin page, `session-bridge close`, or another session's
+  `close_session`; each says "<name> holds root; the bridge does not close or
+  restart it". The Projects tab and the conversation header show no Close or
+  Restart for it, `list_sessions` marks it with `holds_root`, and the bridge's
+  instructions tell agents never to end its process. To end it, give the
+  session another role first, or close it in its own terminal.
+- Use one current assignee and release per issue. Phase roles and the active
+  release control execution; future-release assignments remain queued without
+  occupying WIP, while upgrades retain assignment history and a recovery copy.
+  Unresolved historical names remain readable and unassigned during upgrades.
+  Assigned clarification work counts toward the active work limit, including
+  when an issue is created; explicit non-WIP queues remain exempt.
+  Admin and phone sends retain client replay IDs alongside strict issue inputs.
+  Review independence follows the current verified developer attempt while
+  preserving earlier authorship and unresolved legacy evidence. Retrying failed
+  work retains the authors of other passed steps for independent review.
+
+- Configure project teamwork workflows with a user-run skill helper, and offer
+  default pipeline roles on a new installation.
+
+- Filter the issue board and list by release and current assignee, with the
+  selected filters restored when you reopen the view. Choose a live session
+  by name and role when moving an issue to its next phase.
+
+- Configure project delivery workflows with editable SVG blocks and persisted
+  issue playbooks. Independent checks keep moving after a failure; handoffs go
+  only to the assigned agent, with revision-bound evidence and restart recovery.
+  Automatic recovery notices identify the bridge as their author, not the user,
+  and appear in the correct project channel without a filesystem path label;
+  the notification identity cannot be used as a caller to read channels or list sessions.
+
+### Fixes
+
+- Keep Issues List titles readable beside an open issue, with horizontal scrolling for the remaining columns and a detail pane that leaves room for the list on narrower windows.
+- A Codex session the bridge starts on your Codex app server, by you or by
+  an agent, carries the name the start returned and acts in its role, root
+  included, from its first request. Two starts in one folder get their own
+  names and roles. Closing or restarting it ends only its own terminal
+  client, never the shared app server or other sessions. If the app server
+  cannot create the session's conversation, the start fails with the reason
+  in its window.
 - Starting a session on macOS no longer brings Terminal or iTerm2 to the
   front: the new window or tab opens while you keep working where you were,
   and in iTerm2 the tab you were looking at stays selected. One exception:

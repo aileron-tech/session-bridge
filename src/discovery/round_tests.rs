@@ -238,3 +238,29 @@ fn a_failed_part_keeps_the_latest_sessions_taken_in() {
     assert!(matches!(untaken.codex, Part::Unknown { .. }), "{untaken:?}");
     assert_eq!(ids(&untaken.sessions()), ids(&[claude(2, 20)]));
 }
+
+/* REQ-015: #82 B-5 (S7 r2): an agent's part counts as scanned only when it
+was read this round; a part kept from the last round after a failed read,
+or unknown, does not. */
+#[test]
+fn only_a_read_part_is_scanned() {
+    let read = Round {
+        codex: Part::Read(vec![codex(1, 10)]),
+        claude: Part::Kept {
+            sessions: vec![claude(2, 20)],
+            why: "denied".into(),
+        },
+    };
+    assert!(read.scanned(&Provider::Codex));
+    assert!(!read.scanned(&Provider::Claude));
+    assert!(read.read(&Provider::Claude), "kept is still known");
+    let unknown = Round {
+        codex: Part::Unknown {
+            why: "denied".into(),
+        },
+        claude: Part::Read(Vec::new()),
+    };
+    assert!(!unknown.scanned(&Provider::Codex));
+    assert!(unknown.scanned(&Provider::Claude));
+    assert!(!unknown.scanned(&Provider::User));
+}

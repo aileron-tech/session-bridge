@@ -210,6 +210,16 @@ fn wait_for_lock(budget: Duration) -> impl FnMut(i32) -> bool + Send + 'static {
 /// all missing ones in one transaction. A newer schema or an unreadable
 /// file is refused and never written to.
 pub fn open_db(path: &Path, migrations: &[&str]) -> Result<Connection, StoreError> {
+    open_db_with(path, migrations, |_, _| Ok(()), |_, _| Ok(()))
+}
+
+/// Runs data conversion inside the same transaction as schema upgrades.
+pub fn open_db_with(
+    path: &Path,
+    migrations: &[&str],
+    before: impl FnOnce(&Connection, i64) -> Result<(), StoreError>,
+    migrate: impl FnOnce(&Connection, i64) -> Result<(), StoreError>,
+) -> Result<Connection, StoreError> {
     let file = file_name(path);
     let unreadable = |reason: String| StoreError::Unreadable {
         file: file.clone(),
@@ -247,6 +257,7 @@ pub fn open_db(path: &Path, migrations: &[&str]) -> Result<Connection, StoreErro
     db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;")
         .map_err(|e| sql_error(&file, &e))?;
     if found < ours {
+        before(&db, found)?;
         // Foreign keys are off while migrating, so a step may rebuild a
         // table others reference (SQLite's ALTER TABLE procedure); the
         // pragma cannot change inside a transaction. `foreign_key_check`
@@ -262,13 +273,15 @@ pub fn open_db(path: &Path, migrations: &[&str]) -> Result<Connection, StoreErro
         batch.push_str(&format!("PRAGMA user_version = {ours};"));
         let migrated = db
             .execute_batch(&batch)
+            .map_err(|e| sql_error(&file, &e))
+            .and_then(|()| migrate(&db, found))
             .and_then(|()| {
                 db.query_row("PRAGMA foreign_key_check", [], |row| {
                     row.get::<_, String>(0)
                 })
                 .optional()
+                .map_err(|e| sql_error(&file, &e))
             })
-            .map_err(|e| sql_error(&file, &e))
             .and_then(|broken| match broken {
                 Some(table) => Err(unreadable(format!(
                     "migration left a broken reference in {table}"

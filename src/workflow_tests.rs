@@ -27,6 +27,7 @@ fn edge(from: &str, to: &str) -> Transition {
 /// todo (start) -> doing -> done (final).
 fn small() -> Workflow {
     Workflow {
+        delivery: Vec::new(),
         states: vec![
             state("todo", true, true),
             state("doing", false, true),
@@ -47,12 +48,12 @@ fn texts(problems: &[Problem]) -> Vec<String> {
     problems.iter().map(|p| p.text.clone()).collect()
 }
 
-/* REQ-048: AC-1: the default workflow is valid and its moves and guards
+/* REQ-060: the assigned default workflow is valid and its moves and guards
 are REQ-043's table, each in board order. */
 #[test]
 fn the_default_is_req_043s_table() {
     let wf = default_workflow();
-    assert_eq!(validate(&wf, &|_| false), Checked::default());
+    assert_eq!(validate(&wf, &any_role), Checked::default());
     let ids: Vec<&str> = wf.states.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(
         ids,
@@ -257,6 +258,7 @@ do not hide an unreachable one, and warnings come beside errors. */
 #[test]
 fn a_structural_error_hides_no_other() {
     let wf = Workflow {
+        delivery: Vec::new(),
         states: vec![
             state("a", true, true),
             state("l1", false, true),
@@ -302,6 +304,7 @@ fn a_structural_error_hides_no_other() {
     assert_eq!(checked, found);
 
     let two = Workflow {
+        delivery: Vec::new(),
         states: vec![
             state("a", true, true),
             state("b", true, true),
@@ -378,6 +381,7 @@ fn arb_workflow() -> impl Strategy<Value = Workflow> {
         ),
     )
         .prop_map(move |(states, edges)| Workflow {
+            delivery: Vec::new(),
             states: states
                 .iter()
                 .map(|&(i, start, open)| state(ids[i], start, open))

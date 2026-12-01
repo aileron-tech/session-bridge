@@ -19,11 +19,17 @@ const RESTART_WINDOW_MS = 120_000;
 // The listing's status for a restart that did not come back (REQ-049 M-2).
 const RESTART_LOST = "did not come back";
 
+/** Whether the listing marks `session` as holding root (REQ-057): the page
+ * offers neither Close nor Restart for it. */
+function holdsRoot(session) {
+  return session?.restart?.holds_root === true;
+}
+
 /** What the session view offers (REQ-049 P-1): null when it says nothing
- * (an older bridge, the user, another laptop's session), else
- * { ok } or { ok: false, reason }. */
+ * (an older bridge, the user, another laptop's session, the session that
+ * holds root), else { ok } or { ok: false, reason }. */
 function restartOffer(session) {
-  if (!session || session.host || session.agent === "user" || !session.restart) return null;
+  if (!session || session.host || session.agent === "user" || !session.restart || holdsRoot(session)) return null;
   if (session.status === "restarting") return { ok: false, reason: `${session.name} is restarting.` };
   return session.restart.ok ? { ok: true } : { ok: false, reason: String(session.restart.refused ?? "") };
 }

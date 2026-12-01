@@ -1,5 +1,4 @@
-//! REQ-043 A-2 on a real `issues.db`: the WIP limit refuses a change with
-//! nothing written, for a session and for the user; the project goal.
+//! REQ-060 on real issues.db: single-assignment, release-scoped WIP and atomic refusals.
 use super::*;
 use crate::workflow::{Guard, Source, StateDef, Transition, states::*};
 
@@ -38,33 +37,87 @@ fn go(state: &str) -> Move {
 fn developer() -> Mover {
     Mover::new(Who::Session(DEV.into()), vec!["developer".into()])
 }
-/// Issues 1..=n in `defined`, each owned by `owner`.
-fn store_with(dir: &Path, owner: &str, n: u32) -> IssueStore {
+fn ruleless() -> Workflow {
+    let mut workflow = default_workflow();
+    for state in &mut workflow.states {
+        state.rules.clear();
+        // REQ-060: this custom workflow queues assignments until work starts.
+        if state.start {
+            state.wip = false;
+        }
+    }
+    workflow
+}
+fn store_with(dir: &Path, assigned: &str, n: u32) -> IssueStore {
+    store_with_workflow(dir, assigned, n, ruleless())
+}
+/* REQ-060: WIP fixtures use an explicit custom workflow and release without changing default policy or ordinary IDs. */
+fn store_with_workflow(dir: &Path, assigned: &str, n: u32, workflow: Workflow) -> IssueStore {
     let mut store = IssueStore::open(dir).unwrap();
-    let live = |name: &str| roster().is_live(name);
+    store
+        .save_workflow(0, workflow, &BTreeMap::new(), 0, &|_| true)
+        .unwrap();
+    let card = fields::create(
+        0,
+        NewIssue {
+            title: "Current release".into(),
+            kind: Kind::Release,
+            version: Some(Version::parse("0.8.0").unwrap()),
+            ..NewIssue::default()
+        },
+        &ReleaseState::Planning.id(),
+        Who::User,
+        0,
+        &Context {
+            exists: &|_| false,
+            live: &|_| true,
+        },
+    )
+    .unwrap();
+    IssueStore::write(&store.db, &card, None).unwrap();
     for i in 1..=n {
         let new = NewIssue {
             title: format!("Task {i}"),
             criteria: vec!["works".into()],
-            owner: Some(owner.into()),
+            assigned: Some(assigned.into()),
+            release: Some(Version::parse("0.8.0").unwrap()),
             ..NewIssue::default()
         };
-        store.create(new, Who::User, u64::from(i), &live).unwrap();
+        let issue = store
+            .create_in(new, Who::User, u64::from(i), &roster())
+            .unwrap();
+        assert_eq!(issue.number, i);
     }
     store
 }
-fn reviewer(name: &str) -> Edit {
+fn assign(name: &str) -> Edit {
     Edit {
-        reviewer: Some(Some(name.into())),
+        assigned: Some(Some(name.into())),
         note: "assign".into(),
         ..Edit::default()
     }
 }
+fn handoff(
+    store: &mut IssueStore,
+    number: u32,
+    change: Move,
+    assigned: Option<&str>,
+    at: u64,
+) -> Result<Issue, Refusal> {
+    let before = store.get(number).unwrap();
+    store.user_move_in(
+        number,
+        change,
+        at,
+        before.version(),
+        &fields::Assignees {
+            assigned: Some(assigned.map(str::to_owned)),
+        },
+        &roster(),
+    )
+}
 
-/* REQ-043: AC-47 a session's move of its queued issue into in-progress
-while it owns one in fix is refused naming that issue, and assigning a
-reviewer of a second issue in review is refused the same way; nothing is
-written. */
+/* REQ-060: a second current-release hold is refused atomically; an explicit handoff releases the developer. */
 #[test]
 fn refuses_a_second_active_issue_and_writes_nothing() {
     let dir = folder();
@@ -84,22 +137,14 @@ fn refuses_a_second_active_issue_and_writes_nothing() {
     );
     let second = store.get(2).unwrap();
     assert_eq!((second.state.as_str(), second.history.len()), (DEFINED, 1));
-
-    // #1 goes to review with the reviewer: now it waits on the reviewer,
-    // and the developer may start #2 (D-B6).
-    store.edit_in(1, reviewer(REV), Who::User, 12, &r).unwrap();
-    store
-        .move_issue_in(1, go(REVIEW), developer(), 13, None, &r)
-        .unwrap();
+    handoff(&mut store, 1, go(REVIEW), Some(REV), 13).unwrap();
     store
         .move_issue_in(2, go(IN_PROGRESS), developer(), 14, None, &r)
         .unwrap();
-    store
-        .move_issue_in(2, go(REVIEW), developer(), 15, None, &r)
-        .unwrap();
+    handoff(&mut store, 2, go(REVIEW), None, 15).unwrap();
     let before = store.get(2).unwrap();
     let refused = store
-        .edit_in(2, reviewer(REV), Who::Session(PM.into()), 16, &r)
+        .edit_in(2, assign(REV), Who::Session(PM.into()), 16, &r)
         .unwrap_err();
     assert!(
         refused
@@ -110,8 +155,7 @@ fn refuses_a_second_active_issue_and_writes_nothing() {
     assert_eq!(store.get(2).unwrap(), before, "nothing written");
 }
 
-/* REQ-043: AC-48 the user's page move is refused the same way, with
-its assignees not written either (D-B8). */
+/* REQ-060: a refused atomic page handoff writes neither its new assigned value nor its move. */
 #[test]
 fn refuses_the_user_the_same_way() {
     let dir = folder();
@@ -120,14 +164,9 @@ fn refuses_the_user_the_same_way() {
     store
         .move_issue_in(1, go(IN_PROGRESS), Mover::User, 10, None, &r)
         .unwrap();
+    store.edit_in(2, assign(REV), Who::User, 10, &r).unwrap();
     let before = store.get(2).unwrap();
-    let assign = fields::Assignees {
-        reviewer: Some(Some(REV.into())),
-        ..fields::Assignees::default()
-    };
-    let refused = store
-        .user_move_in(2, go(IN_PROGRESS), 11, before.version(), &assign, &r)
-        .unwrap_err();
+    let refused = handoff(&mut store, 2, go(IN_PROGRESS), Some(DEV), 11).unwrap_err();
     assert!(
         refused.to_string().contains("already works on #1"),
         "{refused}"
@@ -135,7 +174,7 @@ fn refuses_the_user_the_same_way() {
     assert_eq!(store.get(2).unwrap(), before);
 }
 
-/* REQ-043: AC-47 a project-manager session is not limited. */
+/* REQ-060: the existing coordinator WIP exemption is preserved under an explicit custom workflow. */
 #[test]
 fn does_not_limit_the_project_manager() {
     let dir = folder();
@@ -147,7 +186,6 @@ fn does_not_limit_the_project_manager() {
             .unwrap();
     }
 }
-
 /* REQ-043: AC-50, AC-52 the project goal is set trimmed, read back,
 replaced and cleared; empty or over 200 characters is refused naming the
 field, with the stored goal kept; markup is kept as text. */
@@ -177,33 +215,32 @@ fn sets_and_clears_the_project_goal() {
     assert_eq!(again.goal().unwrap(), None);
 }
 
-/* REQ-043: AC-49 (D-B12) on the store: the reviewer's NOT PASS move returns
-an issue to its owner, who already works on another, and is not refused; the
-owner then holds two (WIP 2) with the returned fix current, and its next
-start is refused. */
+/* REQ-060: an atomic NOT PASS return to the historical developer preserves visible excess and still refuses a third start. */
 #[test]
 fn a_not_pass_verdict_returns_the_fix_past_the_limit() {
     let dir = folder();
     let mut store = store_with(dir.path(), DEV, 3);
     let r = roster();
-    let reviewer_moves = Mover::new(Who::Session(REV.into()), vec!["reviewer".into()]);
-    store.edit_in(1, reviewer(REV), Who::User, 9, &r).unwrap();
-    for to in [IN_PROGRESS, REVIEW] {
-        store
-            .move_issue_in(1, go(to), developer(), 10, None, &r)
-            .unwrap();
-    }
+    store
+        .move_issue_in(1, go(IN_PROGRESS), developer(), 10, None, &r)
+        .unwrap();
+    handoff(&mut store, 1, go(REVIEW), Some(REV), 10).unwrap();
     store
         .move_issue_in(2, go(IN_PROGRESS), developer(), 11, None, &r)
         .unwrap();
-    let verdict = Move {
-        result: Some(Verdict::NotPass),
-        ..go(FIX)
-    };
-    let returned = store
-        .move_issue_in(1, verdict, reviewer_moves, 12, None, &r)
-        .unwrap();
+    let returned = handoff(
+        &mut store,
+        1,
+        Move {
+            result: Some(Verdict::NotPass),
+            ..go(FIX)
+        },
+        Some(DEV),
+        12,
+    )
+    .unwrap();
     assert_eq!(returned.state.as_str(), FIX);
+    assert_eq!(returned.assigned.as_deref(), Some(DEV));
     let all = store.all().unwrap();
     let workflow = store.workflow().unwrap();
     let on = working::working_on(&workflow, &all, DEV, None).unwrap();
@@ -217,16 +254,11 @@ fn a_not_pass_verdict_returns_the_fix_past_the_limit() {
     );
 }
 
-/* REQ-043: AC-49 (D-B12) a workflow save that moves the issues of a removed
-state into an active state of their owner is not refused; the excess shows
-as WIP 2. */
+/* REQ-060: an explicit workflow remap retains current assignment and exposes existing excess instead of losing work. */
 #[test]
 fn a_workflow_remap_may_exceed_the_limit_visibly() {
     let dir = folder();
-    let mut store = store_with(dir.path(), DEV, 2);
-    let r = roster();
-    // A parked state that does not count (wip: false).
-    let mut parked = crate::workflow::default_workflow();
+    let mut parked = ruleless();
     parked.states.insert(
         2,
         StateDef {
@@ -246,9 +278,8 @@ fn a_workflow_remap_may_exceed_the_limit_visibly() {
             guard: Guard::default(),
         });
     }
-    store
-        .save_workflow(0, parked, &BTreeMap::new(), 5, &|_| true)
-        .unwrap();
+    let mut store = store_with_workflow(dir.path(), DEV, 2, parked);
+    let r = roster();
     store
         .move_issue_in(2, go(IN_PROGRESS), developer(), 6, None, &r)
         .unwrap();
@@ -260,7 +291,7 @@ fn a_workflow_remap_may_exceed_the_limit_visibly() {
         .unwrap();
     let moves = BTreeMap::from([(st("parked"), st(FIX))]);
     store
-        .save_workflow(1, crate::workflow::default_workflow(), &moves, 9, &|_| true)
+        .save_workflow(1, ruleless(), &moves, 9, &|_| true)
         .unwrap();
     assert_eq!(store.get(2).unwrap().state.as_str(), FIX);
     let all = store.all().unwrap();
@@ -269,4 +300,72 @@ fn a_workflow_remap_may_exceed_the_limit_visibly() {
         working::working_on(&workflow, &all, DEV, None).unwrap().wip,
         2
     );
+}
+
+/* REQ-060: a persisted future-release reviewer remains assigned while current-release assignment succeeds once. */
+#[test]
+fn future_review_does_not_occupy_current_release_wip() {
+    let dir = folder();
+    let mut store = store_with(dir.path(), DEV, 3);
+    let r = roster();
+    store
+        .create_in(
+            NewIssue {
+                title: "Future release".into(),
+                kind: Kind::Release,
+                version: Some(Version::parse("0.9.0").unwrap()),
+                priority: Some(100),
+                ..NewIssue::default()
+            },
+            Who::User,
+            5,
+            &r,
+        )
+        .unwrap();
+    store
+        .move_issue_in(1, go(IN_PROGRESS), developer(), 10, None, &r)
+        .unwrap();
+    handoff(&mut store, 1, go(REVIEW), Some(REV), 11).unwrap();
+    let future = store
+        .edit_in(
+            1,
+            Edit {
+                release: Some(Some(Version::parse("0.9.0").unwrap())),
+                note: "Queue for future release without clearing assignment".into(),
+                ..Edit::default()
+            },
+            Who::User,
+            12,
+            &r,
+        )
+        .unwrap();
+    let history = future.history.clone();
+    store
+        .move_issue_in(2, go(IN_PROGRESS), developer(), 13, None, &r)
+        .unwrap();
+    handoff(&mut store, 2, go(REVIEW), None, 14).unwrap();
+    store
+        .edit_in(2, assign(REV), Who::Session(PM.into()), 15, &r)
+        .unwrap();
+    store
+        .move_issue_in(3, go(IN_PROGRESS), developer(), 16, None, &r)
+        .unwrap();
+    handoff(&mut store, 3, go(REVIEW), None, 17).unwrap();
+    let before = store.get(3).unwrap();
+    assert!(
+        store
+            .edit_in(3, assign(REV), Who::Session(PM.into()), 18, &r)
+            .unwrap_err()
+            .to_string()
+            .contains("already works on #2")
+    );
+    assert_eq!(store.get(3).unwrap(), before);
+    drop(store);
+    let store = IssueStore::open(dir.path()).unwrap();
+    let future = store.get(1).unwrap();
+    assert_eq!(future.assigned.as_deref(), Some(REV));
+    assert_eq!(future.history, history);
+    let on =
+        working::working_on(&store.workflow().unwrap(), &store.all().unwrap(), REV, None).unwrap();
+    assert_eq!((on.number, on.wip, on.others), (2, 1, 1));
 }

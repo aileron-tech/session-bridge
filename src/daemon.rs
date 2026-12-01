@@ -37,6 +37,7 @@ use uuid::Uuid;
 
 mod attachments;
 mod channel;
+mod delivery;
 mod editing;
 mod issues;
 mod kickoff;
@@ -92,6 +93,13 @@ impl Config {
 }
 type ListResult = Result<(Reply, Option<String>)>;
 enum Event {
+    /// Generated inside the delivery owner; no serialized request exposes this origin.
+    PipelineNotification {
+        project: PathBuf,
+        target: String,
+        message: String,
+        reply: oneshot::Sender<Reply>,
+    },
     Rpc(Box<Request>, oneshot::Sender<Reply>),
     Peer(Route, Box<PeerFrame>),
     /// Local listing and the project scope it resolved.
@@ -133,6 +141,11 @@ enum Event {
         /// The process being ended.
         pid: u32,
         until: Option<u64>,
+    },
+    /// The bridge closed the session (#82 B-5): it leaves the live set at
+    /// once, so delivery, wake and steer treat it as ended.
+    Closed {
+        session_id: String,
     },
     /// An edit of the user's messages (REQ-046), in one or two passes.
     Edit {
@@ -201,6 +214,9 @@ pub struct Control {
     user: SessionId,
     /// Codex's home, whose queue shows what waits for a Codex thread (REQ-032).
     codex_home: PathBuf,
+    /// The Codex program sessions are started with; a session's own client
+    /// is recognised by it (#82).
+    codex: PathBuf,
     /// Reads host and process usage (REQ-029), shared with the LAN service.
     usage: Sampler,
     /// The last discovered local sessions, published by the event loop.
@@ -256,6 +272,7 @@ impl Control {
             Request::Workflow { .. }
                 | Request::WorkflowCheck { .. }
                 | Request::UserSaveWorkflow { .. }
+                | Request::UserUpdatePlaybook { .. }
         ) {
             return Reply::Error {
                 message: "Only the admin page reads, checks and saves a workflow".into(),
@@ -859,6 +876,7 @@ impl Control {
             | Request::Workflow { .. }
             | Request::WorkflowCheck { .. }
             | Request::UserSaveWorkflow { .. }
+            | Request::UserUpdatePlaybook { .. }
             | Request::UserSetProjectGoal { .. }) => self.issue_call(request).await?,
             request @ (Request::CreateRequirement { .. }
             | Request::UpdateRequirement { .. }
@@ -928,6 +946,15 @@ impl Control {
             self.events.send(Event::RemoteSeen(fresh.clone())).await?;
             sessions.extend(fresh);
             self.mark_working(&mut sessions).await;
+            // REQ-057 (N-4): the session that holds root is marked, so the
+            // page offers neither Close nor Restart for it.
+            let roots = self.root_holders(&sessions).await;
+            for s in sessions
+                .iter_mut()
+                .filter(|s| roots.contains(&s.session_id))
+            {
+                s.restart = Some(crate::spawn::launch::root_view(&s.name));
+            }
             Reply::Sessions {
                 sessions,
                 recent_messages,
@@ -1342,6 +1369,9 @@ struct Bridge {
     /// Restarts that did not come back within their window, by id: the
     /// name and when the window ended; listed for a while (REQ-049 M-2).
     restart_failed: BTreeMap<String, (String, u64)>,
+    /// Of those, the Codex sessions of the app server: away, out of the
+    /// live set while their thread stays loaded without a window (#82).
+    away_after_restart: BTreeSet<String>,
 }
 /// How long a starting daemon retries its lock (REQ-050): a client's check
 /// of the lock holds it for a moment, which must not stop the start it is
@@ -1580,6 +1610,7 @@ pub async fn run(config: Config) -> Result<()> {
         .into(),
         user: user.clone(),
         codex_home: config.sources.codex_home.clone(),
+        codex: config.codex.clone(),
         usage,
         live,
         remembered,
@@ -1596,6 +1627,7 @@ pub async fn run(config: Config) -> Result<()> {
     }
     tokio::spawn(control.clone().wake_codex_queues());
     tokio::spawn(control.clone().sweep_attachments());
+    tokio::spawn(control.clone().deliver_playbooks());
     if let Err(e) = control.sync_tunnels().await {
         eprintln!("SSH tunnels did not start: {e:#}");
     }
@@ -1617,6 +1649,11 @@ pub async fn run(config: Config) -> Result<()> {
     } else {
         BTreeMap::new()
     };
+    for session in known.values_mut() {
+        if session.agent == Provider::Bridge && session.host.is_none() {
+            session.project = discovery::project_name(&session.cwd);
+        }
+    }
     known.insert(user.to_string(), Session::user(&user));
     let mut bridge = Bridge {
         attachments: control.attachments.clone(),
@@ -1642,6 +1679,7 @@ pub async fn run(config: Config) -> Result<()> {
         launches,
         restarting: BTreeMap::new(),
         restart_failed: BTreeMap::new(),
+        away_after_restart: BTreeSet::new(),
         channel_index: Default::default(),
     };
     bridge.index_all();
@@ -1729,6 +1767,11 @@ pub async fn run(config: Config) -> Result<()> {
                 });
             },
             Some(event)=receiver.recv()=> match event {
+                Event::PipelineNotification { project, target, message, reply } => {
+                    let result = bridge.enqueue_pipeline(&project, &target, message).await
+                        .unwrap_or_else(|e| Reply::Error { message: format!("{e:#}") });
+                    if reply.send(result).is_err() { eprintln!("Pipeline notification response disconnected"); }
+                },
                 Event::Rpc(request,response)=>{
                     let reply=bridge.handle_request(*request).await.unwrap_or_else(|e|Reply::Error{message:format!("{e:#}")});
                     if response.send(reply).is_err(){eprintln!("Client disconnected before bridge response");}
@@ -1755,6 +1798,10 @@ pub async fn run(config: Config) -> Result<()> {
                 Event::Restarting{session_id,name,pid,until}=>match until {
                     Some(until)=>{bridge.restart_failed.remove(&session_id);bridge.restarting.insert(session_id,(name,until,pid));},
                     None=>{bridge.restarting.remove(&session_id);},
+                },
+                Event::Closed{session_id}=>{
+                    bridge.live.retain(|s|s.session_id!=session_id);
+                    bridge.live_sessions.send_replace(bridge.live.clone());
                 },
                 Event::Edit{op,items,text,codex,reply}=>{
                     if reply.send(bridge.edit(op,items,text,codex).await).is_err(){eprintln!("Page left before the edit's answer");}
@@ -1927,31 +1974,89 @@ impl Bridge {
                 .insert(session.session_id.clone(), remembered(session));
         }
         store::write_json(&self.config.data.join("sessions.json"), &self.known)?;
-        self.live = live.into_iter().filter(|s| !s.is_subagent()).collect();
-        overlay_codex_waiting(&mut self.live, &self.codex_waiting);
+        // Whether this round really read a session's agent: a failed read
+        // keeps the last sessions, which lack every session left out of the
+        // live set, so not finding a session there proves nothing (#82).
+        let scanned =
+            |id: &str| domain::SessionId::parse(id).is_ok_and(|s| round.scanned(&s.provider));
+        // A session the bridge closed stays out while its thread is
+        // discovered (#82 B-5, OQ-2).
+        let hidden = {
+            let discovered: BTreeSet<&str> = live.iter().map(|s| s.session_id.as_str()).collect();
+            self.hidden_closed(&discovered, &scanned)?
+        };
+        // Each discovered session's own process (#82, B-4), from every
+        // discovered session: a hidden or away one is never in self.live.
+        let now = now()?;
+        let (back, clients) = {
+            let launches = self
+                .launches
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Launch records are unavailable"))?;
+            let back: BTreeMap<String, Option<u32>> = live
+                .iter()
+                .map(|s| {
+                    let record = launches.sessions.get(&s.session_id);
+                    (
+                        s.session_id.clone(),
+                        crate::spawn::launch::back_pid(record, s.pid, s.client_pid),
+                    )
+                })
+                .collect();
+            let clients: BTreeSet<String> = launches
+                .sessions
+                .iter()
+                .filter(|(_, r)| r.client_pid.is_some())
+                .map(|(id, _)| id.clone())
+                .collect();
+            (back, clients)
+        };
         // A restarted session that is back, or whose window ended, is no
         // longer restarting; from then on REQ-038 applies (REQ-049 M-2).
-        let now = now()?;
-        let live: BTreeSet<(&str, u32)> = self
-            .live
-            .iter()
-            .map(|s| (s.session_id.as_str(), s.pid))
-            .collect();
         let failed = &mut self.restart_failed;
         self.restarting.retain(|id, (name, until, old)| {
-            // Back once listed under a process other than the one ended.
-            let back = live.iter().any(|(s, pid)| *s == id.as_str() && pid != old);
+            // Back once listed under a process other than the one ended: a
+            // Codex client of the app server under a new client (#82, B-4).
+            let back = back
+                .get(id)
+                .is_some_and(|pid| pid.is_some_and(|p| p != *old));
             if !back && *until <= now {
                 eprintln!("{name} did not come back from its restart within its window");
                 failed.insert(id.clone(), (name.clone(), now));
             }
             !back && *until > now
         });
-        // The page is told for a while, or until the session is live again.
+        // How long the page is told (launch::failed_kept): a Codex session of
+        // the app server until it is back or a real scan no longer finds its
+        // thread, never by time; any other until it is listed again, for a
+        // while.
         self.restart_failed.retain(|id, (_, at)| {
-            !live.iter().any(|(s, _)| *s == id.as_str())
-                && now < *at + crate::spawn::launch::FAILED_SHOWN_SECS
+            crate::spawn::launch::failed_kept(
+                clients.contains(id),
+                back.get(id).copied(),
+                scanned(id),
+                *at,
+                now,
+            )
         });
+        // A Codex session of the app server whose restart did not come back
+        // still has its thread loaded but no window: it is away, out of the
+        // live set, so delivery, wake and steer never start a turn there; its
+        // messages wait as pending (root's decision on #82 B-4).
+        self.away_after_restart = self
+            .restart_failed
+            .keys()
+            .filter(|id| clients.contains(*id))
+            .cloned()
+            .collect();
+        let away = &self.away_after_restart;
+        self.live = live
+            .into_iter()
+            .filter(|s| {
+                !s.is_subagent() && !hidden.contains(&s.session_id) && !away.contains(&s.session_id)
+            })
+            .collect();
+        overlay_codex_waiting(&mut self.live, &self.codex_waiting);
         // Before the refusal below, so it sees the agents read this round.
         self.discovered.take(&round);
         self.refuse_paused_for_ended()?;
@@ -1964,6 +2069,35 @@ impl Bridge {
         });
         self.native_peers.sync(&self.config, &self.live).await?;
         Ok(())
+    }
+    /// The sessions the bridge closed whose thread is still discovered
+    /// (#82 B-5); the close mark of a thread that a real scan no longer
+    /// found ends (never on a part kept after a failed read), and
+    /// launches.json is written then (a failed write is logged and kept in
+    /// memory, as for every launch record).
+    fn hidden_closed(
+        &self,
+        discovered: &BTreeSet<&str>,
+        scanned: &dyn Fn(&str) -> bool,
+    ) -> Result<BTreeSet<String>> {
+        let mut launches = self
+            .launches
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Launch records are unavailable"))?;
+        let (hidden, ended) = crate::spawn::launch::hidden_closed(&launches, discovered, scanned);
+        if !ended.is_empty() {
+            let mut next = launches.clone();
+            for id in &ended {
+                if let Some(record) = next.sessions.get_mut(id) {
+                    *record = crate::spawn::launch::marked_closed(record, None);
+                }
+            }
+            if let Err(e) = store::write_json(&self.config.data.join(LAUNCHES), &next) {
+                eprintln!("Writing {LAUNCHES} failed; kept in memory: {e:#}");
+            }
+            *launches = next;
+        }
+        Ok(hidden)
     }
     /// Gives started sessions their names (REQ-028).
     async fn name_sessions(&mut self, live: &mut [Session]) -> Result<()> {
@@ -2009,6 +2143,13 @@ impl Bridge {
             }
             *launches = next;
         }
+        // A Codex client of the app server is known by its own pid (#82).
+        for session in live.iter_mut() {
+            session.client_pid = crate::spawn::launch::live_client(
+                launches.sessions.get(&session.session_id),
+                discovery::is_alive,
+            );
+        }
         Ok(())
     }
     fn project_scope(
@@ -2043,6 +2184,13 @@ impl Bridge {
         if let Some(sender) = &sender {
             self.refresh_unless_known(std::slice::from_ref(sender))
                 .await?;
+            anyhow::ensure!(
+                !self
+                    .known
+                    .get(sender)
+                    .is_some_and(|s| s.agent == Provider::Bridge),
+                "Bridge notifications cannot be callers"
+            );
         }
         let project = self.project_scope(sender.as_deref(), project)?;
         let mut recent_messages: Vec<crate::protocol::Receipt> = self
@@ -2098,7 +2246,15 @@ impl Bridge {
             .map(|l| l.sessions.keys().cloned().collect())
             .unwrap_or_default();
         let listed = self.live.iter().map(|s| {
-            let shared = s.pid <= 1 || self.live.iter().filter(|o| o.pid == s.pid).count() > 1;
+            // A Codex client of the app server runs in its own client (#82).
+            let own = s.client_pid.unwrap_or(s.pid);
+            let shared = own <= 1
+                || self
+                    .live
+                    .iter()
+                    .filter(|o| o.pid == own || o.client_pid == Some(own))
+                    .count()
+                    > 1;
             let view = match crate::spawn::launch::listed_restart(
                 &s.name,
                 records.contains(&s.session_id),
@@ -2107,10 +2263,12 @@ impl Bridge {
                 Ok(()) => discovery::RestartView {
                     ok: Some(true),
                     refused: None,
+                    holds_root: None,
                 },
                 Err(why) => discovery::RestartView {
                     ok: None,
                     refused: Some(why.to_string()),
+                    holds_root: None,
                 },
             };
             match self.restarting.get(&s.session_id) {
@@ -2272,6 +2430,7 @@ impl Bridge {
                 working_on: None,
                 no_issue: false,
                 pid: 0,
+                client_pid: None,
                 socket: None,
             },
         );
@@ -2433,6 +2592,10 @@ impl Bridge {
                     sender.provider != Provider::User,
                     "Only the admin page sends messages as the user"
                 );
+                anyhow::ensure!(
+                    matches!(sender.provider, Provider::Codex | Provider::Claude),
+                    "Only native agent sessions send peer messages; bridge notifications originate internally"
+                );
                 let recipient = SessionId::parse(&session_id)?;
                 self.refresh_unless_known(&[sender.to_string(), recipient.to_string()])
                     .await?;
@@ -2457,7 +2620,7 @@ impl Bridge {
                 domain::validate_message(&crate::attachments::delivered_text(&message, &attached))?;
                 let recipient = SessionId::parse(&session_id)?;
                 anyhow::ensure!(
-                    recipient.provider != Provider::User,
+                    matches!(recipient.provider, Provider::Codex | Provider::Claude),
                     "Send to an agent session"
                 );
                 self.refresh_unless_known(&[recipient.to_string()]).await?;
@@ -2531,6 +2694,7 @@ impl Bridge {
             | Request::Workflow { .. }
             | Request::WorkflowCheck { .. }
             | Request::UserSaveWorkflow { .. }
+            | Request::UserUpdatePlaybook { .. }
             | Request::UserSetProjectGoal { .. }
             | Request::CreateRequirement { .. }
             | Request::UpdateRequirement { .. }
@@ -2693,6 +2857,43 @@ impl Bridge {
             .map(Session::label)
             .unwrap_or_else(|| id.to_string())
     }
+    async fn enqueue_pipeline(
+        &mut self,
+        project: &Path,
+        target: &str,
+        message: String,
+    ) -> Result<Reply> {
+        domain::validate_message(&message)?;
+        let recipient = SessionId::parse(target)?;
+        anyhow::ensure!(
+            matches!(recipient.provider, Provider::Codex | Provider::Claude),
+            "Pipeline target must be a native agent"
+        );
+        let project = crate::project_store::spell(project)?;
+        let target = self
+            .live
+            .iter()
+            .find(|s| s.session_id == recipient.to_string())
+            .context("Pipeline target is not live")?;
+        anyhow::ensure!(
+            target.host.is_none()
+                && !target.is_subagent()
+                && crate::project_store::spell(&target.cwd)? == project,
+            "Pipeline target is outside the local project"
+        );
+        let sender = Session::bridge(&self.user, &project);
+        let id = SessionId::parse(&sender.session_id)?;
+        self.known.insert(sender.session_id.clone(), sender);
+        store::write_json(&self.config.data.join("sessions.json"), &self.known)?;
+        self.enqueue(
+            id,
+            recipient,
+            message,
+            Some(project.to_string_lossy().into_owned()),
+            SendExtras::default(),
+        )
+        .await
+    }
     /// Saves a new message from a local sender and dispatches it.
     async fn enqueue(
         &mut self,
@@ -2707,6 +2908,10 @@ impl Bridge {
             attachments,
             post,
         } = extras;
+        anyhow::ensure!(
+            recipient.provider != Provider::Bridge,
+            "Bridge notification addresses do not accept messages"
+        );
         anyhow::ensure!(sender != recipient, "Send to another session, not yourself");
         anyhow::ensure!(
             !self.involves_subagent(&sender, &recipient),
@@ -2798,7 +3003,8 @@ impl Bridge {
                 let known = self.known.get(&recipient);
                 let local = known.is_none_or(|s| s.host.is_none());
                 let live = self.live.iter().any(|s| s.session_id == recipient);
-                let away = self.restarting.contains_key(&recipient);
+                let away = self.restarting.contains_key(&recipient)
+                    || self.away_after_restart.contains(&recipient);
                 (local && !live && !away).then(|| {
                     (
                         m.message_id,
@@ -2853,6 +3059,19 @@ impl Bridge {
             && crate::spawn::launch::restarting(Some(*until), now()?)
         {
             let reason = format!("{name} is restarting");
+            return self.set_delivery(id, Delivery::Pending { reason });
+        }
+        // A Codex session of the app server whose restart did not come back
+        // is away, not ended: its messages wait (#82, root's decision). It
+        // cannot be restarted from the page again (restartable skips "did
+        // not come back" rows), so they wait until its thread unloads, and
+        // then follow the ended-session rule (REQ-038).
+        if self
+            .away_after_restart
+            .contains(&message.recipient.to_string())
+            && let Some((name, _)) = self.restart_failed.get(&message.recipient.to_string())
+        {
+            let reason = format!("{name} did not come back from its restart");
             return self.set_delivery(id, Delivery::Pending { reason });
         }
         let Some(target) = self
@@ -2943,8 +3162,8 @@ impl Bridge {
                 )
                 .await
             }
-            Provider::User => Delivery::Refused {
-                reason: "The user has no session inbox".into(),
+            Provider::User | Provider::Bridge => Delivery::Refused {
+                reason: "This address has no native session inbox".into(),
             },
         };
         self.set_delivery(id, delivery)
@@ -3076,6 +3295,10 @@ impl Bridge {
             self.set_delivery(id, delivery)?;
             return Ok(());
         }
+        anyhow::ensure!(
+            route.recipient.provider != Provider::Bridge,
+            "Bridge notification addresses do not accept replies"
+        );
         anyhow::ensure!(frame.kind == "user", "Unsupported peer message type");
         let message = frame
             .message

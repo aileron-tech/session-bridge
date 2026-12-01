@@ -61,8 +61,10 @@ The dialog
 The restart
 - R-1 Admin page only; the control socket, MCP and a phone are refused.
 - R-2 Allowed for a live local session with a launch record, in a process of
-  its own that is not a Codex app server (as close, REQ-028). A root session
-  may be restarted by the user; root stays with its session id.
+  its own that is not a Codex app server (as close, REQ-028). A session that
+  holds root is refused before its launch record is looked at, so the answer
+  is the same with or without one: "<name> holds root; the bridge does not
+  close or restart it" (REQ-057, which replaces D-4).
 - R-3 Everything is checked before anything happens (role, values, flags,
   prompt, the session still live under the process id the dialog showed: a
   stale one is refused, HTTP 409).
@@ -98,7 +100,9 @@ Page
   refuses. Without a launch record the reason says exactly that: "No launch
   record: this session was started before restarts existed, or not by the
   bridge, so its start arguments are not known." The other reasons: shares
-  its process, runs in the Codex app server, on a paired laptop.
+  its process, runs in the Codex app server, on a paired laptop. A session
+  that holds root has no Restart action; its row says that it holds root
+  and is ended in its own terminal (REQ-057).
 - P-2 While restarting, the session shows "restarting" (also in
   `list_sessions` status), then its normal status.
 
@@ -111,10 +115,10 @@ Pure (unit and property tests):
    `resume <thread>` plus run arguments (resume spellings) and the prompt
    only when re-sent; no value is ever in a shell or AppleScript text
    (REQ-028's launch).
-2. AC-2: Each R-2 refusal (no launch record, shared process, app server,
-   paired laptop, not live) and each R-3 check (bad model, effort, flag,
-   prompt, unknown role, stale process id) is refused with its reason before
-   any process is signalled.
+2. AC-2: Each R-2 refusal (holds root, no launch record, shared process,
+   app server, paired laptop, not live) and each R-3 check (bad model,
+   effort, flag, prompt, unknown role, stale process id) is refused with its
+   reason before any process is signalled.
 3. AC-3: The restarting window: messages for a restarting session are not
    refused as ended within 120 s; after 120 s without the session they are,
    as REQ-038 says (property test over random timings).
@@ -159,8 +163,10 @@ Admin page (qa/ e2e, headless):
 - D-3 First prompt. Recommend: not re-sent unless ticked (the conversation
   already has it); when ticked, the edited text is sent as a new message in
   the resumed conversation.
-- D-4 Root. Recommend: the user may restart a root session; root stays bound
-  to its session id (unchanged by a resume). Agents never restart sessions.
+- D-4 Root. Replaced by REQ-057 (the user, 2026-11-29): the bridge never
+  restarts a session that holds root. Before that: the user may restart a
+  root session; root stays bound to its session id (unchanged by a resume).
+  Agents never restart sessions.
 - D-5 Messages. Recommend: a 120 s restarting window (the launch claim
   window) in which the session is away, not ended.
 - D-6 A process that does not exit. Recommend: stop after 10 s without

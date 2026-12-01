@@ -27,7 +27,8 @@ function state(r: () => number, tab: string) {
   s.project = maybe(pick(r, ["/w/shop", "/Users/a b/c,d/proj", "/w/café & co", "C:\\Users\\dev\\shop", "D:/work/shop", "\\\\nas\\work\\shop"]));
   s.view = maybe(pick(r, ["board", "list"]));
   s.q = maybe(pick(r, ["cart total", "a,b & c=d", "#6 REQ-051", "  spaced  "]));
-  s.filters.owner = maybe(pick(r, ["developer-1", "-", "ui-ux.2"]));
+  if (tab === "issues") s.filters.assigned = maybe(pick(r, ["codex:abc", "-", "ui-ux.2"]));
+  if (tab === "requirements") s.filters.owner = maybe(pick(r, ["developer-1", "-", "ui-ux.2"]));
   s.filters.requirement = maybe(pick(r, ["REQ-051", "REQ-1000"]));
   s.filters.issue = r() < 0.2 ? ["-"] : some(r, ["6", "12", "100"]);
   s.filters.release = maybe(pick(r, ["0.7.0", "-", "1.0.0-rc.1"]));
@@ -45,6 +46,18 @@ function state(r: () => number, tab: string) {
 }
 
 describe("the hash codec (C-3, AC-3, AC-8)", () => {
+  /* REQ-060: Issue assignee and release filters stay separate from requirement owners. */
+  test("keeps issue assignment and release separate from requirement owner", () => {
+    const issues = V.parseHash("#issues?assigned=codex%3Aabc&release=0.8.0");
+    expect(issues.filters.assigned).toBe("codex:abc");
+    expect(issues.filters.release).toBe("0.8.0");
+    expect(V.parseHash(V.formatHash(issues))).toEqual(issues);
+    expect(V.parseHash("#issues?owner=developer").filters.owner).toBeNull();
+    const requirements = V.parseHash("#requirements?owner=developer&assigned=codex%3Aabc");
+    expect(requirements.filters.owner).toBe("developer");
+    expect(requirements.filters.assigned).toBeNull();
+    expect(V.parseHash(V.formatHash(requirements))).toEqual(requirements);
+  });
   /* REQ-054: AC-3: for random valid states of both tabs, decode(encode(s)) = s. */
   test("round trips", () => {
     const r = rng(54);
@@ -129,6 +142,27 @@ describe("sortRows (C-4)", () => {
 });
 
 describe("labels, times and who", () => {
+  /* REQ-060: Only an exact live session identity in the selected project resolves an assignment. */
+  test("resolves assigned sessions by project and identity", () => {
+    const sessions = [
+      { session_id: "codex:old", name: "dev", cwd: "/a", host: null },
+      { session_id: "codex:new", name: "dev", cwd: "/b", host: null },
+    ];
+    expect(V.assignedSession(sessions, "/a", "codex:old")).toEqual(sessions[0]);
+    expect(V.assignedSession(sessions, "/a", "codex:new")).toBeNull();
+    expect(V.assignedSession(sessions, "/a", "dev")).toBeNull();
+    expect(V.assignedSession(sessions, "/a", "codex:gone")).toBeNull();
+  });
+
+  /* REQ-060: Board filters combine assigned session and release version. */
+  test("filters issues by current assignment and release", () => {
+    const issue = { assigned: "codex:one", release: "0.8.0" };
+    expect(V.issueMatches(issue, "codex:one", "0.8.0")).toBe(true);
+    expect(V.issueMatches(issue, "codex:two", "0.8.0")).toBe(false);
+    expect(V.issueMatches(issue, "codex:one", "0.9.0")).toBe(false);
+    expect(V.issueMatches({}, "-", null)).toBe(true);
+    expect(V.issueMatches(issue, "-", null)).toBe(false);
+  });
   /* REQ-054: X-3: a requirement's label: its id, then its issues ascending, "+n" over three. */
   test("label", () => {
     expect(V.label("REQ-051", [])).toEqual({ text: "REQ-051", full: "REQ-051" });

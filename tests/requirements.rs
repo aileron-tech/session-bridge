@@ -1,3 +1,4 @@
+/* REQ-060: issue request fixtures use assigned; requirement-link assertions remain unchanged. */
 //! Requirements (REQ-044) end to end: a bridge with its own home, fake
 //! Claude sessions in a real project folder, the control socket and the
 //! admin page. Unix only: the sessions are Unix-socket inboxes.
@@ -134,6 +135,7 @@ fn shown(reply: Reply) -> Value {
         other => panic!("expected a requirement, got {other:?}"),
     }
 }
+/* REQ-060: issue request fixtures use the single current assigned field. */
 fn create(sender: &str, text: &str, level: &str, parent: Option<&str>) -> Request {
     Request::CreateRequirement {
         sender: sender.into(),
@@ -351,9 +353,7 @@ async fn linking_issues_writes_on_the_issues() {
             sender: s.reader.clone(),
             title: "Board lanes".into(),
             criteria: vec!["Lanes show".into()],
-            owner: None,
-            reviewer: None,
-            qa_owner: None,
+            assigned: None,
             next_step: String::new(),
             blocker: String::new(),
             waits_for: None,
@@ -425,9 +425,7 @@ async fn new_issue(s: &Setup, sender: &str, title: &str) -> u32 {
             sender: sender.into(),
             title: title.into(),
             criteria: vec!["It works".into()],
-            owner: None,
-            reviewer: None,
-            qa_owner: None,
+            assigned: None,
             next_step: String::new(),
             blocker: String::new(),
             waits_for: None,
@@ -769,9 +767,7 @@ async fn a_locked_issue_store_is_reported_step_by_step() {
                 sender: s.reader.clone(),
                 title: title.into(),
                 criteria: vec![],
-                owner: None,
-                reviewer: None,
-                qa_owner: None,
+                assigned: None,
                 next_step: String::new(),
                 blocker: String::new(),
                 waits_for: None,
@@ -1002,9 +998,7 @@ async fn concurrent_links_to_one_issue_both_survive() {
                 sender: s.reader.clone(),
                 title: "Shared".into(),
                 criteria: vec![],
-                owner: None,
-                reviewer: None,
-                qa_owner: None,
+                assigned: None,
                 next_step: String::new(),
                 blocker: String::new(),
                 waits_for: None,
@@ -1075,9 +1069,7 @@ async fn an_unchanged_field_does_not_block_links() {
             sender: s.reader.clone(),
             title: "Board lanes".into(),
             criteria: vec![],
-            owner: None,
-            reviewer: None,
-            qa_owner: None,
+            assigned: None,
             next_step: String::new(),
             blocker: String::new(),
             waits_for: None,
@@ -1201,9 +1193,7 @@ async fn the_bridge_traces_the_store_and_the_issues() {
             sender: s.reader.clone(),
             title: "Keep messages".into(),
             criteria: vec![],
-            owner: None,
-            reviewer: None,
-            qa_owner: None,
+            assigned: None,
             next_step: String::new(),
             blocker: String::new(),
             waits_for: None,

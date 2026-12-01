@@ -314,6 +314,8 @@ pub fn choice_flags(choice: &RunChoice) -> Vec<String> {
 pub enum Setting {
     Model,
     Effort,
+    Approval,
+    Search,
 }
 
 /// Whether the flag `name` with `value` sets `setting` for `agent`.
@@ -329,6 +331,26 @@ fn sets(agent: Agent, setting: Setting, name: &str, value: Option<&str>) -> bool
         (Agent::Codex, Setting::Effort) => {
             config && key().as_deref() == Some("model_reasoning_effort")
         }
+        (Agent::Codex, Setting::Approval) => config && key().as_deref() == Some("approval_policy"),
+        (Agent::Codex, Setting::Search) => {
+            name == "--search"
+                || (config
+                    && matches!(
+                        key().as_deref(),
+                        Some(
+                            "web_search"
+                                | "features.web_search"
+                                | "features.web_search_cached"
+                                | "features.web_search_request"
+                        )
+                    ))
+                || (matches!(name, "--enable" | "--disable")
+                    && matches!(
+                        value,
+                        Some("web_search" | "web_search_cached" | "web_search_request")
+                    ))
+        }
+        (Agent::Claude, Setting::Approval | Setting::Search) => false,
     }
 }
 

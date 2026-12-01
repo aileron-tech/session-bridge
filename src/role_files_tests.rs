@@ -12,7 +12,7 @@ fn names(book: &RoleBook) -> Vec<&str> {
     book.roles.iter().map(|r| r.name.as_str()).collect()
 }
 
-/* REQ-037: On start, roles still kept in roles.json become files (a file
+/* REQ-060: The pipeline roles are offered on upgrade. REQ-037: On start, roles still kept in roles.json become files (a file
 that is already there is never replaced), roles.json then keeps only the
 assignments, the root sessions and the presets offered, and the folder is
 private. */
@@ -35,7 +35,18 @@ fn migrates_roles_json_to_files() {
     let (scan, _, changed) = load(&folder, &mut book).unwrap();
     assert!(changed, "roles.json must be saved without its roles");
     // A preset added after 0.4.4 is offered once on the upgrade (REQ-026).
-    assert_eq!(names(&book), ["master", "qa", "reviewer", "root"]);
+    assert_eq!(
+        names(&book),
+        [
+            "clarify",
+            "developer",
+            "master",
+            "project-manager",
+            "qa",
+            "reviewer",
+            "root"
+        ]
+    );
     assert!(folder.exists("reviewer"));
     assert_eq!(book.role("qa").unwrap().prompt, "Edited in an editor.");
     assert_eq!(
@@ -67,10 +78,21 @@ fn migrates_roles_json_to_files() {
     let mut again: RoleBook = serde_json::from_value(saved).unwrap();
     let (_, _, changed) = load(&folder, &mut again).unwrap();
     assert!(!changed);
-    assert_eq!(names(&again), ["master", "qa", "reviewer", "root"]);
+    assert_eq!(
+        names(&again),
+        [
+            "clarify",
+            "developer",
+            "master",
+            "project-manager",
+            "qa",
+            "reviewer",
+            "root"
+        ]
+    );
 }
 
-/* REQ-037: A new bridge writes the preset roles and root as files, once;
+/* REQ-060: A new bridge includes the pipeline roles. REQ-037: A new bridge writes the preset roles and root as files, once;
 no master file (#28 R-1, AC-1). */
 #[test]
 fn starts_with_preset_and_root_files() {
@@ -78,8 +100,27 @@ fn starts_with_preset_and_root_files() {
     let mut book = RoleBook::default();
     let (_, _, changed) = load(&folder, &mut book).unwrap();
     assert!(changed);
-    assert_eq!(names(&book), ["researcher", "reviewer", "root"]);
-    for name in ["researcher", "reviewer", "root"] {
+    assert_eq!(
+        names(&book),
+        [
+            "clarify",
+            "developer",
+            "project-manager",
+            "qa",
+            "researcher",
+            "reviewer",
+            "root"
+        ]
+    );
+    for name in [
+        "clarify",
+        "developer",
+        "project-manager",
+        "qa",
+        "researcher",
+        "reviewer",
+        "root",
+    ] {
         assert!(folder.exists(name), "{name}");
     }
     assert!(!folder.exists("master"));
@@ -89,7 +130,7 @@ fn starts_with_preset_and_root_files() {
     );
 }
 
-/* REQ-037: Files that are not roles are listed with the reason and never
+/* REQ-060: Already offered pipeline roles remain deleted. REQ-037: Files that are not roles are listed with the reason and never
 loaded; hidden and non-Markdown files are ignored; a link is never followed;
 an invalid root.md is kept as it is and the built-in root prompt is used. */
 #[test]
@@ -111,7 +152,18 @@ fn lists_files_that_are_not_roles() {
     std::os::unix::fs::symlink(outside.path(), dir.join("linked.md")).unwrap();
 
     let mut book = RoleBook {
-        presets: ["master".into(), "researcher".into(), "reviewer".into()].into(),
+        presets: [
+            "master",
+            "researcher",
+            "reviewer",
+            "clarify",
+            "developer",
+            "qa",
+            "project-manager",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect(),
         ..RoleBook::default()
     };
     load(&folder, &mut book).unwrap();
@@ -153,7 +205,7 @@ fn lists_files_that_are_not_roles() {
     );
 }
 
-/* REQ-037: A poll reads only what changed, picks up new, edited and deleted
+/* REQ-060: Pipeline presets are present on start. REQ-037: A poll reads only what changed, picks up new, edited and deleted
 files, writes root.md again when it is deleted, and leaves the book alone
 when nothing changed. */
 #[test]
@@ -185,7 +237,15 @@ fn polls_the_folder_for_changes() {
     let scan = poll(&folder, &book, &scan, &mut reads).unwrap().unwrap();
     assert_eq!(
         names(&book.blocking_lock()),
-        ["qa", "researcher", "reviewer", "root"]
+        [
+            "clarify",
+            "developer",
+            "project-manager",
+            "qa",
+            "researcher",
+            "reviewer",
+            "root"
+        ]
     );
     assert_eq!(
         book.blocking_lock().role("qa").unwrap().prompt,
@@ -273,4 +333,33 @@ fn start_defaults_survive_file_edits_and_go_with_the_file() {
     let (_, _, changed) = load(&folder, &mut restarted).unwrap();
     assert!(changed);
     assert!(restarted.defaults.is_empty());
+}
+
+/* REQ-060: A clean role folder provides the configured default pipeline roles
+without pre-seeding, and loading it again preserves a user's edited role. */
+#[test]
+fn clean_folder_provisions_pipeline_roles_without_overwriting_edits() {
+    let (_base, folder) = folder();
+    let mut book = RoleBook::default();
+    load(&folder, &mut book).unwrap();
+    for name in ["clarify", "developer", "reviewer", "qa", "project-manager"] {
+        assert!(book.role(name).is_some(), "missing {name}");
+        assert!(folder.exists(name), "missing file for {name}");
+    }
+    fs::write(folder.path("developer"), "Custom developer instructions.").unwrap();
+    let saved = serde_json::to_value(&book).unwrap();
+    let mut restarted: RoleBook = serde_json::from_value(saved).unwrap();
+    load(&folder, &mut restarted).unwrap();
+    assert_eq!(
+        restarted.role("developer").unwrap().prompt,
+        "Custom developer instructions."
+    );
+    let saved = serde_json::to_value(&restarted).unwrap();
+    fs::remove_file(folder.path("qa")).unwrap();
+    let mut restarted: RoleBook = serde_json::from_value(saved).unwrap();
+    load(&folder, &mut restarted).unwrap();
+    assert!(
+        restarted.role("qa").is_none(),
+        "an intentionally deleted preset must stay deleted"
+    );
 }

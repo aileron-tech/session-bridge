@@ -77,6 +77,7 @@ pub fn plain_allowed(request: &Request, send_as_user: bool) -> bool {
         | Request::Workflow { .. }
         | Request::WorkflowCheck { .. }
         | Request::UserSaveWorkflow { .. }
+            | Request::UserUpdatePlaybook { .. }
         | Request::UserSetProjectGoal { .. }
         // Requirements are not on the phone (REQ-044).
         | Request::CreateRequirement { .. }
@@ -161,5 +162,14 @@ mod tests {
         ] {
             assert!(!plain_allowed(&request(refused.clone()), true), "{refused}");
         }
+    }
+    /* REQ-059: no-certificate phone access cannot release playbook holds. */
+    #[test]
+    fn refuses_playbook_recovery() {
+        let operation = request(
+            json!({"method":"user_update_playbook","project":"/w/shop","number":1,
+            "operation":{"expected_version":0,"action":"release_hold","step":"check"},"note":"release"}),
+        );
+        assert!(!plain_allowed(&operation, true));
     }
 }

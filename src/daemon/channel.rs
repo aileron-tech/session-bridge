@@ -410,7 +410,7 @@ impl Bridge {
         let caller = self
             .known
             .get(sender)
-            .filter(|s| s.host.is_none())
+            .filter(|s| s.host.is_none() && s.agent != Provider::Bridge)
             .context("Sender session is not registered")?;
         let limit = Self::page_limit(limit, 50)?;
         let project = match project {
