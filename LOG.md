@@ -590,3 +590,23 @@ not a versioned or published release. The source remains0.7.0 until final
 versioning. #115 policy scope/input, authenticated native acceptance, broader
 119 review and final exact-SHA CI remain open. No tag, release publication,
 shared installation or shared daemon restart was performed.
+
+Issue #130 / Release #120 (0.8.0): corrected two admin role fixtures on exact
+PR49 base dad56e886db30367018d431069b168b2bbaf3d17. REQ-060 provisioning
+adds clarify, developer, project-manager and qa once, so the legacy role-list
+expectations and the auditor-to-qa rename contradicted the production source.
+Keep the pipeline roles, use a custom rename destination and assert that a
+rename onto qa is refused without changing role files or assignments. Preserve
+the existing migration, external-edit, version-conflict, rename-delivery,
+deletion and admin-only assertions. Production behavior is unchanged.
+
+Before editing, the isolated native baseline reproduced both CI failures
+(1 passed, 2 failed); the sandbox attempt failed earlier on socket permission.
+After correction, admin_messaging passed 15/15; after formatting, roles_ passed
+3/3 and routing scoping passed 5/5. Initial fmt required wrapping one call;
+final cargo fmt --check and workspace all-target Clippy (-D warnings) passed.
+Wingbox impact preceded edits; its routing edges over-resolved the receive
+helper, which routing actually defines locally. The named routing tests were
+still run. LOG.md is not source and has no graph dependents. No changelog entry
+is needed for this test-only change. Independent review, exact final-candidate
+CI and broader release acceptance remain separate.
