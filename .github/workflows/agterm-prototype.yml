@@ -1,0 +1,57 @@
+name: agterm Intel prototype
+
+on:
+  push:
+    branches: [prototype-agterm-intel]
+    paths: [.github/workflows/agterm-prototype.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - name: Fetch pinned upstream source
+        run: |
+          git init upstream
+          git -C upstream remote add origin https://github.com/umputun/agterm.git
+          git -C upstream fetch --depth 1 origin refs/tags/v0.45.0
+          git -C upstream checkout --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = da326f5a70e5cf1324563c43a29411419fb1b47e
+      - name: Select installed Xcode 26
+        shell: bash
+        run: |
+          set -euo pipefail
+          selected=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          test -n "$selected"
+          echo "DEVELOPER_DIR=$selected/Contents/Developer" >> "$GITHUB_ENV"
+          "$selected/Contents/Developer/usr/bin/xcodebuild" -version
+      - name: Install build tools
+        run: brew install xcodegen zig@0.17
+      - name: Build unmodified upstream for Intel
+        working-directory: upstream
+        env:
+          AGTERM_ZMX_TARGET: x86_64-macos.14.0
+        run: scripts/build.sh ARCHS=x86_64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY=-
+      - name: Verify and package prototype
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          app=build/DerivedData/Build/Products/Release/agterm.app
+          file "$app/Contents/MacOS/agterm" "$app/Contents/MacOS/agtermctl"
+          lipo -verify_arch x86_64 "$app/Contents/MacOS/agterm"
+          lipo -verify_arch x86_64 "$app/Contents/MacOS/agtermctl"
+          codesign --verify --deep --strict "$app"
+          mkdir ../artifact
+          git rev-parse HEAD > ../artifact/upstream-commit.txt
+          git diff --exit-code
+          ditto -c -k --sequesterRsrc --keepParent "$app" ../artifact/agterm-0.45.0-intel-prototype.zip
+          shasum -a 256 ../artifact/agterm-0.45.0-intel-prototype.zip > ../artifact/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agterm-0.45.0-intel-prototype
+          path: artifact/
+          if-no-files-found: error
