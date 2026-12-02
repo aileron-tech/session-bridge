@@ -2,8 +2,9 @@
 //! thread's running turn (#82): the bridge makes the thread a session it
 //! starts will resume, so it knows the thread id before the client runs. A
 //! thread made by `thread/start` alone has no rollout and cannot be resumed;
-//! `thread/name/set` writes it. Approvals and the sandbox stay with the
-//! client's flags: `thread/start` never carries them (REQ-034). Building and
+//! `thread/name/set` writes it. Remote launch permissions are applied with
+//! `thread/settings/update`: Codex 0.173 ignores those flags on remote resume.
+//! `thread/start` itself retains native defaults (REQ-034). Building and
 //! reading the messages is pure; the socket is infra.
 use serde_json::{Map, Value, json};
 use std::{fmt, path::PathBuf};
@@ -33,6 +34,76 @@ pub fn turn_interrupt(id: u64, thread: &Uuid, turn: &str) -> Value {
     json!({"id": id, "method": "turn/interrupt", "params": {
         "threadId": thread.to_string(), "turnId": turn
     }})
+}
+
+/// Apply only explicit launch permission choices to this owned thread.
+pub fn thread_permissions(
+    id: u64,
+    thread: &Uuid,
+    permissions: &crate::spawn::permissions::Permissions,
+) -> Value {
+    #[derive(serde::Serialize)]
+    struct Params<'a> {
+        #[serde(rename = "threadId")]
+        thread: &'a Uuid,
+        #[serde(flatten)]
+        permissions: &'a crate::spawn::permissions::Permissions,
+    }
+    json!({"id": id, "method": "thread/settings/update", "params": Params { thread, permissions }})
+}
+
+/// Resume without starting a turn, then apply future-turn settings before
+/// the terminal client resumes. This also handles an unloaded restart.
+#[cfg(unix)]
+pub async fn set_permissions(
+    socket: &std::path::Path,
+    thread: &Uuid,
+    cwd: &std::path::Path,
+    permissions: &crate::spawn::permissions::Permissions,
+) -> anyhow::Result<()> {
+    use anyhow::Context;
+    let run = async {
+        let mut session = super::session::Session::open(socket).await?;
+        #[derive(serde::Deserialize)]
+        struct ConfigResponse {
+            config: crate::spawn::permissions::NativeDefaults,
+        }
+        let response = session.call(2, json!({"id": 2, "method": "config/read", "params": {"cwd": cwd, "includeLayers": false}})).await?
+            .map_err(|why| anyhow::anyhow!("Codex refused config/read: {why}"))?;
+        let defaults: ConfigResponse = serde_json::from_value(response)
+            .context("Codex returned malformed permission configuration")?;
+        let permissions = permissions.clone().resolve(defaults.config);
+        for (id, request) in [
+            (
+                3,
+                json!({"id": 3, "method": "thread/resume", "params": {"threadId": thread}}),
+            ),
+            (4, thread_permissions(4, thread, &permissions)),
+        ] {
+            let method = request["method"]
+                .as_str()
+                .unwrap_or("thread settings")
+                .to_owned();
+            session
+                .call(id, request)
+                .await?
+                .map_err(|why| anyhow::anyhow!("Codex refused {method}: {why}"))?;
+        }
+        Ok(())
+    };
+    tokio::time::timeout(super::LIMIT, run)
+        .await
+        .context("Codex did not apply the launch permissions in time")?
+}
+
+#[cfg(not(unix))]
+pub async fn set_permissions(
+    _socket: &std::path::Path,
+    _thread: &Uuid,
+    _cwd: &std::path::Path,
+    _permissions: &crate::spawn::permissions::Permissions,
+) -> anyhow::Result<()> {
+    anyhow::bail!("Remote Codex permission settings are not available on this system")
 }
 
 /// A thread `thread/start` created: its id and its rollout's path.

@@ -385,9 +385,19 @@ Don't ask, Plan, Bypass all; Codex: Ask, On request, Auto review, Never ask
 with the configured sandbox, Never ask in a workspace sandbox, Bypass all)
 and extra flags. **Import from my shell** fills them from your zsh `claude`
 and `codex` aliases. Saved Run choices apply to sessions you start or restart
-from the admin page. The Codex Run default is `--ask-for-approval never`
+from the admin page. Workers started by a validated root session also inherit
+the saved approval choice, but not arbitrary extra flags. Remote Codex launches
+and restarts apply explicit permission choices through the native thread settings
+API before starting the client (Codex 0.173 or newer); a native refusal stops
+the launch and shows its reason. Existing approval requests are not approved.
+Remote restarts need an explicit approval and sandbox choice: Bypass all,
+Auto review, Never ask in a workspace sandbox, or both `approval_policy` and
+`sandbox_mode` in extra flags. Codex has no reset-to-configured-defaults API;
+an incomplete choice is refused before the existing client is stopped. Start
+a new session to use native configured defaults.
+The Codex Run default is `--ask-for-approval never`
 with the configured sandbox, and Codex launches default to live search
-(`--search`). Root-agent and command-line starts use their native approval
+(`--search`). Senderless command-line starts use their native approval
 settings without saved Run flags. Some flags keep sessions connected to the
 bridge: Claude's name (`-n`) and
 `--disallowedTools AskUserQuestion`, Codex's `--remote unix://` when your

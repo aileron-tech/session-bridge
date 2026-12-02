@@ -939,3 +939,94 @@ Independent source review and corrected exact-head CI remain pending.
   Parsed YAML comparison verifies the only workflow difference is the new
   event. Wingbox classifies the unchanged workflow blob as non-source; job
   dependencies were checked directly in YAML. No product code changed.
+
+
+## 2026-12-02 - Saved worker permissions (issue #171, release #149 / 0.8.3)
+
+- User starts and validated root worker starts now inherit the saved harness
+  approval choice. Senderless starts retain native defaults; arbitrary saved
+  extra flags remain user-start-only. Existing root identity, role and project
+  checks are unchanged.
+- Codex 0.173 remote resume ignores permission CLI overrides. The bridge now
+  applies explicit choices through native config/read, thread/resume and
+  thread/settings/update before the terminal client runs. Native requirements
+  and refusals remain authoritative. Workspace roots/network/exclusions and
+  reviewer configuration are preserved unless explicitly overridden.
+- The native API cannot reset an existing thread to computed configured
+  defaults. Incomplete remote restart choices fail before the old client is
+  stopped; explicit approval+sandbox choices work. README documents this limit.
+- Independent review found a settings-change race between restart preflight
+  and claim. A deterministic terminal gate reproduced it (0/1), then pinning
+  the validated Run settings through Pending passed the same regression (1/1).
+- Earlier failing-first root-approval and native-wire evidence is retained.
+  Before the race correction: 73 spawn units, 4 remote integration cases,
+  7 spawn integration cases, formatting and workspace Clippy passed. One
+  added refusal assertion incorrectly expected an HTTP error; the existing
+  admin contract is HTTP 200 with Reply::Error. Its original failure is kept,
+  and the corrected assertion checks the refusal and the original live PID.
+- Real native candidate 05a68a12 launched Codex Terra in Agterm, completed bridge
+  list/send with delivered receipt ecdf840a, then restarted the same thread
+  01a23762 from PID 89749 to 90749 and delivered receipt 84fa3ac1. All three
+  observed turns used never/danger-full-access. The harness did not change
+  that thread's permissions or MCP approval map. Owned clients and private
+  daemon were closed; root, shared native server and installed bridge survived.
+  This runtime evidence predates the settings-race correction; final source
+  checks, release CI and installed-version acceptance are recorded separately.
+- Wingbox impact preceded production/test edits; restart/spawning reach the
+  daemon entrypoint and discovery/role/launch boundaries. The remote and spawn
+  integration suites cover those flows, permissions units cover parsing and
+  configuration precedence, and the wire test preserves thread/start. Native
+  Codex source was inspected across repositories because those contracts are
+  not edges in the bridge graph. Original failures and impact outputs remain
+  under .scratch/issue-171-evidence in the hotfix checkout.
+
+## 2026-12-02 - Restart lifecycle fixture correction (issue #171)
+
+- CI 46921911204 on 47093fc passed four jobs but failed one of 21
+  codex_wake cases: the lifecycle fixture requested an incomplete native
+  permission reset, correctly refused before stopping its old client.
+- The fixture now saves an explicit OnRequest/workspace policy and answers
+  native config/read with its configuration object. It also checks the exact
+  thread/settings/update request. All original client replacement, lost-session,
+  pending-message and server-survival assertions remain unchanged.
+- The corrected focused case passed 1/1 in 17.69 seconds. The original CI
+  failure is preserved in .scratch/issue-171-evidence/ci-failure.log.
+  Production and build inputs are unchanged, so the existing native launch
+  and restart packet remains applicable; corrected-head CI is still required.
+- Wingbox impact preceded edits and found no dependents of tests/codex_wake.rs;
+  its analysis links the fixture to the native thread and control boundaries.
+  The changed function is itself a Tokio integration test, with no callers in
+  the graph. The test executes the daemon through the admin and native sockets.
+
+## 2026-12-02 - Atomic first-request caller lookup (issue #171)
+
+- A parallel codex_remote run failed the existing immediate root request with
+  "The calling session is not live on this laptop". The old control path
+  discarded its refreshed caller listing and requested another snapshot; a
+  watcher event could replace it between requests.
+- One event now refreshes an absent caller, requires actual live membership
+  outside restart, and returns all local sessions from that same snapshot.
+  Existing provider, root, project and shared-process checks retain their
+  inputs. Remembered restart overlays remain visible but cannot authorize
+  caller operations.
+- The deterministic two-request regression failed 0/1 before the correction
+  and passed 1/1 after it. It models the event-owner interleave; actual daemon
+  coverage includes the unchanged first-root-request case plus unknown and
+  failed-restart caller refusals. The initial exact-name filter ran zero tests
+  and is retained as a filter miss, not RED evidence.
+- Wingbox impact preceded all edits: spawning reaches daemon/restart and
+  tests/control; daemon reaches control and routing/scoping plus its admin,
+  delivery, native-peer, phone, install, tray and update adapters. Local
+  control/routing/spawn/remote/restart checks cover the changed control path;
+  broader adapters compile under all-target Clippy and remain in release CI.
+  The graph links request_caller_sessions to spawning_tests; it misses the
+  new Bridge method, and flow is module-level, so that path was read directly.
+  New-test and documentation queries were outside the prior graph.
+- Local final-delta checks passed: deterministic race 1/1; remote Codex 4/4
+  with default parallel execution; control 8/8; routing 17/17; spawn 7/7;
+  focused restart 1/1 including both away-caller refusals. Formatting and
+  diff checks passed. Full hosted CI and new-source native proof remain
+  release gates; earlier native evidence is historical for this delta.
+- All-target workspace Clippy with warnings denied passed in 1m 22s.
+  Independent reviewer accepted the source delta with synthetic-owner and
+  author-run evidence limits; exact-head CI and native delivery remain open.

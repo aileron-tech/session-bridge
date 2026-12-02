@@ -20,13 +20,35 @@ use std::{
 };
 use uuid::Uuid;
 
+/// Request the event owner's caller snapshot over the control boundary.
+async fn request_caller_sessions(
+    events: &tokio::sync::mpsc::Sender<Event>,
+    sender: Option<&str>,
+) -> Result<Vec<Session>> {
+    let (reply, result) = tokio::sync::oneshot::channel();
+    events
+        .send(Event::CallerSessions {
+            sender: sender.map(str::to_owned),
+            reply,
+        })
+        .await?;
+    let Reply::Sessions { sessions, .. } =
+        result.await.context("Bridge stopped before answering")??.0
+    else {
+        anyhow::bail!("Could not list the caller's local sessions");
+    };
+    Ok(sessions)
+}
+
 /// A terminal window opened and not yet claimed by its launch process.
 pub(super) struct Pending {
     /// The agent, model and effort resolved at the start (REQ-045): what
     /// the launch runs is what the start reported.
     pub(super) choice: RunChoice,
-    /// Started by the user (page, CLI): runs with the user's run settings.
-    pub(super) by_user: bool,
+    /// Authorization origin, fixed after root/project validation.
+    pub(super) origin: spawn::RunOrigin,
+    /// The Run settings validated before opening or stopping a client.
+    pub(super) settings: SpawnSettings,
     pub(super) cwd: PathBuf,
     pub(super) name: String,
     pub(super) prompt: String,
@@ -52,7 +74,7 @@ fn launch_record(
         role: pending.role.clone(),
         model,
         effort,
-        by_user: pending.by_user,
+        by_user: pending.origin.is_user(),
         flags: pending.flags.clone(),
         cwd: pending.cwd.clone(),
         name: pending.name.clone(),
@@ -91,27 +113,11 @@ impl Control {
         Ok(sessions)
     }
 
-    /// The local sessions, discovered again first when `sender` is not
-    /// known yet (#82 B-8): a session started a moment ago, whose first
-    /// request comes before the next discovery round, is found. An unknown
-    /// sender is then refused by [`Self::caller`].
+    /// A single event refreshes and validates the caller, then returns all
+    /// local sessions from that same snapshot (#82 B-8). A watcher result
+    /// cannot remove a newly discovered caller between two listing requests.
     async fn sessions_for(&self, sender: Option<&str>) -> Result<Vec<Session>> {
-        if let Some(sender) = sender {
-            // The listing refreshes discovery unless it knows the sender;
-            // its own answer is not needed here.
-            let refreshed = self
-                .ask(|reply| Event::List {
-                    sender: Some(sender.to_owned()),
-                    project: None,
-                    reply,
-                })
-                .await?;
-            if let Err(e) = refreshed {
-                // An unknown sender stays unknown: caller() refuses it.
-                eprintln!("Discovery for {sender} found nothing: {e:#}");
-            }
-        }
-        self.local_sessions().await
+        request_caller_sessions(&self.events, sender).await
     }
 
     /// The caller and the session it is, if any.
@@ -207,7 +213,14 @@ impl Control {
 
         let settings = self.spawn_settings.lock().await.clone();
         // Bad run settings are reported before a window opens.
-        spawn::run_args(&settings, by_user, true, &choice)?;
+        let origin = if by_user {
+            spawn::RunOrigin::User
+        } else if caller.is_some() {
+            spawn::RunOrigin::RootAgent
+        } else {
+            spawn::RunOrigin::Unattended
+        };
+        spawn::run_args_with_launch_flags(&settings, origin, true, &choice, &[])?;
         // Decisions go to the master the user chose (by its session), else to
         // the user in the project's channel: never to a session that merely
         // has the name.
@@ -264,7 +277,8 @@ impl Control {
                 token,
                 Pending {
                     choice: choice.clone(),
-                    by_user,
+                    origin,
+                    settings: settings.clone(),
                     cwd: cwd.clone(),
                     name: name.clone(),
                     prompt,
@@ -456,7 +470,6 @@ impl Control {
     }
 
     pub(super) async fn claim(&self, token: Uuid, pid: u32) -> Result<Reply> {
-        let settings = self.spawn_settings.lock().await.clone();
         let app_server = self.app_server();
         // Held until the launch is recorded under its process, so a start in
         // between never finds its name free (REQ-028); pending, then names,
@@ -466,6 +479,7 @@ impl Control {
             .remove(&token)
             .filter(|p| p.opened.elapsed() < CLAIM_WINDOW)
             .context("This launch is unknown or expired; start the session again")?;
+        let settings = pending.settings.clone();
         let now = super::now()?;
         // A new Codex start on the app server gets its thread from the
         // bridge (#82): the app server, not the client, holds the thread, so
@@ -475,7 +489,7 @@ impl Control {
         let creates_thread = cfg!(unix)
             && pending.resume.is_none()
             && pending.choice.agent() == spawn::Agent::Codex
-            && spawn::runs_remote(&settings, pending.by_user, app_server);
+            && spawn::runs_remote(&settings, pending.origin.is_user(), app_server);
         // A restart keeps its session id, name and record (REQ-049); a new
         // start is named, and recorded once its session is seen.
         if pending.resume.is_none() {
@@ -506,11 +520,31 @@ impl Control {
         }
         let run_args = spawn::run_args_with_launch_flags(
             &settings,
-            pending.by_user,
+            pending.origin,
             app_server,
             &pending.choice,
             &spawn::split_flags(&pending.flags)?,
         )?;
+        if pending.origin != spawn::RunOrigin::Unattended
+            && pending.choice.agent() == spawn::Agent::Codex
+            && spawn::runs_remote(&settings, pending.origin.is_user(), app_server)
+            && let Some(spawn::launch::ResumeLaunch {
+                resume: spawn::launch::Resume::Codex { thread },
+                ..
+            }) = &pending.resume
+            && let Some(permissions) = spawn::permissions::from_args(&run_args)?
+        {
+            crate::codex_wake::set_permissions(
+                &crate::codex_wake::control_socket(&self.codex_home),
+                thread,
+                &pending.cwd,
+                &permissions,
+            )
+            .await
+            .context(
+                "Could not apply the selected Run permissions; the Codex client was not started",
+            )?;
+        }
         Ok(Reply::Launch {
             run_args,
             agent: pending.choice.agent(),
@@ -818,3 +852,7 @@ fn settings_reply(settings: SpawnSettings, app_server: bool) -> Reply {
         app_server,
     }
 }
+
+#[cfg(test)]
+#[path = "spawning_tests.rs"]
+mod tests;

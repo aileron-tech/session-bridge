@@ -1928,7 +1928,13 @@ async fn restart_ends_a_codex_client_and_waits_for_the_new_one() {
     ]);
     let mut requests = app_server(
         &session_bridge::codex_wake::control_socket(&codex_home),
-        agreeing,
+        |request| {
+            if request["method"] == "config/read" {
+                Ok(json!({"config": {}}))
+            } else {
+                agreeing(request)
+            }
+        },
     );
     let (back, mut back_server) = app_server_thread(&tools, &codex_home);
     let (lost, mut lost_server) = app_server_thread(&tools, &codex_home);
@@ -1976,6 +1982,12 @@ async fn restart_ends_a_codex_client_and_waits_for_the_new_one() {
     .await;
     page.ok(json!({"method": "save_role", "name": "hold", "prompt": "Test it."}))
         .await;
+    /* REQ-049: The lifecycle fixture selects a complete restart policy;
+    native-default reset refusals are covered in codex_remote. */
+    page.ok(json!({"method": "save_spawn_settings", "codex": {
+        "approvals": "on-request", "flags": "-c sandbox_mode=workspace-write"
+    }}))
+    .await;
     wait_for_session(&page, &back_id).await;
     wait_for_session(&page, &lost_id).await;
     let preview_pid = async |id: &str| -> u32 {
@@ -2019,6 +2031,15 @@ async fn restart_ends_a_codex_client_and_waits_for_the_new_one() {
     assert!(!resumed.contains("rror"), "{resumed}");
     assert!(session_bridge::discovery::is_alive(new));
 
+    assert!(methods(&mut requests).iter().any(|request| {
+        request["method"] == "thread/settings/update"
+            && request["params"]
+                == json!({
+                    "threadId": back.to_string(), "approvalPolicy": "on-request",
+                    "sandboxPolicy": {"type": "workspaceWrite"}, "approvalsReviewer": "user"
+                })
+    }));
+
     assert_eq!(preview_pid(&lost_id).await, lost_pid);
     page.ok(
         json!({"method": "user_restart", "session_id": lost_id, "pid": lost_pid, "role": "hold"}),
@@ -2036,6 +2057,30 @@ async fn restart_ends_a_codex_client_and_waits_for_the_new_one() {
     })
     .await;
     assert!(lost_exit.is_finished(), "its old client was ended");
+    /* REQ-028, REQ-049: A remembered failed restart is visible but cannot
+    authorize a control request as a live caller. */
+    for request in [
+        Request::Spawn {
+            sender: Some(lost_id.clone()),
+            project: None,
+            agent: None,
+            role: "qa".into(),
+            model: None,
+            effort: None,
+            note: None,
+        },
+        Request::Close {
+            sender: Some(lost_id.clone()),
+            session_id: back_id.clone(),
+        },
+    ] {
+        let refused = node.rpc(request).await;
+        assert!(
+            matches!(&refused, Reply::Error { message }
+                if message == "The calling session is not live on this laptop"),
+            "{refused:?}"
+        );
+    }
     // Away, not ended: a message waits, and no turn starts in its thread.
     methods(&mut requests);
     let sent = page

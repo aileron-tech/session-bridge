@@ -108,6 +108,11 @@ enum Event {
         project: Option<String>,
         reply: oneshot::Sender<ListResult>,
     },
+    /// Validate a local caller and return the same live snapshot for control operations.
+    CallerSessions {
+        sender: Option<String>,
+        reply: oneshot::Sender<ListResult>,
+    },
     RemoteSeen(Vec<Session>),
     /// Sessions found by the background discovery (it runs outside the
     /// loop, so a slow `lsof` never holds messages up), per agent.
@@ -1782,6 +1787,9 @@ pub async fn run(config: Config) -> Result<()> {
                 Event::List{sender,project,reply}=>{
                     if reply.send(bridge.list_local(sender,project).await).is_err(){eprintln!("Client disconnected before listing");}
                 },
+                Event::CallerSessions{sender,reply}=>{
+                    if reply.send(bridge.caller_sessions(sender).await).is_err(){eprintln!("Client disconnected before caller discovery");}
+                },
                 Event::QueuedCodexPosts(reply)=>{
                     let posts=bridge.messages.values()
                         .filter(|e| e.delivery==Delivery::Queued && e.recipient.provider==Provider::Codex)
@@ -2177,6 +2185,27 @@ impl Bridge {
         }
         Ok(project)
     }
+    /// Refresh and validate the caller before returning all local sessions.
+    /// One event owns both steps: a stale watcher round cannot replace the
+    /// refreshed snapshot between caller validation and the control operation.
+    async fn caller_sessions(&mut self, sender: Option<String>) -> ListResult {
+        if sender
+            .as_ref()
+            .is_some_and(|id| !self.live.iter().any(|session| &session.session_id == id))
+        {
+            self.refresh().await?;
+        }
+        if let Some(id) = &sender {
+            anyhow::ensure!(
+                self.live.iter().any(|session| &session.session_id == id)
+                    && !self.restarting.contains_key(id),
+                "The calling session is not live on this laptop"
+            );
+            self.list_local(sender, None).await?;
+        }
+        self.list_local(None, None).await
+    }
+
     /// This laptop's sessions in the resolved scope, and that scope.
     async fn list_local(
         &mut self,
