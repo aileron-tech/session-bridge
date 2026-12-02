@@ -399,6 +399,19 @@ enum CodexRead {
 impl Watcher {
     pub const SAFETY: std::time::Duration = std::time::Duration::from_secs(30);
 
+    /// An explicitly requested round must inspect current native state even
+    /// if the periodic Codex scan would otherwise reuse its cache.
+    pub async fn discover_now(&mut self, sources: &Sources) -> Round {
+        let found = round(sources, &self.last).await;
+        self.last.update(&found);
+        #[cfg(unix)]
+        {
+            self.state = None;
+            self.scanned_at = None;
+        }
+        found
+    }
+
     #[cfg(not(unix))]
     pub async fn discover(&mut self, sources: &Sources) -> Round {
         let round = round(sources, &self.last).await;

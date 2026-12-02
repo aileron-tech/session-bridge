@@ -198,6 +198,112 @@ async fn receive(listener: &UnixListener) -> PeerFrame {
     transport::read_frame(&mut stream).await.unwrap()
 }
 
+/* REQ-002: A native reply from a newly discovered peer stays available
+while discovery is slow, rather than disappearing at the RPC deadline. */
+#[tokio::test]
+async fn peer_reply_waits_for_slow_discovery() {
+    let h = Harness::new();
+    let mut child = h.start().await;
+    h.send("Open reply route").await;
+    let sent = receive(h.target.as_ref().unwrap()).await;
+    let route = PathBuf::from(sent.from.unwrap().strip_prefix("uds:").unwrap());
+    let sessions = h.home.path().join(".claude/sessions");
+    let fifo = sessions.join("blocked.json");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (opened_tx, opened_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let writer = std::thread::spawn(move || {
+        let file = std::fs::OpenOptions::new().write(true).open(fifo).unwrap();
+        opened_tx.send(()).unwrap();
+        release_rx.recv().unwrap();
+        drop(file);
+    });
+    let control = h.control.clone();
+    let trigger = tokio::spawn(async move {
+        let mut stream = transport::connect(&control).await.unwrap();
+        transport::write_frame(
+            &mut stream,
+            &Request::List {
+                sender: Some(format!("claude:{}", Uuid::new_v4())),
+                project: None,
+            },
+        )
+        .await
+        .unwrap();
+        transport::read_frame::<Reply>(&mut stream).await
+    });
+    timeout(Duration::from_secs(8), opened_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    fs::remove_file(sessions.join("blocked.json")).unwrap();
+    let peer_id = Uuid::new_v4();
+    let peer_path = h.home.path().join("inboxes/new-peer.sock");
+    let _peer = bind(&peer_path);
+    fs::write(sessions.join("new-peer.json"), serde_json::to_vec(&json!({"pid":std::process::id(),"sessionId":peer_id,"cwd":"/work/mono","messagingSocketPath":peer_path,"name":"new-peer","status":"idle","kind":"interactive"})).unwrap()).unwrap();
+    let frame = PeerFrame {
+        kind: "user".into(),
+        message: Some(PeerContent {
+            role: "user".into(),
+            content: "Reply after slow discovery".into(),
+        }),
+        from: Some(format!("uds:{}", peer_path.display())),
+        uuid: Some(Uuid::new_v4().to_string()),
+        msg_id: None,
+        orig_msg_id: None,
+        action: None,
+        status: None,
+        reason: None,
+    };
+    let mut expected = std::collections::BTreeSet::new();
+    for _ in 0..140 {
+        let mut frame = frame.clone();
+        let id = Uuid::new_v4().to_string();
+        expected.insert(id.clone());
+        frame.uuid = Some(id);
+        let mut stream = transport::connect(&route).await.unwrap();
+        transport::write_frame(&mut stream, &frame).await.unwrap();
+    }
+    sleep(Duration::from_secs(9)).await;
+    let status = timeout(Duration::from_secs(1), h.rpc(Request::Status)).await;
+    release_tx.send(()).unwrap();
+    writer.join().unwrap();
+    let result = timeout(Duration::from_secs(30), async {
+        let mut received = std::collections::BTreeSet::new();
+        for _ in 0..140 {
+            let frame = receive(&h.sender).await;
+            assert!(
+                frame
+                    .message
+                    .as_ref()
+                    .is_some_and(|m| m.content.contains("Reply after slow discovery"))
+            );
+            assert!(
+                received.insert(frame.msg_id.or(frame.uuid).unwrap()),
+                "duplicate reply"
+            );
+        }
+        received
+    })
+    .await;
+    let _ = trigger.await;
+    stop(&mut child).await;
+    assert!(
+        matches!(status, Ok(Reply::Status { .. })),
+        "status stalled while the peer queue was full"
+    );
+    assert_eq!(
+        result.expect("peer replies were lost while discovery was blocked"),
+        expected
+    );
+}
+
 /* REQ-002: Native Claude replies reach the original sender through a stable route. */
 /* REQ-004: Held delivery survives restart and is not retried or treated as approval. */
 #[tokio::test]

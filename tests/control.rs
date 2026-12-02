@@ -130,6 +130,114 @@ async fn rejects_send_from_unregistered_session() {
     child.kill().await.unwrap();
 }
 
+/* REQ-015: A slow session discovery does not prevent an unrelated status
+request from being served while an unknown caller is being resolved. */
+#[cfg(unix)]
+#[tokio::test]
+async fn status_is_served_while_unknown_caller_discovery_is_blocked() {
+    let home = tempfile::tempdir().unwrap();
+    let config = config(home.path());
+    let mut child = daemon(home.path());
+    wait_ready(&config, &mut child).await;
+    let sessions = home.path().join(".claude/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let fifo = sessions.join("blocked.json");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (opened_tx, opened_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let writer = std::thread::spawn(move || {
+        let file = std::fs::OpenOptions::new().write(true).open(fifo).unwrap();
+        opened_tx.send(()).unwrap();
+        release_rx.recv().unwrap();
+        drop(file);
+    });
+    let request = Request::Send {
+        sender: format!("codex:{}", uuid::Uuid::new_v4()),
+        session_id: format!("claude:{}", uuid::Uuid::new_v4()),
+        message: "hello".into(),
+        project: None,
+    };
+    let unknown = async {
+        use tokio::io::AsyncWriteExt;
+        let mut stream = transport::connect(&config.socket()).await?;
+        transport::write_frame(&mut stream, &request).await?;
+        stream.shutdown().await?;
+        transport::read_frame::<Reply>(&mut stream).await
+    };
+    tokio::pin!(unknown);
+    tokio::select! {
+        result = &mut unknown => panic!("discovery did not block: {result:?}"),
+        opened = tokio::time::timeout(Duration::from_secs(8), opened_rx) => opened.unwrap().unwrap(),
+    }
+    std::fs::remove_file(sessions.join("blocked.json")).unwrap();
+    let status = tokio::time::timeout(Duration::from_secs(1), rpc(&config, &Request::Status)).await;
+    release_tx.send(()).unwrap();
+    writer.join().unwrap();
+    assert!(
+        matches!(status, Ok(Ok(Reply::Status { .. }))),
+        "status stalled: {status:?}"
+    );
+    assert!(matches!(unknown.await.unwrap(), Reply::Error { .. }));
+    child.kill().await.unwrap();
+}
+
+/* REQ-015: A discovery-dependent request expires before the transport
+deadline, and a late discovery round cannot create a message for it. */
+#[cfg(unix)]
+#[tokio::test]
+async fn discovery_timeout_replies_without_creating_a_message() {
+    let home = tempfile::tempdir().unwrap();
+    let config = config(home.path());
+    let mut child = daemon(home.path());
+    wait_ready(&config, &mut child).await;
+    let sessions = home.path().join(".claude/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let fifo = sessions.join("blocked.json");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (opened_tx, opened_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let writer = std::thread::spawn(move || {
+        let file = std::fs::OpenOptions::new().write(true).open(fifo).unwrap();
+        opened_tx.send(()).unwrap();
+        release_rx.recv().unwrap();
+        drop(file);
+    });
+    let request = Request::Send {
+        sender: format!("codex:{}", uuid::Uuid::new_v4()),
+        session_id: format!("claude:{}", uuid::Uuid::new_v4()),
+        message: "hello".into(),
+        project: None,
+    };
+    let unknown = rpc(&config, &request);
+    tokio::pin!(unknown);
+    tokio::select! {
+        result = &mut unknown => panic!("discovery did not block: {result:?}"),
+        opened = tokio::time::timeout(Duration::from_secs(8), opened_rx) => opened.unwrap().unwrap(),
+    }
+    std::fs::remove_file(sessions.join("blocked.json")).unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(9), &mut unknown).await;
+    release_tx.send(()).unwrap();
+    writer.join().unwrap();
+    assert!(matches!(result, Ok(Ok(Reply::Error { message })) if message.contains("timed out")));
+    sleep(Duration::from_millis(100)).await;
+    assert!(
+        matches!(rpc(&config, &Request::Status).await.unwrap(), Reply::Status { messages, .. } if messages.is_empty())
+    );
+    child.kill().await.unwrap();
+}
+
 /* REQ-016: Only one service owns a state directory; a second one exits and
 the first keeps answering. A restarted service serves the same endpoint. */
 #[tokio::test]
