@@ -923,3 +923,9 @@ Independent source review and corrected exact-head CI remain pending.
   dependency inputs to the tested binary. A separately opened normal-profile
   Agterm API is ready; first cold app activation can raise the app, as documented.
   Release CI, publication, updater and installed 0.8.2 verification remain open.
+- Independent recipe review found that an index-based diff could miss a staged
+  source change. Both the archived source diff and verification now compare
+  directly with pinned da326f5a; the lock baseline also uses that commit. An
+  isolated real Git checkout reproduced the old false acceptance and proved
+  that the new guard rejects the same staged tracked-file change. Metadata-only
+  acceptance and dependency/schema refusals remain covered and passing.
