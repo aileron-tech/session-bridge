@@ -887,3 +887,12 @@ Independent source review and corrected exact-head CI remain pending.
 - Matched the hosted library cache restore/save keys and paths so a later
   prototype attempt reuses the already staged libraries. This workflow-only
   correction does not change the currently running pinned app build.
+
+- Issue: #169; Release: #148. Registered the existing REQ-028 Run terminal
+  QA as `run.terminal`, including restoration of the previous terminal setting
+  in `finally`. `bun qa/run.ts --list` lists the new action. The first sandbox
+  CDP attempt failed because the relative SB_BIN did not resolve from the
+  daemon's test home; the absolute-path attempt failed with OS error 1 during
+  Codex discovery. The requested outside-sandbox run was canceled before it
+  executed. The author did not verify the new action at runtime; final-candidate
+  CDP verification remains with the root session.

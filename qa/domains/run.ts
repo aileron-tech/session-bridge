@@ -18,6 +18,29 @@ async function openRun(ctx: Ctx, { imported = true } = {}) {
 export const run: Domain = {
   name: "run",
   actions: {
+    /* REQ-028: The Run form saves the agterm choice and keeps it after reload. */
+    terminal: async (ctx) => {
+      await ctx.pageOk({ method: "import_aliases" });
+      const previous = await ctx.pageOk({ method: "spawn_settings" });
+      try {
+        await ctx.step("open Run and choose agterm", async () => {
+          await openRun(ctx, { imported: false });
+          await ctx.page.select("#run-terminal", "agterm");
+          await ctx.page.click("#run-save");
+          await ctx.page.textContains("#run-note", "Saved.");
+          const saved = await ctx.pageOk({ method: "spawn_settings" });
+          ctx.expect(saved.terminal === "agterm", `saved terminal: ${saved.terminal}`);
+        });
+        await ctx.step("reload and verify persisted option and navigation label", async () => {
+          await openRun(ctx, { imported: false });
+          await ctx.page.waitFor(() => (document.getElementById("run-terminal") as HTMLSelectElement).value === "agterm", { message: "persisted agterm choice" });
+          await ctx.page.textContains('[data-qa="nav:run:terminal"]', "agterm");
+        });
+      } finally {
+        await ctx.pageOk({ method: "save_spawn_settings", terminal: previous.terminal });
+      }
+    },
+
     /** Approvals for Claude are saved and appear in the preview. */
     setApprovals: async (ctx) => {
       await ctx.step("open the Run tab", () => openRun(ctx));
