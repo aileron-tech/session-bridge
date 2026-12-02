@@ -30,7 +30,7 @@ use uuid::Uuid;
 mod common;
 use common::{AdminPage, Node, eventually};
 
-const TERMINAL: &str = "#!/bin/sh\n# Stand-in terminal: <title> <command...>, run in the background.\ntitle=$1; shift\n\"$@\" >\"$SB_TEST_LOGS/$title.log\" 2>&1 </dev/null &\n";
+const TERMINAL: &str = "#!/bin/sh\n# Stand-in terminal: <title> <command...>, run in the background.\ntitle=$1; shift\nif [ -f \"$SB_TEST_LOGS/hold-launch\" ]; then\n  : > \"$SB_TEST_LOGS/launch-waiting\"\n  while [ -f \"$SB_TEST_LOGS/hold-launch\" ]; do sleep 0.05; done\nfi\n\"$@\" >\"$SB_TEST_LOGS/$title.log\" 2>&1 </dev/null &\n";
 
 /// Stand-in Codex client: records its arguments, one JSON array per run,
 /// then waits like a terminal client; `codex queue ...` is confirmed at
@@ -49,6 +49,8 @@ const HOLD: &str = "#!/bin/sh\nexec 3<\"$1\"\n: > \"$2\"\nwhile :; do sleep 1 3<
 /// How the stand-in app server fails a thread's creation, while set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Fail {
+    /// The native server refuses the selected permission policy.
+    Permissions,
     /// thread/start is refused with an error.
     Refuse,
     /// thread/start is never answered.
@@ -129,6 +131,12 @@ fn answer(codex: &Codex, request: &Value) -> Option<Result<Value, String>> {
     codex.requests.lock().unwrap().push(request.clone());
     let fail = *codex.fail.lock().unwrap();
     match request["method"].as_str() {
+        Some("config/read") => Some(Ok(
+            json!({"config": {"approvals_reviewer": "user", "sandbox_workspace_write": {"writable_roots": ["/extra-root"], "network_access": true}}}),
+        )),
+        Some("thread/settings/update") if fail == Some(Fail::Permissions) => Some(Err(
+            "selected permissions are disallowed by native requirements".into(),
+        )),
         Some("thread/start") if fail == Some(Fail::Refuse) => {
             Some(Err("thread/start is not allowed here".into()))
         }
@@ -375,7 +383,24 @@ async fn a_remote_codex_start_is_named_and_holds_its_role() {
         .iter()
         .filter_map(|r| r["method"].as_str())
         .collect();
-    assert_eq!(methods, ["initialize", "thread/start", "thread/name/set"]);
+    /* REQ-034, REQ-041: Issue #171: remote resume ignores permission CLI
+    flags; apply the selected policy to the owned thread before exec. */
+    assert_eq!(
+        methods,
+        [
+            "initialize",
+            "thread/start",
+            "thread/name/set",
+            "initialize",
+            "config/read",
+            "thread/resume",
+            "thread/settings/update"
+        ]
+    );
+    assert_eq!(
+        requests[6]["params"],
+        json!({"threadId": thread, "approvalPolicy": "never", "approvalsReviewer": "user"})
+    );
     let cwd = fs::canonicalize(work).unwrap();
     assert_eq!(requests[1]["params"], json!({"cwd": cwd}));
     assert_eq!(
@@ -468,13 +493,30 @@ async fn a_remote_codex_start_is_named_and_holds_its_role() {
         clients(logs).get(before).cloned()
     })
     .await;
-    /* REQ-028: Issue #115: A root agent's child retains native approvals.
-    It must not get an approval override or the user's saved Run flags. */
+    /* REQ-028, REQ-034: Issue #171: a validated root child inherits saved
+    on-request approvals, while arbitrary saved Run flags stay user-only. */
     let child_thread = resumed_thread(&args);
+    assert!(
+        codex
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r["method"] == "thread/settings/update"
+                && r["params"]
+                    == json!({"threadId": child_thread, "approvalPolicy": "on-request", "approvalsReviewer": "user"}))
+    );
     let thread_arg = args.iter().position(|arg| arg == &child_thread).unwrap();
     assert_eq!(
         &args[..thread_arg],
-        ["resume", "--remote", "unix://", "--search"]
+        [
+            "resume",
+            "--remote",
+            "unix://",
+            "-a",
+            "on-request",
+            "--search"
+        ]
     );
     // A thread with the same Codex name, not made by the bridge: no root.
     let impostor = Uuid::new_v4().to_string();
@@ -518,6 +560,124 @@ async fn window(logs: &Path, name: &str) -> String {
         fs::read_to_string(&log).ok().filter(|t| !t.is_empty())
     })
     .await
+}
+
+/* REQ-034, REQ-049: Issue #171: restarting applies the newly selected
+policy to the same thread before client exec; native refusal runs no client. */
+#[tokio::test(flavor = "multi_thread")]
+async fn remote_permissions_apply_on_restart_and_refusal_stops_launch() {
+    let mut b = bridge("cp").await;
+    b.page
+        .ok(json!({"method": "save_spawn_settings", "codex": {"approvals": "bypass", "flags": ""}}))
+        .await;
+    let (_, args) = start(&b.page, &b.logs, &b.work, "dev").await;
+    let thread = resumed_thread(&args);
+    let id = format!("codex:{thread}");
+    assert!(b.codex.requests.lock().unwrap().iter().any(|r|
+        r["method"] == "thread/settings/update" && r["params"] == json!({
+            "threadId": thread, "approvalPolicy": "never", "sandboxPolicy": {"type": "dangerFullAccess"}, "approvalsReviewer": "user"
+        })
+    ));
+    eventually("the client is restartable", async || {
+        let preview = b
+            .page
+            .ok(json!({"method": "restart_preview", "session_id": id}))
+            .await;
+        preview["pid"].as_u64().filter(|pid| *pid > 0)
+    })
+    .await;
+    let preview = b
+        .page
+        .ok(json!({"method": "restart_preview", "session_id": id}))
+        .await;
+    /* REQ-049: A bypass-to-Ask reset is refused before stopping the client
+    because the native API has no configured-default reset operation. */
+    let settings_calls = b.codex.count("thread/settings/update");
+    b.page
+        .ok(json!({"method": "save_spawn_settings", "codex": {"approvals": "ask", "flags": ""}}))
+        .await;
+    let refused = b
+        .page
+        .ok(json!({"method": "restart_preview", "session_id": id}))
+        .await;
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("existing client was not stopped"),
+        "{refused}"
+    );
+    assert_eq!(b.codex.count("thread/settings/update"), settings_calls);
+    assert_eq!(refused["pid"], preview["pid"]);
+    let before_refusal = clients(&b.logs).len();
+    let (status, error) = b.page.call(json!({"method": "user_restart", "session_id": id, "pid": preview["pid"], "role": "dev", "flags": "", "resend": false})).await;
+    // The local admin RPC carries operation refusals in Reply::Error,
+    // with HTTP 200; it does not use HTTP error status for this contract.
+    assert_eq!(status, 200, "{error}");
+    assert_eq!(error["result"], "error", "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("existing client was not stopped"),
+        "{error}"
+    );
+    assert_eq!(clients(&b.logs).len(), before_refusal);
+    assert!(
+        session_bridge::spawn::process::command_line(preview["pid"].as_u64().unwrap() as u32)
+            .await
+            .is_ok()
+    );
+    b.page.ok(json!({"method": "save_spawn_settings", "codex": {"approvals": "on-request", "flags": "-c sandbox_mode=workspace-write"}})).await;
+    let before = clients(&b.logs).len();
+    /* REQ-049: A settings change while the new terminal waits must not
+    replace the policy checked before the existing client was stopped. */
+    fs::write(b.logs.join("hold-launch"), "").unwrap();
+    let restarting = b.page.call(json!({"method": "user_restart", "session_id": id, "pid": preview["pid"], "role": "dev", "flags": "", "resend": false}));
+    let change_settings = async {
+        eventually("the new terminal waits before claim", async || {
+            b.logs.join("launch-waiting").exists().then_some(())
+        })
+        .await;
+        b.page.ok(json!({"method": "save_spawn_settings", "codex": {"approvals": "ask", "flags": ""}})).await;
+        fs::remove_file(b.logs.join("hold-launch")).unwrap();
+    };
+    let ((status, restarted_reply), ()) = tokio::join!(restarting, change_settings);
+    assert_eq!(status, 200);
+    assert_eq!(restarted_reply["result"], "restarting", "{restarted_reply}");
+    let restarted = eventually("the same thread restarts", async || {
+        clients(&b.logs).get(before).cloned()
+    })
+    .await;
+    assert_eq!(resumed_thread(&restarted), thread);
+    assert!(
+        b.codex
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r["method"] == "thread/settings/update"
+                && r["params"] == json!({"threadId": thread, "approvalPolicy": "on-request", "sandboxPolicy": {"type": "workspaceWrite", "writableRoots": ["/extra-root"], "networkAccess": true}, "approvalsReviewer": "user"}))
+    );
+    b.page
+        .ok(json!({"method": "save_spawn_settings", "codex": {"approvals": "bypass", "flags": ""}}))
+        .await;
+    *b.codex.fail.lock().unwrap() = Some(Fail::Permissions);
+    let before = clients(&b.logs).len();
+    let started = b
+        .page
+        .ok(json!({"method": "spawn", "project": b.work, "agent": "codex", "role": "qa"}))
+        .await;
+    let said = window(&b.logs, started["name"].as_str().unwrap()).await;
+    assert!(
+        said.contains("Could not apply the selected Run permissions"),
+        "{said}"
+    );
+    assert!(
+        said.contains("selected permissions are disallowed"),
+        "{said}"
+    );
+    assert_eq!(clients(&b.logs).len(), before);
+    b.node.stop().await;
 }
 
 /* REQ-028: #82 AC-7, OQ-1, OQ-3 (S3c): when the app server cannot give a

@@ -14,6 +14,7 @@ mod agterm;
 pub mod choice;
 pub mod cli;
 pub mod launch;
+pub mod permissions;
 pub mod process;
 pub mod service;
 pub mod stop;
@@ -220,7 +221,7 @@ pub enum ClaudeApprovals {
     Plan,
     Bypass,
 }
-/// Codex's approvals. Only user starts take the saved Run selection.
+/// Codex's approvals, selected by the user for admin and root-worker starts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CodexApprovals {
@@ -896,30 +897,50 @@ pub fn runs_remote(settings: &SpawnSettings, by_user: bool, app_server: bool) ->
     app_server && (!by_user || settings.codex.remote)
 }
 
-/// The arguments before a session's own (name and first prompt): the flags
-/// that keep it connected to the bridge and away from interactive questions
-/// (always), then the chosen model and effort (always, REQ-045), then, for a
-/// session the user starts, its Run choices. Codex defaults to live search
-/// and user-started Codex sessions default to never approvals. Non-admin
-/// starts keep native approvals.
+/// Authorization established before building launch arguments. Only User
+/// adds saved extra flags; User and RootAgent inherit saved approvals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunOrigin {
+    User,
+    RootAgent,
+    Unattended,
+}
+
+impl RunOrigin {
+    pub(crate) fn is_user(self) -> bool {
+        self == Self::User
+    }
+}
+
 pub fn run_args(
     settings: &SpawnSettings,
     by_user: bool,
     app_server: bool,
     choice: &RunChoice,
 ) -> Result<Vec<String>, SpawnError> {
-    run_args_with_launch_flags(settings, by_user, app_server, choice, &[])
+    run_args_with_launch_flags(
+        settings,
+        if by_user {
+            RunOrigin::User
+        } else {
+            RunOrigin::Unattended
+        },
+        app_server,
+        choice,
+        &[],
+    )
 }
 
 /// Build arguments with the validated flags of a specific launch, including
 /// a restart. Explicit approval and search settings take precedence over defaults.
 pub(crate) fn run_args_with_launch_flags(
     settings: &SpawnSettings,
-    by_user: bool,
+    origin: RunOrigin,
     app_server: bool,
     choice: &RunChoice,
     launch_flags: &[String],
 ) -> Result<Vec<String>, SpawnError> {
+    let by_user = origin.is_user();
     let agent = choice.agent();
     let words = |list: &[&str]| list.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
     let mut flags = if by_user {
@@ -937,7 +958,7 @@ pub(crate) fn run_args_with_launch_flags(
         Agent::Claude => {
             args.extend(words(&["--disallowedTools", "AskUserQuestion"]));
             args.extend(choice_flags(choice));
-            if by_user {
+            if origin != RunOrigin::Unattended {
                 args.extend(words(match settings.claude.approvals {
                     ClaudeApprovals::Ask => &[],
                     ClaudeApprovals::AcceptEdits => &["--permission-mode", "acceptEdits"],
@@ -956,7 +977,7 @@ pub(crate) fn run_args_with_launch_flags(
                 args.extend(words(&["--remote", "unix://"]));
             }
             args.extend(choice_flags(choice));
-            if by_user {
+            if origin != RunOrigin::Unattended {
                 args.extend(words(match settings.codex.approvals {
                     CodexApprovals::Never
                         if strip_setting(agent, &flags, Setting::Approval).len() == flags.len() =>

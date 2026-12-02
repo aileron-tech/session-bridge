@@ -1519,3 +1519,28 @@ fn authorized_work_prompts_have_no_maintenance_preflight() {
         prompt.contains("Instructions from the user for this session:\nFix the assigned issue.")
     );
 }
+
+/* REQ-028, REQ-034: Issue #171: authorized root workers inherit the saved
+approval selection, but not saved arbitrary flags; senderless starts stay native. */
+#[test]
+fn root_workers_inherit_saved_approvals_without_extra_flags() {
+    for mut settings in every_settings() {
+        settings.codex.remote = true;
+        for agent in [Agent::Codex, Agent::Claude] {
+            let choice = RunChoice::plain(agent);
+            let mut approval_only = settings.clone();
+            approval_only.codex.flags.clear();
+            approval_only.claude.flags.clear();
+            let expected = run_args(&approval_only, true, true, &choice).unwrap();
+            let actual =
+                run_args_with_launch_flags(&settings, RunOrigin::RootAgent, true, &choice, &[])
+                    .unwrap();
+            assert_eq!(actual, expected, "{agent:?} {settings:?}");
+            assert_eq!(
+                run_args_with_launch_flags(&settings, RunOrigin::Unattended, true, &choice, &[])
+                    .unwrap(),
+                run_args(&settings, false, true, &choice).unwrap(),
+            );
+        }
+    }
+}
