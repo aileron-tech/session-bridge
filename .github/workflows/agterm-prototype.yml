@@ -30,12 +30,33 @@ jobs:
           echo "DEVELOPER_DIR=$selected/Contents/Developer" >> "$GITHUB_ENV"
           "$selected/Contents/Developer/usr/bin/xcodebuild" -version
       - name: Install build tools
-        run: brew install xcodegen zig@0.17
+        run: |
+          set -euo pipefail
+          brew install xcodegen
+          curl --fail --location https://ziglang.org/download/0.17.1/zig-x86_64-macos-0.17.1.tar.xz -o zig.tar.xz
+          echo "9af07b20319fbd0c92ee46ad23e81d6a782b1aaea2cfb8dcbff35f1d2c7ddbb7  zig.tar.xz" | shasum -a 256 -c -
+          tar -xf zig.tar.xz
+          echo "AGTERM_ZIG_PREFIX=$PWD/zig-x86_64-macos-0.17.1" >> "$GITHUB_ENV"
+          mkdir -p zig-x86_64-macos-0.17.1/bin
+          ln -s ../zig zig-x86_64-macos-0.17.1/bin/zig
       - name: Build unmodified upstream for Intel
         working-directory: upstream
         env:
           AGTERM_ZMX_TARGET: x86_64-macos.14.0
-        run: scripts/build.sh ARCHS=x86_64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY=-
+        run: |
+          set -euo pipefail
+          # Upstream asks Homebrew for this compiler; its formula is absent on the runner.
+          # Resolve only that lookup to the hash-verified official compiler, without patching source.
+          brew() {
+            if [[ "$#" = 2 && "$1" = --prefix && "$2" = zig@0.17 ]]; then
+              printf '%s\n' "$AGTERM_ZIG_PREFIX"
+            else
+              command brew "$@"
+            fi
+          }
+          export -f brew
+          export AGTERM_ZMX_ZIG="$AGTERM_ZIG_PREFIX/zig"
+          scripts/build.sh ARCHS=x86_64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY=-
       - name: Verify and package prototype
         working-directory: upstream
         run: |
