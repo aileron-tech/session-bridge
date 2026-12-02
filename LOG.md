@@ -901,3 +901,25 @@ Independent source review and corrected exact-head CI remain pending.
   persistence assertion cannot pass merely from an existing agterm default.
   The prior terminal choice remains restored in `finally`. Runtime validation
   of this revision is owned by the root session and was not run by the author.
+
+- Issue: #169; Release: #148. Root ran the strengthened permanent Run action
+  followed by approvals and flag checks through real headless CDP: 3/3 passed,
+  zero failures or skips. The existing user Run configuration was not changed.
+- The pinned Intel Agterm source build ran on macOS 15.7.7. Its original
+  hosted verification failed only because SwiftPM regenerated Package.resolved
+  originHash metadata. All dependency pins, other lock fields and source files
+  were unchanged; architecture, version and deep signature checks passed.
+  The recipe now permits only that metadata difference and rejects changed
+  pins or schema fields. The original failure and exact diff remain retained.
+- Actual native Codex Terra launch, list/send MCP replies and normal restart
+  passed through the Agterm adapter. Transparent private fault injection lost
+  one create reply and one restart reply: both surfaced uncertainty, retained
+  role claims and delivered real replies without duplicate session creation.
+  The QA UUID stayed fixed across three client PIDs. Foreground app and the
+  selected Agterm session stayed unchanged for all four creation calls.
+- All owned private clients, proxy, app and bridge were closed; the root,
+  shared native app server and installed 0.8.1 bridge survived. Immutable
+  native-prototype.c0df5c7f evidence binds 94 artifacts and the 150 actual Cargo
+  dependency inputs to the tested binary. A separately opened normal-profile
+  Agterm API is ready; first cold app activation can raise the app, as documented.
+  Release CI, publication, updater and installed 0.8.2 verification remain open.

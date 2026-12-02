@@ -111,7 +111,18 @@ jobs:
           done
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = 0.45.0
           codesign --verify --deep --strict "$app"
-          git diff --exit-code
+          python3 - <<'PY'
+          import json, pathlib, re, subprocess
+          lock = 'agtermCore/Package.resolved'
+          before = json.loads(subprocess.check_output(['git', 'show', 'HEAD:' + lock]))
+          after = json.loads(pathlib.Path(lock).read_text())
+          # SwiftPM regenerates its manifest-origin fingerprint for the selected toolchain.
+          # Dependency pins and every other lock field must remain byte-value equivalent.
+          for value in (before, after):
+              assert re.fullmatch(r'[0-9a-f]{64}', value.pop('originHash'))
+          assert before == after, 'Dependency lock changed beyond originHash metadata'
+          subprocess.run(['git', 'diff', '--exit-code', '--', '.', ':(exclude)' + lock], check=True)
+          PY
           echo 'architecture/version/signature/source checks PASS' > ../artifact/verification.txt
       - uses: actions/upload-artifact@v4
         if: always()
