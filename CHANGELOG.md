@@ -9,6 +9,8 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Fixes
 
+- Retry or close a Codex session that did not return after a restart while its pending messages wait safely.
+
 ## 0.8.5 - 2026-12-02
 
 ### Changes

@@ -139,6 +139,7 @@ function showRestartCheck(reply) {
 }
 
 function restartWhat(name, cwd, pid) {
+  if (pid === 0) return `${name} opens again in a new terminal on this laptop, in ${cwd}, continuing the same conversation under the same session id. Messages for it wait meanwhile.`;
   return `${name} (pid ${pid}) gets a stop signal and up to 10 s to exit, then opens again in a new terminal on this laptop, in ${cwd}, continuing the same conversation under the same session id. Messages for it wait meanwhile.`;
 }
 
@@ -193,7 +194,7 @@ async function confirmRestart(event) {
   restartBusy = true;
   $("restart-confirm").disabled = true;
   $("restart-confirm").textContent = "Restarting...";
-  $("restart-status").textContent = `Stopping ${record.name}: it gets up to 10 s to exit.`;
+  $("restart-status").textContent = pid === 0 ? `Opening ${record.name} again.` : `Stopping ${record.name}: it gets up to 10 s to exit.`;
   try {
     const reply = await call({ method: "user_restart", session_id: session.session_id, pid, ...restartValues() });
     restartBusy = false;
@@ -254,7 +255,9 @@ function watchRestarts() {
     const session = sessions.find((s) => s.session_id === id);
     if (session?.status === RESTART_LOST) {
       restartWatch.delete(id);
-      watch.note().textContent = `${watch.name} did not come back within 120 s; messages for it are now refused as for an ended session.`;
+      watch.note().textContent = session.restart?.ok
+        ? `${watch.name} did not come back within 120 s; messages for it wait until it returns or is closed.`
+        : `${watch.name} did not come back within 120 s; check its message delivery status.`;
     } else if (session && session.status !== "restarting") {
       restartWatch.delete(id);
       watch.note().textContent = `${watch.name} is back, in the same conversation.`;
