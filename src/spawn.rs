@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
 use thiserror::Error;
 
+#[cfg(target_os = "macos")]
+mod agterm;
 pub mod choice;
 pub mod cli;
 pub mod launch;
@@ -154,12 +156,14 @@ pub enum Terminal {
     #[default]
     Terminal,
     Iterm,
+    Agterm,
 }
 
-/// The terminal when the user chose none: iTerm2 when it is installed,
-/// else Terminal.
-pub fn default_terminal(iterm_installed: bool) -> Terminal {
-    if iterm_installed {
+/// Prefer a compatible installed agterm app, then iTerm2, then Terminal.
+pub fn default_terminal(agterm_installed: bool, iterm_installed: bool) -> Terminal {
+    if agterm_installed {
+        Terminal::Agterm
+    } else if iterm_installed {
         Terminal::Iterm
     } else {
         Terminal::Terminal
@@ -170,6 +174,7 @@ pub fn default_terminal(iterm_installed: bool) -> Terminal {
 /// the terminal filled in from [`default_terminal`] when none was chosen.
 pub fn load_settings(
     saved: Option<serde_json::Value>,
+    agterm_installed: bool,
     iterm_installed: bool,
 ) -> serde_json::Result<SpawnSettings> {
     let chosen = saved
@@ -180,7 +185,7 @@ pub fn load_settings(
         None => SpawnSettings::default(),
     };
     if !chosen {
-        settings.terminal = default_terminal(iterm_installed);
+        settings.terminal = default_terminal(agterm_installed, iterm_installed);
     }
     Ok(settings)
 }
@@ -536,6 +541,7 @@ pub fn terminal_command(
             // iTerm leaves the current tab selected; Terminal returns focus
             // after its New Tab shortcut and before running the launch (#91).
             let script = match terminal {
+                Terminal::Agterm => return None, // Its control socket is handled by the agterm spawner.
                 // Terminal has no create-tab AppleEvent. Use its standard
                 // shortcut, then bind the selected new TTY to the intended
                 // window before restoring the previous tab and app.

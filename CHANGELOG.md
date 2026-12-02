@@ -9,6 +9,16 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Fixes
 
+## 0.8.2 - 2026-12-02
+
+### Changes
+
+- Prefer a compatible installed agterm app for new macOS terminal settings,
+  and start sessions through its background control API. Saved terminal choices
+  remain available in Run.
+
+### Fixes
+
 ## 0.8.1 - 2026-12-02
 
 ### Changes

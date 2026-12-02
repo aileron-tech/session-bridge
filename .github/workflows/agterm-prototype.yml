@@ -1,0 +1,133 @@
+name: agterm Intel prototype
+
+on:
+  push:
+    branches: [prototype-agterm-intel]
+    paths: [.github/workflows/agterm-prototype.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    steps:
+      - name: Fetch pinned upstream source
+        run: |
+          git init upstream
+          git -C upstream remote add origin https://github.com/umputun/agterm.git
+          git -C upstream fetch --depth 1 origin refs/tags/v0.45.0:refs/tags/v0.45.0
+          git -C upstream checkout --detach v0.45.0
+          test "$(git -C upstream rev-parse HEAD)" = da326f5a70e5cf1324563c43a29411419fb1b47e
+          test "$(git -C upstream describe --tags --abbrev=0)" = v0.45.0
+      - name: Select installed Xcode 26
+        shell: bash
+        run: |
+          set -euo pipefail
+          selected=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          test -n "$selected"
+          echo "DEVELOPER_DIR=$selected/Contents/Developer" >> "$GITHUB_ENV"
+          "$selected/Contents/Developer/usr/bin/xcodebuild" -version
+      - name: Install build tools
+        run: |
+          set -euo pipefail
+          brew install xcodegen
+          curl --fail --location https://ziglang.org/download/0.17.1/zig-x86_64-macos-0.17.1.tar.xz -o zig.tar.xz
+          echo "9af07b20319fbd0c92ee46ad23e81d6a782b1aaea2cfb8dcbff35f1d2c7ddbb7  zig.tar.xz" | shasum -a 256 -c -
+          tar -xf zig.tar.xz
+          echo "AGTERM_ZIG_PREFIX=$PWD/zig-x86_64-macos-0.17.1" >> "$GITHUB_ENV"
+          mkdir -p zig-x86_64-macos-0.17.1/bin
+          ln -s ../zig zig-x86_64-macos-0.17.1/bin/zig
+      - uses: actions/cache/restore@v4
+        id: cache
+        with:
+          path: |
+            upstream/GhosttyKit.xcframework
+            upstream/agterm/Resources/ghostty
+            upstream/agterm/Resources/terminfo
+            upstream/agterm/Resources/zmx
+            upstream/.ghostty-build-stamp
+            upstream/.zmx-build-stamp
+          key: agterm-v0450-intel-xcode263-zig0171-libraries-v1
+      - name: Stage pinned terminal libraries
+        id: libraries
+        working-directory: upstream
+        env:
+          AGTERM_ZMX_TARGET: x86_64-macos.14.0
+        run: |
+          set -euo pipefail
+          # Upstream asks Homebrew for this compiler; its formula is absent on the runner.
+          # Resolve only that lookup to the hash-verified official compiler, without patching source.
+          brew() {
+            if [[ "$#" = 2 && "$1" = --prefix && "$2" = zig@0.17 ]]; then
+              printf '%s\n' "$AGTERM_ZIG_PREFIX"
+            else
+              command brew "$@"
+            fi
+          }
+          export -f brew
+          export AGTERM_ZMX_ZIG="$AGTERM_ZIG_PREFIX/zig"
+          scripts/setup.sh
+      - uses: actions/cache/save@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            upstream/GhosttyKit.xcframework
+            upstream/agterm/Resources/ghostty
+            upstream/agterm/Resources/terminfo
+            upstream/agterm/Resources/zmx
+            upstream/.ghostty-build-stamp
+            upstream/.zmx-build-stamp
+          key: agterm-v0450-intel-xcode263-zig0171-libraries-v1
+      - name: Build unmodified upstream for Intel
+        working-directory: upstream
+        env:
+          AGTERM_ZMX_TARGET: x86_64-macos.14.0
+          AGTERM_ZMX_ZIG: ${{ env.AGTERM_ZIG_PREFIX }}/zig
+        run: scripts/build.sh ARCHS=x86_64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY=-
+      - name: Package available build and diagnostics
+        if: always()
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          mkdir -p ../artifact
+          git rev-parse HEAD > ../artifact/upstream-commit.txt
+          git diff da326f5a70e5cf1324563c43a29411419fb1b47e > ../artifact/upstream.diff
+          app=build/DerivedData/Build/Products/Release/agterm.app
+          if [[ -d "$app" ]]; then
+            ditto -c -k --sequesterRsrc --keepParent "$app" ../artifact/agterm-0.45.0-intel-prototype.zip
+            shasum -a 256 ../artifact/agterm-0.45.0-intel-prototype.zip > ../artifact/SHA256SUMS
+          fi
+      - name: Verify prototype
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          app=build/DerivedData/Build/Products/Release/agterm.app
+          for executable in agterm agtermctl agterm-session-host zmx; do
+            file "$app/Contents/MacOS/$executable"
+            lipo "$app/Contents/MacOS/$executable" -verify_arch x86_64
+          done
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = 0.45.0
+          codesign --verify --deep --strict "$app"
+          python3 - <<'PY'
+          import json, pathlib, re, subprocess
+          lock = 'agtermCore/Package.resolved'
+          pinned = 'da326f5a70e5cf1324563c43a29411419fb1b47e'
+          before = json.loads(subprocess.check_output(['git', 'show', pinned + ':' + lock]))
+          after = json.loads(pathlib.Path(lock).read_text())
+          # SwiftPM regenerates its manifest-origin fingerprint for the selected toolchain.
+          # Dependency pins and every other lock field must remain byte-value equivalent.
+          for value in (before, after):
+              assert re.fullmatch(r'[0-9a-f]{64}', value.pop('originHash'))
+          assert before == after, 'Dependency lock changed beyond originHash metadata'
+          subprocess.run(['git', 'diff', '--exit-code', pinned, '--', '.', ':(exclude)' + lock], check=True)
+          PY
+          echo 'architecture/version/signature/source checks PASS' > ../artifact/verification.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agterm-0.45.0-intel-prototype
+          path: artifact/
+          if-no-files-found: error

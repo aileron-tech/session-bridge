@@ -848,3 +848,84 @@ Independent source review and corrected exact-head CI remain pending.
   interaction limit; iTerm's direct object-returning creation is the verified
   default on this host. User explicitly directed publication. This decision
   does not claim Apple Terminal UI QA or concurrent manual-input attribution.
+
+## 2026-12-02 - Issue #169: agterm terminal prototype
+
+- Added agterm as a macOS Run choice and the preference for new settings when
+  a compatible installed executable exists. Explicit saved choices remain.
+- The adapter uses agterm 0.45.0's local control API, pins a local window and
+  sends the existing bridge launch-token command with noSelect. Bridge identity,
+  role assignment, native arguments and approval selection retain their owners.
+- Lost create replies retain the pending claim/role and surface uncertainty;
+  they do not retry creation or fall back to another terminal.
+- Preserved the unsupported-choice RED and the first component GREEN (64/64).
+  Intel app build, real agterm/Codex verification, final checks and release
+  are still pending. No new default has been installed from this prototype.
+
+- Candidate 0.8.2: old-bundle and stale-socket regressions reproduced 2 FAIL
+  before correction; native bundle version/architecture selection and read-only
+  version probing now pass 69/69 spawn component checks. The architecture
+  check uses lipo input-first; a positive compatible-bundle test caught the
+  original incorrect argument order. Test fixtures use the native test binary
+  because system tools carry arm64e rather than generic arm64 on Apple Silicon.
+- Affected spawn/Codex remote integrations passed 7/7 + 3/3 on the first
+  prototype. Corrected source built and all-target Clippy passed; final
+  candidate integration/CI and actual agterm runtime remain pending. A real
+  headless CDP Run-form check passed 3/3, including persisted agterm selection,
+  approval settings and flag validation, without touching installed settings.
+- The first hosted Intel app build was canceled before an invalid lipo guard
+  could reject its output. The corrected recipe retains the upstream v0.45.0
+  tag so build metadata is 0.45.0, checks native executable architecture and
+  signatures, stages a reusable library cache, and retains build diagnostics.
+  Its result is still pending. No agterm installation/default or 0.8.2 release
+  is claimed by this candidate preparation.
+
+- Exact 0.8.2 source 98dc165 passed 69 component checks, spawn 7/7,
+  Codex remote 3/3, a native binary build and all-target Clippy. Independent
+  source review accepted the corrected installation selection and stale-socket
+  handling. Actual Agterm/Codex execution remains pending the Intel app build.
+- Matched the hosted library cache restore/save keys and paths so a later
+  prototype attempt reuses the already staged libraries. This workflow-only
+  correction does not change the currently running pinned app build.
+
+- Issue: #169; Release: #148. Registered the existing REQ-028 Run terminal
+  QA as `run.terminal`, including restoration of the previous terminal setting
+  in `finally`. `bun qa/run.ts --list` lists the new action. The first sandbox
+  CDP attempt failed because the relative SB_BIN did not resolve from the
+  daemon's test home; the absolute-path attempt failed with OS error 1 during
+  Codex discovery. The requested outside-sandbox run was canceled before it
+  executed. The author did not verify the new action at runtime; final-candidate
+  CDP verification remains with the root session.
+- Issue: #169; Release: #148. Strengthened `run.terminal` to begin from an
+  explicit iTerm choice and check that choice before saving agterm, so the
+  persistence assertion cannot pass merely from an existing agterm default.
+  The prior terminal choice remains restored in `finally`. Runtime validation
+  of this revision is owned by the root session and was not run by the author.
+
+- Issue: #169; Release: #148. Root ran the strengthened permanent Run action
+  followed by approvals and flag checks through real headless CDP: 3/3 passed,
+  zero failures or skips. The existing user Run configuration was not changed.
+- The pinned Intel Agterm source build ran on macOS 15.7.7. Its original
+  hosted verification failed only because SwiftPM regenerated Package.resolved
+  originHash metadata. All dependency pins, other lock fields and source files
+  were unchanged; architecture, version and deep signature checks passed.
+  The recipe now permits only that metadata difference and rejects changed
+  pins or schema fields. The original failure and exact diff remain retained.
+- Actual native Codex Terra launch, list/send MCP replies and normal restart
+  passed through the Agterm adapter. Transparent private fault injection lost
+  one create reply and one restart reply: both surfaced uncertainty, retained
+  role claims and delivered real replies without duplicate session creation.
+  The QA UUID stayed fixed across three client PIDs. Foreground app and the
+  selected Agterm session stayed unchanged for all four creation calls.
+- All owned private clients, proxy, app and bridge were closed; the root,
+  shared native app server and installed 0.8.1 bridge survived. Immutable
+  native-prototype.c0df5c7f evidence binds 94 artifacts and the 150 actual Cargo
+  dependency inputs to the tested binary. A separately opened normal-profile
+  Agterm API is ready; first cold app activation can raise the app, as documented.
+  Release CI, publication, updater and installed 0.8.2 verification remain open.
+- Independent recipe review found that an index-based diff could miss a staged
+  source change. Both the archived source diff and verification now compare
+  directly with pinned da326f5a; the lock baseline also uses that commit. An
+  isolated real Git checkout reproduced the old false acceptance and proved
+  that the new guard rejects the same staged tracked-file change. Metadata-only
+  acceptance and dependency/schema refusals remain covered and passing.

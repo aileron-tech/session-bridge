@@ -2822,10 +2822,11 @@ function approvalsLabel(agent) {
 }
 
 function renderRunNav() {
+  const terminal = [...$("run-terminal").options].find((o) => o.value === spawnSettings.terminal)?.text ?? spawnSettings.terminal;
   renderNav("run", [
     { items: [{ key: "all", label: "All settings", pane: "all-panes" }] },
     { heading: "Settings", items: [
-      { key: "terminal", label: "Terminal app", sub: spawnSettings.terminal === "iterm" ? "iTerm2" : "Terminal", pane: "terminal" },
+      { key: "terminal", label: "Terminal app", sub: terminal, pane: "terminal" },
       { key: "claude", label: "Claude", sub: approvalsLabel("claude"), pane: "claude" },
       { key: "codex", label: "Codex", sub: approvalsLabel("codex"), pane: "codex" },
     ] },

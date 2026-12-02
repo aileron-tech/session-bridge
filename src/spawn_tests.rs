@@ -698,25 +698,46 @@ installed, else in Terminal; a choice the user saved is kept. */
 #[test]
 fn prefers_iterm_unless_the_user_chose() {
     use serde_json::json;
-    assert_eq!(load_settings(None, true).unwrap().terminal, Terminal::Iterm);
     assert_eq!(
-        load_settings(None, false).unwrap().terminal,
+        load_settings(None, false, true).unwrap().terminal,
+        Terminal::Iterm
+    );
+    assert_eq!(
+        load_settings(None, false, false).unwrap().terminal,
         Terminal::Terminal
     );
     let names = json!({"short_names": {"mono": "m"}});
-    let loaded = load_settings(Some(names), true).unwrap();
+    let loaded = load_settings(Some(names), false, true).unwrap();
     assert_eq!(loaded.terminal, Terminal::Iterm);
     assert_eq!(loaded.short_names["mono"], "m");
     let chose = json!({"terminal": "terminal"});
     assert_eq!(
-        load_settings(Some(chose), true).unwrap().terminal,
+        load_settings(Some(chose), false, true).unwrap().terminal,
         Terminal::Terminal
     );
     let chose = json!({"terminal": "iterm"});
     assert_eq!(
-        load_settings(Some(chose), false).unwrap().terminal,
+        load_settings(Some(chose), false, false).unwrap().terminal,
         Terminal::Iterm
     );
+}
+
+/* REQ-028: The Run terminal choice accepts agterm and preserves it when saved. */
+#[test]
+fn accepts_the_agterm_terminal_choice() {
+    assert_eq!(
+        load_settings(None, true, true).unwrap().terminal,
+        Terminal::Agterm
+    );
+    assert_eq!(
+        load_settings(Some(serde_json::json!({"terminal":"iterm"})), true, true)
+            .unwrap()
+            .terminal,
+        Terminal::Iterm
+    );
+    let settings = load_settings(Some(serde_json::json!({"terminal": "agterm"})), true, true)
+        .expect("agterm is a supported terminal choice");
+    assert_eq!(serde_json::to_value(settings.terminal).unwrap(), "agterm");
 }
 
 /* REQ-028: A started agent runs without CLAUDE_CONFIG_DIR / CODEX_HOME when
@@ -821,7 +842,7 @@ and live search, with the existing sandbox selection left to Codex. */
 #[test]
 fn codex_launch_defaults_to_never_approvals_and_live_search() {
     for saved in [None, Some(serde_json::json!({"codex": {}}))] {
-        let settings = load_settings(saved, false).unwrap();
+        let settings = load_settings(saved, false, false).unwrap();
         assert_eq!(
             plain_args(Agent::Codex, &settings, true, false).unwrap(),
             strings(&["--ask-for-approval", "never", "--search"])
@@ -850,6 +871,7 @@ fn codex_launch_defaults_preserve_explicit_run_overrides() {
             "flags": "--config=web_search=disabled -c sandbox_mode=read-only"
         }})),
         false,
+        false,
     )
     .unwrap();
     assert_eq!(
@@ -869,6 +891,7 @@ fn codex_launch_defaults_preserve_explicit_run_overrides() {
 
     let settings = load_settings(
         Some(serde_json::json!({"codex": {"flags": "-c approval_policy=on-request --search"}})),
+        false,
         false,
     )
     .unwrap();
