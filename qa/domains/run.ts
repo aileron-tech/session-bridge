@@ -23,8 +23,10 @@ export const run: Domain = {
       await ctx.pageOk({ method: "import_aliases" });
       const previous = await ctx.pageOk({ method: "spawn_settings" });
       try {
+        await ctx.pageOk({ method: "save_spawn_settings", terminal: "iterm" });
         await ctx.step("open Run and choose agterm", async () => {
           await openRun(ctx, { imported: false });
+          await ctx.page.waitFor(() => (document.getElementById("run-terminal") as HTMLSelectElement).value === "iterm", { message: "initial iterm choice" });
           await ctx.page.select("#run-terminal", "agterm");
           await ctx.page.click("#run-save");
           await ctx.page.textContains("#run-note", "Saved.");

@@ -896,3 +896,8 @@ Independent source review and corrected exact-head CI remain pending.
   Codex discovery. The requested outside-sandbox run was canceled before it
   executed. The author did not verify the new action at runtime; final-candidate
   CDP verification remains with the root session.
+- Issue: #169; Release: #148. Strengthened `run.terminal` to begin from an
+  explicit iTerm choice and check that choice before saving agterm, so the
+  persistence assertion cannot pass merely from an existing agterm default.
+  The prior terminal choice remains restored in `finally`. Runtime validation
+  of this revision is owned by the root session and was not run by the author.
