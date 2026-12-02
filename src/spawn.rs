@@ -533,14 +533,55 @@ pub fn terminal_command(
     match os {
         Os::MacOs => {
             let line = format!("exec {line}");
-            // Neither script activates the terminal app: a start never takes
-            // the user's focus (#91).
+            // iTerm leaves the current tab selected; Terminal returns focus
+            // after its New Tab shortcut and before running the launch (#91).
             let script = match terminal {
-                // Terminal has no command form: the window opens on an empty
-                // script and the line is sent once the shell has printed and
-                // waits at its prompt (not busy), never while it starts.
+                // Terminal has no create-tab AppleEvent. Use its standard
+                // shortcut, then bind the selected new TTY to the intended
+                // window before restoring the previous tab and app.
                 Terminal::Terminal => format!(
-                    "tell application \"Terminal\"\nset t to do script \"\"\nset custom title of t to {}\nrepeat 100 times\nif (contents of t) is not \"\" and not (busy of t) then exit repeat\ndelay 0.1\nend repeat\ndelay 0.3\ndo script {} in t\nend tell",
+                    concat!(
+                        "tell application \"Terminal\"\n",
+                        "if (count of windows) = 0 then\nset t to do script \"\"\nelse\n",
+                        "set targetWindowID to id of front window\n",
+                        "set targetWindow to a reference to window id targetWindowID\n",
+                        "tell application \"System Events\"\n",
+                        "set previousApp to first application process whose frontmost is true\nend tell\n",
+                        "set previousTTY to \"\"\nset targetTTY to \"\"\nset failureNumber to 0\n",
+                        "try\ntell application \"System Events\"\ntell process \"Terminal\"\n",
+                        "set frontmost to true\nrepeat 20 times\nif frontmost then exit repeat\ndelay 0.1\nend repeat\n",
+                        "if not frontmost then error \"Could not focus Terminal to create a new tab\"\n",
+                        "end tell\nend tell\n",
+                        "set oldTTYs to tty of every tab of targetWindow\n",
+                        "if \"\" is in oldTTYs then error \"A Terminal tab in the target window is still opening\"\n",
+                        "set previousTTY to tty of selected tab of targetWindow\n",
+                        "if id of front window is not targetWindowID then error \"The target Terminal window lost focus\"\n",
+                        "tell application \"System Events\"\ntell process \"Terminal\"\n",
+                        "if not frontmost then error \"Terminal lost focus before creating a new tab\"\n",
+                        "keystroke \"t\" using command down\nend tell\nend tell\n",
+                        "repeat 50 times\nset currentTTYs to tty of every tab of targetWindow\n",
+                        "if (count of currentTTYs) > (count of oldTTYs) + 1 then error \"Multiple Terminal tabs opened in the target window\"\n",
+                        "if (count of currentTTYs) = (count of oldTTYs) + 1 then\n",
+                        "repeat with oldTTY in oldTTYs\n",
+                        "if (contents of oldTTY) is not in currentTTYs then error \"A Terminal tab changed during tab creation\"\nend repeat\n",
+                        "set newTab to selected tab of targetWindow\nset newTTY to tty of newTab\n",
+                        "if newTTY is not \"\" and newTTY is not in oldTTYs and newTTY is in currentTTYs then\n",
+                        "set targetTTY to newTTY\nexit repeat\nend if\nend if\ndelay 0.1\nend repeat\n",
+                        "if targetTTY is \"\" then error \"Could not identify the new Terminal tab\"\n",
+                        "on error errorText number errorNumber\n",
+                        "set failureText to errorText\nset failureNumber to errorNumber\nend try\n",
+                        "try\nif previousTTY is not \"\" then\n",
+                        "set oldTab to a reference to (first tab of (window id targetWindowID) whose tty is previousTTY)\n",
+                        "if exists oldTab then set selected of oldTab to true\nend if\n",
+                        "on error selectionText number selectionNumber\nif failureNumber = 0 then\n",
+                        "set failureText to selectionText\nset failureNumber to selectionNumber\nend if\nend try\n",
+                        "tell application \"System Events\" to set frontmost of previousApp to true\n",
+                        "if failureNumber is not 0 then error failureText number failureNumber\n",
+                        "set t to a reference to (first tab of (window id targetWindowID) whose tty is targetTTY)\nend if\n",
+                        "set custom title of t to {}\nrepeat 100 times\n",
+                        "if (contents of t) is not \"\" and not (busy of t) then exit repeat\ndelay 0.1\nend repeat\n",
+                        "delay 0.3\ndo script {} in t\nend tell"
+                    ),
                     applescript_string(title),
                     applescript_string(&line)
                 ),

@@ -357,9 +357,16 @@ folder's name; change it in the same form. Where it opens:
 
 | System | Where |
 | --- | --- |
-| macOS | A new tab in iTerm2's front window when iTerm2 is installed, else a Terminal window (choose in the form) |
+| macOS | A new tab in an existing iTerm2 or Terminal window; a new window when none is open (choose the app in the form) |
 | Windows | A `cmd` console window |
 | Linux | Off screen: a tmux session, else screen, else a detached `script`; attach with `tmux attach -t <name>` or `screen -r <name>` |
+
+Terminal uses its standard New Tab shortcut when a window is open. macOS
+Automation and Accessibility access must allow that action; a refused action
+fails the start before the launch command is sent to any existing tab.
+While Terminal opens the tab, avoid manually adding tabs to the same window.
+iTerm creates and returns the target tab directly and does not have this
+shortcut-attribution limitation.
 
 How a session you start runs is set on the **Run** tab: the terminal app,
 and for each agent an approvals choice (Claude: Ask, Accept edits, Auto,
