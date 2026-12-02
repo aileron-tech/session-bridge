@@ -929,3 +929,13 @@ Independent source review and corrected exact-head CI remain pending.
   isolated real Git checkout reproduced the old false acceptance and proved
   that the new guard rejects the same staged tracked-file change. Metadata-only
   acceptance and dependency/schema refusals remain covered and passing.
+
+## 2026-12-02 - Explicit full CI invocation (issue #171)
+
+- Add workflow_dispatch to the existing CI workflow so release verification
+  can request the complete suite on an exact ref when PR events expose no run.
+  This does not diagnose the missing hosted event or replace its evidence.
+- All jobs, steps, triggers already present, and permissions are unchanged.
+  Parsed YAML comparison verifies the only workflow difference is the new
+  event. Wingbox classifies the unchanged workflow blob as non-source; job
+  dependencies were checked directly in YAML. No product code changed.
