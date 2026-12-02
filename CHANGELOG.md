@@ -9,6 +9,17 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Fixes
 
+## 0.8.3 - 2026-12-02
+
+### Changes
+
+### Fixes
+
+- Apply saved approval choices to root-started workers and remote Codex
+  launches and restarts, so selected unattended sessions do not stop for prompts.
+  Restarts retain the validated settings; incomplete native-default resets are
+  refused before the existing client stops.
+
 ## 0.8.2 - 2026-12-02
 
 ### Changes

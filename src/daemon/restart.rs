@@ -44,6 +44,7 @@ struct Plan {
     flags: String,
     prompt: Option<String>,
     run: Vec<String>,
+    settings: spawn::SpawnSettings,
 }
 
 /// What the user asks a restart to change.
@@ -161,14 +162,23 @@ impl Control {
             None
         };
         let settings = self.spawn_settings.lock().await.clone();
-        let run =
-            spawn::run_args_with_launch_flags(&settings, true, self.app_server(), &choice, &extra)?;
+        let run = spawn::run_args_with_launch_flags(
+            &settings,
+            spawn::RunOrigin::User,
+            self.app_server(),
+            &choice,
+            &extra,
+        )?;
+        if record.agent == Agent::Codex && spawn::runs_remote(&settings, true, self.app_server()) {
+            spawn::permissions::for_restart(&run)?;
+        }
         Ok(Plan {
             role: role.name,
             choice,
             flags,
             prompt,
             run,
+            settings,
         })
     }
 
@@ -239,6 +249,7 @@ impl Control {
             flags,
             prompt,
             run: _,
+            settings,
         } = self
             .plan(
                 &record,
@@ -253,7 +264,6 @@ impl Control {
             )
             .await?;
         let book = self.roles.lock().await.clone();
-        let settings = self.spawn_settings.lock().await.clone();
         let resume = resume_of(&target, &record)?;
 
         // R-4: away, not ended, from now on; then the process ends.
@@ -345,7 +355,8 @@ impl Control {
                 token,
                 Pending {
                     choice,
-                    by_user: true,
+                    origin: spawn::RunOrigin::User,
+                    settings: settings.clone(),
                     cwd: record.cwd.clone(),
                     name: target.name.clone(),
                     prompt: prompt.clone().unwrap_or_default(),

@@ -2935,7 +2935,7 @@ dependencies = [
 
 [[package]]
 name = "session-bridge"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "anyhow",
  "axum",

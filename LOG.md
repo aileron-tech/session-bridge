@@ -929,3 +929,43 @@ Independent source review and corrected exact-head CI remain pending.
   isolated real Git checkout reproduced the old false acceptance and proved
   that the new guard rejects the same staged tracked-file change. Metadata-only
   acceptance and dependency/schema refusals remain covered and passing.
+
+
+## 2026-12-02 - Saved worker permissions (issue #171, release #149 / 0.8.3)
+
+- User starts and validated root worker starts now inherit the saved harness
+  approval choice. Senderless starts retain native defaults; arbitrary saved
+  extra flags remain user-start-only. Existing root identity, role and project
+  checks are unchanged.
+- Codex 0.173 remote resume ignores permission CLI overrides. The bridge now
+  applies explicit choices through native config/read, thread/resume and
+  thread/settings/update before the terminal client runs. Native requirements
+  and refusals remain authoritative. Workspace roots/network/exclusions and
+  reviewer configuration are preserved unless explicitly overridden.
+- The native API cannot reset an existing thread to computed configured
+  defaults. Incomplete remote restart choices fail before the old client is
+  stopped; explicit approval+sandbox choices work. README documents this limit.
+- Independent review found a settings-change race between restart preflight
+  and claim. A deterministic terminal gate reproduced it (0/1), then pinning
+  the validated Run settings through Pending passed the same regression (1/1).
+- Earlier failing-first root-approval and native-wire evidence is retained.
+  Before the race correction: 73 spawn units, 4 remote integration cases,
+  7 spawn integration cases, formatting and workspace Clippy passed. One
+  added refusal assertion incorrectly expected an HTTP error; the existing
+  admin contract is HTTP 200 with Reply::Error. Its original failure is kept,
+  and the corrected assertion checks the refusal and the original live PID.
+- Real native candidate 05a68a12 launched Codex Terra in Agterm, completed bridge
+  list/send with delivered receipt ecdf840a, then restarted the same thread
+  01a23762 from PID 89749 to 90749 and delivered receipt 84fa3ac1. All three
+  observed turns used never/danger-full-access. The harness did not change
+  that thread's permissions or MCP approval map. Owned clients and private
+  daemon were closed; root, shared native server and installed bridge survived.
+  This runtime evidence predates the settings-race correction; final source
+  checks, release CI and installed-version acceptance are recorded separately.
+- Wingbox impact preceded production/test edits; restart/spawning reach the
+  daemon entrypoint and discovery/role/launch boundaries. The remote and spawn
+  integration suites cover those flows, permissions units cover parsing and
+  configuration precedence, and the wire test preserves thread/start. Native
+  Codex source was inspected across repositories because those contracts are
+  not edges in the bridge graph. Original failures and impact outputs remain
+  under .scratch/issue-171-evidence in the hotfix checkout.

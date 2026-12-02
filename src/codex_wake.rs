@@ -15,8 +15,8 @@ use uuid::Uuid;
 
 mod thread;
 pub use thread::{
-    Interrupt, StartedThread, ThreadFailure, create_thread, interrupt, started_thread,
-    thread_name_set, thread_start, turn_interrupt,
+    Interrupt, StartedThread, ThreadFailure, create_thread, interrupt, set_permissions,
+    started_thread, thread_name_set, thread_permissions, thread_start, turn_interrupt,
 };
 
 /// The queued submission id `codex queue` prints:
