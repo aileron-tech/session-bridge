@@ -879,3 +879,11 @@ Independent source review and corrected exact-head CI remain pending.
   signatures, stages a reusable library cache, and retains build diagnostics.
   Its result is still pending. No agterm installation/default or 0.8.2 release
   is claimed by this candidate preparation.
+
+- Exact 0.8.2 source 98dc165 passed 69 component checks, spawn 7/7,
+  Codex remote 3/3, a native binary build and all-target Clippy. Independent
+  source review accepted the corrected installation selection and stale-socket
+  handling. Actual Agterm/Codex execution remains pending the Intel app build.
+- Matched the hosted library cache restore/save keys and paths so a later
+  prototype attempt reuses the already staged libraries. This workflow-only
+  correction does not change the currently running pinned app build.

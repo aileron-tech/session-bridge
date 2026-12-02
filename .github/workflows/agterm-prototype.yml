@@ -50,8 +50,7 @@ jobs:
             upstream/agterm/Resources/zmx
             upstream/.ghostty-build-stamp
             upstream/.zmx-build-stamp
-            upstream/agtermCore/.build/helpers
-          key: agterm-v0450-intel-xcode263-zig0171-v1
+          key: agterm-v0450-intel-xcode263-zig0171-libraries-v1
       - name: Stage pinned terminal libraries
         id: libraries
         working-directory: upstream
