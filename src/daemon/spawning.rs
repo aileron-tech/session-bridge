@@ -300,6 +300,9 @@ impl Control {
             Err(e) => Err(e),
         };
         if let Err(e) = opened {
+            if e.is::<crate::spawn::service::UncertainOpen>() {
+                return Err(e);
+            }
             self.pending.lock().await.remove(&token);
             let mut book = self.roles.lock().await;
             let next = book.assign(&name, previous.as_deref())?;

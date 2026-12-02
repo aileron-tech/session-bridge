@@ -848,3 +848,34 @@ Independent source review and corrected exact-head CI remain pending.
   interaction limit; iTerm's direct object-returning creation is the verified
   default on this host. User explicitly directed publication. This decision
   does not claim Apple Terminal UI QA or concurrent manual-input attribution.
+
+## 2026-12-02 - Issue #169: agterm terminal prototype
+
+- Added agterm as a macOS Run choice and the preference for new settings when
+  a compatible installed executable exists. Explicit saved choices remain.
+- The adapter uses agterm 0.45.0's local control API, pins a local window and
+  sends the existing bridge launch-token command with noSelect. Bridge identity,
+  role assignment, native arguments and approval selection retain their owners.
+- Lost create replies retain the pending claim/role and surface uncertainty;
+  they do not retry creation or fall back to another terminal.
+- Preserved the unsupported-choice RED and the first component GREEN (64/64).
+  Intel app build, real agterm/Codex verification, final checks and release
+  are still pending. No new default has been installed from this prototype.
+
+- Candidate 0.8.2: old-bundle and stale-socket regressions reproduced 2 FAIL
+  before correction; native bundle version/architecture selection and read-only
+  version probing now pass 69/69 spawn component checks. The architecture
+  check uses lipo input-first; a positive compatible-bundle test caught the
+  original incorrect argument order. Test fixtures use the native test binary
+  because system tools carry arm64e rather than generic arm64 on Apple Silicon.
+- Affected spawn/Codex remote integrations passed 7/7 + 3/3 on the first
+  prototype. Corrected source built and all-target Clippy passed; final
+  candidate integration/CI and actual agterm runtime remain pending. A real
+  headless CDP Run-form check passed 3/3, including persisted agterm selection,
+  approval settings and flag validation, without touching installed settings.
+- The first hosted Intel app build was canceled before an invalid lipo guard
+  could reject its output. The corrected recipe retains the upstream v0.45.0
+  tag so build metadata is 0.45.0, checks native executable architecture and
+  signatures, stages a reusable library cache, and retains build diagnostics.
+  Its result is still pending. No agterm installation/default or 0.8.2 release
+  is claimed by this candidate preparation.

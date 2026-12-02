@@ -1485,6 +1485,7 @@ pub async fn run(config: Config) -> Result<()> {
         } else {
             None
         },
+        service::agterm_installed(&config.home),
         service::iterm_installed(&config.home),
     )?;
     let user = store.user()?;
@@ -1588,7 +1589,8 @@ pub async fn run(config: Config) -> Result<()> {
         launches: launches.clone(),
         spawners: {
             let stand_in = config.terminal.clone();
-            Arc::new(move |terminal| service::for_this_system(stand_in.as_deref(), terminal))
+            let home = config.home.clone();
+            Arc::new(move |terminal| service::for_this_system(stand_in.as_deref(), terminal, &home))
         },
         launch_state: (!config.supervised).then(|| config.state.clone()),
         homes: [

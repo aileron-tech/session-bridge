@@ -363,6 +363,9 @@ impl Control {
         }
         .await;
         if let Err(e) = resumed {
+            if e.is::<crate::spawn::service::UncertainOpen>() {
+                return Err(e);
+            }
             self.pending.lock().await.remove(&token);
             self.events.send(cancel()).await?;
             return Err(e.context(format!("{} ended and did not restart", target.name)));

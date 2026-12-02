@@ -357,9 +357,20 @@ folder's name; change it in the same form. Where it opens:
 
 | System | Where |
 | --- | --- |
-| macOS | A new tab in an existing iTerm2 or Terminal window; a new window when none is open (choose the app in the form) |
+| macOS | A new agterm session through its local control API, or a new iTerm2/Terminal tab; a window when none is open (choose the app in Run) |
 | Windows | A `cmd` console window |
 | Linux | Off screen: a tmux session, else screen, else a detached `script`; attach with `tmux attach -t <name>` or `screen -r <name>` |
+
+[agterm](https://github.com/umputun/agterm) 0.45.0 or later is preferred for
+new settings when a compatible app is installed in `~/Applications` or
+`/Applications`. Existing saved terminal choices are preserved. Its control
+API creates a session in a pinned local window without selecting it; mirrored
+remote windows never receive a bridge launch. Starting the app or creating its
+first window can raise agterm. The official Mac download supports Apple Silicon;
+an Intel source build must be verified before selecting it on an Intel Mac.
+The app's existing `AGTERM_STATE_DIR` selects a separate control socket when set.
+An uncertain create reply is reported without retrying or falling back to another
+terminal; inspect the session before retrying.
 
 Terminal uses its standard New Tab shortcut when a window is open. macOS
 Automation and Accessibility access must allow that action; a refused action

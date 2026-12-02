@@ -36,12 +36,22 @@ pub trait Spawner: Send + Sync {
 
 /// The spawner of this system: `stand_in` (tests) when set, else the
 /// system's own, with the user's macOS terminal choice.
-pub fn for_this_system(stand_in: Option<&str>, terminal: Terminal) -> Result<Box<dyn Spawner>> {
+pub fn for_this_system(
+    stand_in: Option<&str>,
+    terminal: Terminal,
+    home: &std::path::Path,
+) -> Result<Box<dyn Spawner>> {
     if let Some(program) = stand_in {
         return Ok(Box::new(StandIn {
             program: program.into(),
         }));
     }
+    #[cfg(target_os = "macos")]
+    if terminal == Terminal::Agterm {
+        return Ok(Box::new(super::agterm::Agterm::new(home)?));
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = home;
     match current_os() {
         Os::MacOs => Ok(Box::new(MacTerminal { terminal })),
         Os::Windows => Ok(Box::new(WindowsConsole)),
@@ -89,6 +99,24 @@ pub fn iterm_installed(home: &std::path::Path) -> bool {
         .any(|app| app.exists())
 }
 
+/// Whether agterm has a native executable compatible with this Mac.
+pub fn agterm_installed(home: &std::path::Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        super::agterm::installed(home)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = home;
+        false
+    }
+}
+
+/// The create request may have succeeded. Retain the claim and role until reconciled.
+#[derive(Debug, thiserror::Error)]
+#[error("The terminal may have opened the session; inspect it before retrying: {0}")]
+pub struct UncertainOpen(pub anyhow::Error);
+
 pub struct MacTerminal {
     pub terminal: Terminal,
 }
@@ -97,6 +125,7 @@ impl Spawner for MacTerminal {
         match self.terminal {
             Terminal::Terminal => "Terminal",
             Terminal::Iterm => "iTerm2",
+            Terminal::Agterm => "agterm",
         }
     }
     fn open<'a>(&'a self, launch: &'a Launch) -> BoxFuture<'a, Result<()>> {
@@ -112,7 +141,7 @@ async fn run_mac_terminal(terminal: Terminal, run: impl Future<Output = Result<(
     static TERMINAL_OPEN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = match terminal {
         Terminal::Terminal => Some(TERMINAL_OPEN.lock().await),
-        Terminal::Iterm => None,
+        Terminal::Iterm | Terminal::Agterm => None,
     };
     run.await
 }
