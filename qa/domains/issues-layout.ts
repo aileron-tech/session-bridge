@@ -69,6 +69,22 @@ export const issuesLayout: Domain = {
         await ctx.page.visible(row);
         ctx.expect((await ctx.page.evaluate(() => location.hash)).includes("q=readable"), "search was lost after closing detail");
         console.log(JSON.stringify({ issue: 137, measurements: results }));
+      } catch (error) {
+        await ctx.captureFailure();
+        try {
+          const failure = await ctx.page.evaluate(() => {
+            const region = document.getElementById("issues-table");
+            return {
+              width: innerWidth, height: innerHeight, deviceScaleFactor: devicePixelRatio,
+              focus: document.activeElement?.id,
+              scrollLeft: region?.scrollLeft, scrollWidth: region?.scrollWidth, clientWidth: region?.clientWidth,
+            };
+          });
+          console.error(JSON.stringify({ issue: 173, failure, screenshot: ctx.failureScreenshot }));
+        } catch (diagnosticError) {
+          console.error(`layout failure diagnostics: ${diagnosticError}`);
+        }
+        throw error;
       } finally {
         await cdpPage.send("Emulation.setDeviceMetricsOverride", { ...originalViewport, mobile: false });
       }

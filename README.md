@@ -819,8 +819,19 @@ channel on a cron schedule, for example every 10 minutes to `@master` in
 
 ## Updates
 
-Releases from 0.3.0 on carry prebuilt binaries for macOS (Apple silicon and
-Intel) and Windows (x86_64), with a `SHA256SUMS` file:
+Starting with 0.8.4, patch releases carry macOS binaries (Apple silicon and
+Intel). Cross-platform cuts use X.Y.0 versions, such as 0.9.0, and verify and
+build macOS, Windows x86_64 and Linux x86_64. Each release includes SHA256SUMS
+for the binaries it publishes. Linux install/update readiness is a prerequisite
+for the 0.9.0 cut; it is not claimed by a macOS patch release.
+Release metadata and checksum jobs may run on Ubuntu for every release; these
+jobs do not verify or publish a Linux product binary for a macOS patch.
+
+The current Windows updater checks GitHub's latest release and reports a
+missing binary when that release is macOS-only. Until platform-aware discovery
+ships, Windows users can select the latest Windows asset from the release list.
+
+On macOS:
 
 ```sh
 session-bridge update --check   # is a newer release available?

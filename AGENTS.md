@@ -17,6 +17,10 @@ existing session. Keep source and runtime data separate. Append changes to LOG.m
 
 ## Execution and blockers
 
+The root session coordinates delivery; developers implement changes using Codex
+Terra. Run long builds, tests, watches and servers in the background so messages
+remain available. Native approval and identity settings remain unchanged.
+
 For user-authorized work, proceed with implementation and verification. Review
 findings are work to resolve, not a requirement to obtain another permission
 or review-stage grant. Do not stop after a fixed number of correction rounds.
@@ -64,7 +68,11 @@ the entry of the change it fixes, not to `### Fixes`.
 On a release, rename `Unreleased` to `<version> - <date>` and start a new
 empty `Unreleased` section. Use the released section as the GitHub release
 notes. Publishing the GitHub release starts the `release` workflow, which
-attaches the binaries and SHA256SUMS; the release is done when that workflow
+attaches the binaries and SHA256SUMS. Patch releases verify and publish product
+builds only for macOS (Apple silicon and Intel); lightweight metadata and
+checksum jobs may run on Ubuntu. Every X.Y.0 release, such as 0.9.0, verifies
+and publishes macOS, Windows and Linux; the shared platform selector owns
+both CI and release matrices. The release is done when that workflow
 succeeded and `session-bridge update --check` from the previous version sees
 it. LOG.md remains the working log of what was done and verified;
 CHANGELOG.md is what users read.

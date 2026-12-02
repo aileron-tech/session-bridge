@@ -1030,3 +1030,157 @@ Independent source review and corrected exact-head CI remain pending.
 - All-target workspace Clippy with warnings denied passed in 1m 22s.
   Independent reviewer accepted the source delta with synthetic-owner and
   author-run evidence limits; exact-head CI and native delivery remain open.
+
+## 2026-12-02 - Preserve failing responsive QA evidence (Issue #173)
+
+- Release: #150 (0.8.4). The prior exact-head PR UI failure remains a real
+  keyboard-scroll timeout with unknown cause. Its screenshot was captured
+  after the layout action restored the viewport, losing the failing 900px
+  state. The same-head manual run and one targeted diagnostic passed; neither
+  establishes that the original failure was a product or harness defect.
+- Capture the first failure image before viewport cleanup and reuse it in the
+  runner's report. Log the actual failing viewport, focus and scroll geometry.
+  Keep the original assertion, timeout, failure result and cleanup unchanged.
+- A real headless CDP regression forces a keyboard failure at the browser edge:
+  RED had no retained screenshot; GREEN preserves a 900x900 image and restores
+  the original viewport. The real qa/run negative path still exits 1 with the
+  keyboard timeout and points to that 900x900 image. This controlled failure
+  proves evidence retention, not reproduction of the original CI cause.
+- Wingbox impact preceded edits to issues-layout, context and run, using the
+  identical released-source graph. Context reaches the QA domains/scenarios,
+  browser and runner; the affected QA catalog exercises those consumers.
+  The added test imports the real action, context, browser and private bridge.
+  Its impact query was after creation (new-file query miss); its graph has no
+  dependents. Graph queries later reported one changed file;
+  direct source confirmed the changed production-test paths. Demo consumers
+  are not driven by this QA correction. No bridge/UI product source changed;
+  the private test daemon uses the checksum-verified released Intel binary.
+- Evidence: .scratch/issue-173-evidence. Setup failures (non-executable downloaded
+  asset and omitted session forwarding in a scratch CDP wrapper) are retained
+  separately from the behavioral RED/GREEN. Full affected browser results and
+  independent review are pending at this entry.
+- Independent source review found no blocking issue in patch 2be1051a;
+  independent headless regression passed 1/1 with all seven assertions, including
+  first-image reuse (log SHA256 3a26105e071e440f619ace48fea9e7a9d4728c11e1a90431a0a89f01221486b4).
+- The affected catalog was interrupted with exit 130 after 45 passes, zero
+  failures and zero skips, when the installed bridge reported process-discovery
+  timeouts and an automatic project graph refresh spawned 16 workers alongside
+  the active Rust build. That refresh tree and this owned catalog were stopped;
+  the bridge subsequently responded. Partial checks are not an aggregate PASS;
+  remaining cases await the end of the active developer build. No source
+  assertion was changed due to the interruption. The unresolved original
+  keyboard timeout is retained in #174 / Release #151 (0.8.5).
+
+## 2026-12-02 - Issue #77 / Release #150: readable delivery failures
+
+- Ported the preserved #77 change onto the 0.8.3 release so refused and
+  uncertain delivery reasons appear as literal text under the message, while
+  retaining badge tooltips and recipient labels for grouped deliveries.
+- The REQ-019 headless browser action failed against the published 0.8.3
+  x86_64 binary, verified against release SHA256SUMS: the refused reason did
+  not appear. The first attempt used the wrong architecture and did not run.
+- Wingbox impact preceded edits: admin.js reports no static dependents; CSS is
+  not graph source. The chat QA module has nine direct and two transitive
+  dependents. Graph findings do not capture dynamic page rendering.
+- The rebuilt candidate passed headless CDP: chats.delivery.reasons,
+  chats.dm.send, chats.channel.post, chats.edit.delete and attach.view (5/5,
+  zero skips). The focused test checks literal text, both states, badge title,
+  desktop and phone widths, and removal after delivery. Report:
+  .scratch/issue-77-green/sbqa-report-sWZCoB/report.json.
+- node --check src/admin/admin.js, cargo fmt --check and git diff --check
+  passed. The pre-edit graph names renderThread and chats as changed functions;
+  its static usages do not reach the dynamic browser-rendering path, which is
+  exercised by the CDP action. Independent review remains pending.
+- cargo clippy --workspace -- -D warnings passed on the candidate.
+
+## 2026-12-02 - Issue #173 / Release #150 final catalog verification
+
+- Completed only the 51 cases not run before the interruption: 40 passed,
+  zero failed and 11 declared skips, exit 0. Together with the preserved
+  first 45 passes, all 96 catalog entries are accounted for without repeats:
+  85 passed, zero failed, 11 skipped. The normal layout scenario passed at
+  1440, 1100 and 900 pixels; the original intermittent cause remains #174.
+- The remaining report records zero console errors. Skips require the restart
+  failure stub or phone/LAN setup. Three view actions have empty step lists,
+  so their PASS labels do not establish detailed assertion coverage.
+- Catalog packet SHA256 1f7f4546447b42d64c0850abd5f2d81e81de549edea86d241418b6c66bf31c3c
+  binds logs, exact selection, report and independent seven-assertion regression.
+  The missing output-directory setup failure is retained separately; no case
+  ran in that attempt. Independent source ACCEPT binds d2289350; its integrated
+  aeb5eb5 tree is identical. Catalog execution was by the author.
+
+## 2026-12-02 - Issue #81 / Release #150: Unicode recipient matching
+
+- Ported the preserved Unicode case-folding fix onto 888b9f1, including
+  #77, #173 and released #171. Names, roles and channel defaults share
+  case-insensitive Unicode matching while retaining the existing UI changes.
+- Tests were applied first. Historical pre-fix evidence reports both Unicode
+  unit cases failed; this integration has not independently rerun red tests.
+- Wingbox impact preceded edits against the released-base graph: mentions.rs
+  has four direct and 32 total dependents; daemon.rs has 30 direct and 40
+  total; mentions_tests.rs has one direct and four total; chats.ts has nine
+  direct and 11 total. The graph predates the #77 chat action and does not
+  index Cargo manifests. The other #81 files were unchanged by #77 or #173.
+- On the composed candidate, cargo test --locked --lib mentions::tests passed
+  14/14; cargo test --locked --test admin_messaging channel_ passed 4/4.
+  The source-built binary passed seven headless CDP mention, channel and #77
+  delivery-reason checks with no failures or skips. Report:
+  .scratch/issue-81-evidence/sbqa-report-jOvnJR/report.json.
+- cargo fmt --check, cargo clippy --locked --workspace -- -D warnings and
+  git diff --check passed. A post-edit single-worker graph rebuild linked
+  mentioned_in and resolve to mentions_tests; the graph identifies Control
+  as changed but has no call edges for set_default. The admin messaging and
+  browser default-recipient flows exercise that path. The graph does not
+  identify the added QA action as a changed function. Review remains pending.
+
+## 2026-12-02 - Release #150: prepare 0.8.4
+
+- Compose #77 readable delivery failures, #81 Unicode recipient matching and
+  #173 failure screenshots captured before viewport restoration. Product and
+  test inputs at 6154616 match the tested developer candidate 65e1eb0 exactly;
+  only working-log composition differs. Set package and lockfile to 0.8.4
+  and prepare release notes from the user-facing changelog.
+- Independent bounded source acceptance covers all three changes. #77 has
+  independent single- and grouped-recipient browser checks; #173 has an
+  independent seven-assertion headless regression. The author catalog accounts
+  for 85 passes and 11 declared skips across two disjoint runs. #81 independent
+  runtime QA and exact release CI remain separate gates.
+- Existing legacy #77/#81 workflow snapshots lacked developer-role rules.
+  Adopted the existing project workflow through supported admin operations
+  and requested actual developer handoffs; no global workflow, identity or
+  approval guard was changed. Prior evidence and history remain intact.
+- Metadata impact queries classify Cargo manifests and Markdown as non-source.
+  Original intermittent keyboard-scroll failure remains unresolved in #174;
+  screenshot correction does not establish its cause. Publication and installed
+  verification are not claimed by this preparation entry.
+- Final 0.8.4 local build passed (1m57s); cargo fmt --check, git diff
+  --check and cargo clippy --locked --workspace -- -D warnings passed.
+  Independent #81 Unicode browser routing/defaults passed 1/1 and mention
+  units 14/14. Independent #173 audit verified all nine catalog artifacts.
+  Same reviewer performed source review and QA, distinct from implementation.
+
+## 2026-12-02 - Issue #176: release platform policy
+
+- Clarify that macOS patch releases may use Ubuntu for metadata and checksum
+  infrastructure; product tests and binaries follow the selected platforms.
+  Record root coordination, Terra development and background long-running jobs.
+- Selector unit tests: 5 passed. Strict mypy: 2 files passed. actionlint on CI
+  and release workflows: passed. These checks do not prove hosted CI or assets.
+- Wingbox impact was attempted before edits, but the stale main-checkout graph
+  returned an invalid-map node count mismatch during automatic refresh. Workflow
+  YAML is outside the graph; the selector is new and unindexed. No graph-based
+  dependent or test reachability proof is claimed.
+- Earlier CI run 46962666692 included cancelled macOS jobs due to runner
+  capacity; its results are preserved and do not verify this candidate.
+- Initial platform selector, workflows and release copy were drafted by root
+  before the coordination-only instruction and handed to the Terra developer
+  for completion. Updated the release-asset verifier to derive its expected
+  names from the selector and preserve API size, digest and checksum checks;
+  its local fixture exercises patch acceptance and rejects extra or corrupt
+  assets. The verifier is release evidence tooling under .scratch, not a
+  tracked product or release workflow file.
+- Patch CI selects macos-15-intel for the existing test, UI and installer jobs
+  after ARM runner acquisition failed; release asset targets remain unchanged.
+  The selector's runner-output test failed before this change and passes after.
+  Hosted CI must still verify the selected runner and the candidate.
+- cargo fmt --check and cargo clippy --workspace -- -D warnings passed.

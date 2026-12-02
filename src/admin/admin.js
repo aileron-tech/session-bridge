@@ -817,6 +817,13 @@ function renderThread() {
     } else {
       const body = blockNodes(message.blocks, element("div", `msg__body md${removed ? " msg__body--removed" : ""}`));
       content.append(head, body);
+      // REQ-019: failure details must also be readable without hovering a badge.
+      for (const { delivery, label } of message.deliveries) {
+        if ((delivery.state === "refused" || delivery.state === "uncertain") && delivery.reason) {
+          const reason = multiple ? `${label}: ${delivery.reason}` : delivery.reason;
+          content.append(element("p", "msg__delivery-reason", reason));
+        }
+      }
       // REQ-051: the images, after the text (attach.js).
       if (message.attachments?.length) content.append(messageImages(message.attachments));
       if (fromYou && !removed) {

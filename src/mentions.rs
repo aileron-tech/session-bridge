@@ -1,6 +1,8 @@
 //! Who a channel post reaches (REQ-020): `@channel` names every session of
 //! the project, `@name` one session by its name, spaces included. Pure.
+use std::collections::HashSet;
 use thiserror::Error;
+use unicase::UniCase;
 
 /// A session of the channel, as mentions name it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,8 +59,12 @@ fn ends_name(after: &str) -> bool {
 /// spaces included, where the name may end; otherwise the word rule of
 /// [`mentioned`]. Each name as the text spells it.
 pub fn mentioned_in(text: &str, known: &[&str]) -> Vec<String> {
-    let mut known: Vec<&str> = known.iter().copied().filter(|k| !k.is_empty()).collect();
-    known.sort_by_key(|k| std::cmp::Reverse(k.len()));
+    let known: HashSet<String> = known
+        .iter()
+        .filter(|k| !k.is_empty())
+        .map(|k| UniCase::new(k).to_folded_case())
+        .collect();
+    let max_chars = known.iter().map(|k| k.chars().count()).max().unwrap_or(0);
     let mut out = Vec::new();
     let mut previous: Option<char> = None;
     for (at, c) in text.char_indices() {
@@ -68,10 +74,18 @@ pub fn mentioned_in(text: &str, known: &[&str]) -> Vec<String> {
             continue;
         }
         let rest = &text[at + 1..];
-        let found = known.iter().find_map(|k| {
-            let spelled = rest.get(..k.len())?;
-            (spelled.eq_ignore_ascii_case(k) && ends_name(&rest[k.len()..])).then_some(spelled)
-        });
+        // Case folding can expand a character or change its byte length.
+        // Walk original character boundaries; folding never removes a character.
+        let found = rest
+            .char_indices()
+            .take(max_chars)
+            .filter_map(|(at, c)| {
+                let end = at + c.len_utf8();
+                let spelled = &rest[..end];
+                (ends_name(&rest[end..]) && known.contains(&UniCase::new(spelled).to_folded_case()))
+                    .then_some(spelled)
+            })
+            .last();
         let name = found.unwrap_or_else(|| {
             let end = rest.find(|c: char| !is_word(c)).unwrap_or(rest.len());
             rest[..end].trim_end_matches(['.', '-'])
@@ -112,10 +126,8 @@ pub fn resolve(
             return Err(MentionError::NoMention(channel.into()));
         };
         let known = |m: &Member| {
-            m.name.eq_ignore_ascii_case(default)
-                || m.role
-                    .as_deref()
-                    .is_some_and(|r| r.eq_ignore_ascii_case(default))
+            unicase::eq(m.name.as_str(), default)
+                || m.role.as_deref().is_some_and(|r| unicase::eq(r, default))
         };
         if !members.iter().any(known) {
             return Err(MentionError::DefaultGone {
@@ -134,7 +146,7 @@ pub fn resolve(
         let matches: Vec<usize> = members
             .iter()
             .enumerate()
-            .filter(|(_, m)| m.name.eq_ignore_ascii_case(name))
+            .filter(|(_, m)| unicase::eq(m.name.as_str(), name.as_str()))
             .map(|(i, _)| i)
             .collect();
         match matches.as_slice() {
@@ -146,7 +158,7 @@ pub fn resolve(
                     .filter(|(_, m)| {
                         m.role
                             .as_deref()
-                            .is_some_and(|r| r.eq_ignore_ascii_case(name))
+                            .is_some_and(|r| unicase::eq(r, name.as_str()))
                     })
                     .map(|(i, _)| i)
                     .collect();
