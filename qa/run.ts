@@ -88,8 +88,7 @@ async function main() {
       const consoleErrors = await page.takeErrors();
       if (!error && consoleErrors.length) error = `page console errors: ${consoleErrors.join(" | ")}`;
       if (error && !skipped) {
-        screenshot = report.shot(`${test.name}-failure`);
-        await page.screenshot(screenshot).catch(() => (screenshot = undefined));
+        screenshot = await ctx.captureFailure();
       }
       report.add({
         name: test.name,

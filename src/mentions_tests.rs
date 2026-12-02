@@ -20,6 +20,68 @@ fn team() -> Vec<Member> {
     ]
 }
 
+/* REQ-020, REQ-026: Issue #81 matches Unicode session and role mentions,
+including names with spaces and case folds whose byte lengths differ. */
+#[test]
+fn unicode_mentions_preserve_boundaries_and_original_spelling() {
+    let team = vec![
+        member("codex:1", "\u{dc}ber Team"),
+        with_role(member("codex:2", "another"), "\u{c9}quipe QA"),
+        member("codex:3", "Stra\u{df}e Team"),
+        member("codex:4", "\u{212a} Team"),
+    ];
+    for (text, id) in [
+        ("@\u{fc}BER tEAM please", "codex:1"),
+        ("@\u{e9}QUIPE qa.", "codex:2"),
+        ("@STRASSE TEAM!", "codex:3"),
+        ("@k team", "codex:4"),
+    ] {
+        assert_eq!(resolve(text, &team, "p", None).unwrap(), [id]);
+    }
+    assert_eq!(
+        mentioned_in("@STRASSE TEAM!", &["Stra\u{df}e Team"]),
+        ["STRASSE TEAM"]
+    );
+    assert!(matches!(
+        resolve("@\u{fc}ber Teamwork", &team, "p", None),
+        Err(MentionError::Unknown { .. })
+    ));
+}
+
+/* REQ-020, REQ-024, REQ-026: Issue #81 preserves ambiguity refusal and
+name-over-role precedence when Unicode folds agree, including defaults. */
+#[test]
+fn unicode_defaults_and_ambiguity_use_the_same_matching() {
+    let team = vec![
+        member("codex:1", "\u{dc}ber Team"),
+        with_role(member("codex:2", "another"), "\u{c9}quipe QA"),
+    ];
+    assert_eq!(
+        resolve("hello", &team, "p", Some("\u{fc}ber team")).unwrap(),
+        ["codex:1"]
+    );
+    assert_eq!(
+        resolve("hello", &team, "p", Some("\u{e9}quipe qa")).unwrap(),
+        ["codex:2"]
+    );
+    let twins = vec![
+        member("codex:1", "Stra\u{df}e"),
+        member("codex:2", "STRASSE"),
+    ];
+    assert!(matches!(
+        resolve("@strasse", &twins, "p", None),
+        Err(MentionError::Ambiguous { .. })
+    ));
+    let named = vec![
+        member("codex:1", "\u{c9}quipe QA"),
+        with_role(member("codex:2", "another"), "\u{e9}quipe qa"),
+    ];
+    assert_eq!(
+        resolve("@\u{e9}quipe qa", &named, "p", None).unwrap(),
+        ["codex:1"]
+    );
+}
+
 /* REQ-020: Mentions are @-words at a word start; emails and trailing punctuation are not part of them. */
 #[test]
 fn finds_mentions() {

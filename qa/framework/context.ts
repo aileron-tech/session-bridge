@@ -16,6 +16,7 @@ export class Ctx {
   private static loads = 0;
   readonly steps: string[] = [];
   private second?: Bridge;
+  private capturedFailure?: string;
 
   private phone?: Page;
 
@@ -26,6 +27,23 @@ export class Ctx {
     private keepShots: boolean,
     private browser?: Browser,
   ) {}
+
+  get failureScreenshot(): string | undefined {
+    return this.capturedFailure;
+  }
+
+  /** Keep the first failure image, including when an action must restore its viewport. */
+  async captureFailure(): Promise<string | undefined> {
+    if (this.capturedFailure) return this.capturedFailure;
+    const path = this.shots("failure");
+    try {
+      await this.page.screenshot(path);
+      this.capturedFailure = path;
+    } catch (error) {
+      console.error(`failure screenshot: ${error}`);
+    }
+    return this.capturedFailure;
+  }
 
   /** A second page for the phone app (headless only; Skip under Arc); closed after the action. */
   async phonePage(): Promise<Page> {

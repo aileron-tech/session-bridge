@@ -46,6 +46,81 @@ async function sendAsUser(ctx: Ctx, session_id: string, message: string) {
 export const chats: Domain = {
   name: "chats",
   actions: {
+    /* REQ-019: Issue #77 shows delivery failures as readable text, without interpreting reason HTML. */
+    "delivery.reasons": async (ctx) => {
+      const name = ctx.uid("reason");
+      const session = await ctx.bridge.addClaude(name, ctx.uid("reason-project"));
+      const text = ctx.uid("failure-message");
+      const message = await sendAsUser(ctx, session.session_id, text);
+      await openConversation(ctx, name);
+      const selector = await myMessage(ctx, text);
+      const page = ctx.page as unknown as { send(method: string, params: object): Promise<unknown> };
+      if (typeof page.send !== "function") throw new Skip("delivery reflow needs QA_DRIVER=cdp");
+      // Only the delivery response is simulated; the real page renders and updates it.
+      type Delivery = { state: string; reason?: string };
+      type Reply = { messages?: { message_id: string; delivery: Delivery }[] };
+      type TestWindow = Window & {
+        call: (request: { method: string }) => Promise<Reply>;
+        __reasonOriginal?: TestWindow["call"];
+        __reasonDelivery?: Delivery;
+      };
+      await ctx.page.evaluate((id: string) => {
+        const view = window as TestWindow;
+        const original = view.call;
+        view.__reasonOriginal = original;
+        view.call = async (request) => {
+          const reply = await original(request);
+          if (request.method === "messages" && view.__reasonDelivery) {
+            for (const item of reply.messages ?? []) {
+              if (item.message_id === id) item.delivery = { ...view.__reasonDelivery };
+            }
+          }
+          return reply;
+        };
+      }, message.message_id);
+      try {
+        for (const state of ["refused", "uncertain"]) {
+          await page.send("Emulation.setDeviceMetricsOverride", { width: state === "refused" ? 1440 : 390, height: 900, deviceScaleFactor: 1, mobile: false });
+          const reason = `${state}: <img src=x onerror=alert(1)> delivery cannot be confirmed`;
+          await ctx.step(`${state} reason is visible below the message without hover`, async () => {
+            await ctx.page.evaluate((state: string, reason: string) => {
+              (window as TestWindow).__reasonDelivery = { state, reason };
+            }, state, reason);
+            await ctx.page.textContains(`${selector} .msg__delivery-reason`, reason);
+            await ctx.page.visible(`${selector} .msg__delivery-reason`);
+            const result = await ctx.page.evaluate((selector: string) => {
+              const item = document.querySelector(selector)!;
+              const body = item.querySelector(".msg__body")!;
+              const reason = item.querySelector(".msg__delivery-reason")!;
+              return {
+                title: item.querySelector(".msg__state")?.getAttribute("title"),
+                children: reason.children.length,
+                after: Boolean(body.compareDocumentPosition(reason) & Node.DOCUMENT_POSITION_FOLLOWING),
+                hidden: reason.closest('[hidden], [aria-hidden="true"]') !== null,
+                fits: reason.getBoundingClientRect().right <= item.getBoundingClientRect().right + 1,
+              };
+            }, selector);
+            ctx.expect(result.title === reason, "the badge keeps its reason tooltip");
+            ctx.expect(result.children === 0 && result.after && !result.hidden, "reason is plain accessible text after the body");
+            ctx.expect(result.fits, "reason wraps within the message at desktop and phone widths");
+          });
+        }
+        await ctx.step("a subsequent delivered receipt removes the failure reason", async () => {
+          await ctx.page.evaluate(() => { (window as TestWindow).__reasonDelivery = { state: "delivered" }; });
+          await ctx.page.textContains(`${selector} .msg__state`, "delivered");
+          ctx.expect(await ctx.page.evaluate((selector: string) => !document.querySelector(`${selector} .msg__delivery-reason`), selector), "stale failure reason was removed");
+        });
+      } finally {
+        await page.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+        await ctx.page.evaluate(() => {
+          const view = window as TestWindow;
+          if (view.__reasonOriginal) view.call = view.__reasonOriginal;
+          delete view.__reasonOriginal;
+          delete view.__reasonDelivery;
+        });
+      }
+    },
+
     /** The tab opens with a session listed and its conversation selectable. */
     open: async (ctx) => {
       const name = ctx.uid("open");
@@ -253,6 +328,37 @@ export const chats: Domain = {
         await Bun.sleep(1500);
         ctx.expect(!ctx.bridge.received(b).some((r) => (r.message ?? "").includes("only you")), `${b} received a post not meant for it`);
       });
+    },
+
+    /* REQ-020, REQ-026: Issue #81 routes mixed-case Unicode names and roles through the real channel API. */
+    "mention.unicode": async (ctx) => {
+      const project = ctx.uid("unicode");
+      const name = "\u00dcber Team";
+      const holder = ctx.uid("unicode-holder");
+      const role = `\u00c9quipe-QA-${ctx.uid("role")}`;
+      await ctx.bridge.addClaude(name, project);
+      const target = await ctx.bridge.addClaude(holder, project);
+      await ctx.pageOk({ method: "save_role", name: role, prompt: "Review this isolated test project.", previous: null, version: null });
+      await ctx.pageOk({ method: "assign_role", session_id: target.session_id, role });
+      await openConversation(ctx, `#${project}`);
+      for (const [mention, recipient, excluded] of [["\u00fcBER tEAM", name, holder], [role.toLowerCase(), holder, name]]) {
+        const marker = ctx.uid("unicode-delivery");
+        await ctx.step(`Unicode mention reaches ${recipient} only`, async () => {
+          await send(ctx, `@${mention} ${marker}`);
+          await ctx.page.textContains("#composer-hint", "Posted to 1 session");
+          await ctx.bridge.waitReceived(recipient, marker);
+          ctx.expect(!ctx.bridge.received(excluded).some((receipt) => (receipt.message ?? "").includes(marker)), "message reached an unmentioned session");
+        });
+      }
+      for (const [spelling, recipient] of [["\u00fcber team", name], [role.toLowerCase(), holder]]) {
+        const marker = ctx.uid("unicode-default");
+        await ctx.step(`Unicode default recipient resolves to ${recipient}`, async () => {
+          await ctx.pageOk({ method: "channel_default", project, name: spelling });
+          await send(ctx, marker);
+          await ctx.page.textContains("#composer-hint", "Posted to 1 session");
+          await ctx.bridge.waitReceived(recipient, marker);
+        });
+      }
     },
 
     /* REQ-026: the channel composer offers roles apart from sessions, only roles a live session holds, and @role reaches every holder. */

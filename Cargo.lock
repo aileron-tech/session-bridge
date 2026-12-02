@@ -2935,7 +2935,7 @@ dependencies = [
 
 [[package]]
 name = "session-bridge"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "anyhow",
  "axum",
@@ -2972,6 +2972,7 @@ dependencies = [
  "tokio-tungstenite",
  "toml_edit",
  "tray-icon",
+ "unicase",
  "uuid",
  "windows-sys 0.61.2",
 ]

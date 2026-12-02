@@ -986,15 +986,16 @@ impl Control {
                 let members = self.members(&sessions).await;
                 mentions::resolve(&format!("@{name}"), &members, &project, None)?;
                 // A session name, or else a role (REQ-026), as spelled where it is kept.
-                let session = members.iter().find(|m| m.name.eq_ignore_ascii_case(&name));
+                let session = members
+                    .iter()
+                    .find(|m| unicase::eq(m.name.as_str(), name.as_str()));
                 Some(match session {
                     Some(member) => member.name.clone(),
-                    None => self
-                        .roles
-                        .lock()
-                        .await
-                        .role(&name)
-                        .map(|r| r.name.clone())
+                    None => members
+                        .iter()
+                        .filter_map(|m| m.role.as_deref())
+                        .find(|role| unicase::eq(*role, name.as_str()))
+                        .map(str::to_owned)
                         .context("Default recipient not found")?,
                 })
             }

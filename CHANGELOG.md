@@ -9,6 +9,17 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Fixes
 
+## 0.8.4 - 2026-12-02
+
+### Changes
+
+### Fixes
+
+- Match channel mentions and default recipients using Unicode case folding,
+  including mixed-case session names with spaces and non-ASCII role names.
+- Show refused and uncertain delivery reasons below chat messages, so they can
+  be read without hovering over the status badge.
+
 ## 0.8.3 - 2026-12-02
 
 ### Changes
