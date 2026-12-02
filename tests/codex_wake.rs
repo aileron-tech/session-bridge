@@ -2057,6 +2057,30 @@ async fn restart_ends_a_codex_client_and_waits_for_the_new_one() {
     })
     .await;
     assert!(lost_exit.is_finished(), "its old client was ended");
+    /* REQ-028, REQ-049: A remembered failed restart is visible but cannot
+    authorize a control request as a live caller. */
+    for request in [
+        Request::Spawn {
+            sender: Some(lost_id.clone()),
+            project: None,
+            agent: None,
+            role: "qa".into(),
+            model: None,
+            effort: None,
+            note: None,
+        },
+        Request::Close {
+            sender: Some(lost_id.clone()),
+            session_id: back_id.clone(),
+        },
+    ] {
+        let refused = node.rpc(request).await;
+        assert!(
+            matches!(&refused, Reply::Error { message }
+                if message == "The calling session is not live on this laptop"),
+            "{refused:?}"
+        );
+    }
     // Away, not ended: a message waits, and no turn starts in its thread.
     methods(&mut requests);
     let sent = page

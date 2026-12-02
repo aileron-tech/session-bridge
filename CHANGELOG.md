@@ -19,6 +19,8 @@ User-facing changes to session-bridge. Newest first. Each version lists
   launches and restarts, so selected unattended sessions do not stop for prompts.
   Restarts retain the validated settings; incomplete native-default resets are
   refused before the existing client stops.
+- Keep a newly started caller's session snapshot intact during its first
+  control request, and reject remembered sessions that are no longer live.
 
 ## 0.8.2 - 2026-12-02
 

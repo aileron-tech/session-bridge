@@ -997,3 +997,36 @@ Independent source review and corrected exact-head CI remain pending.
   its analysis links the fixture to the native thread and control boundaries.
   The changed function is itself a Tokio integration test, with no callers in
   the graph. The test executes the daemon through the admin and native sockets.
+
+## 2026-12-02 - Atomic first-request caller lookup (issue #171)
+
+- A parallel codex_remote run failed the existing immediate root request with
+  "The calling session is not live on this laptop". The old control path
+  discarded its refreshed caller listing and requested another snapshot; a
+  watcher event could replace it between requests.
+- One event now refreshes an absent caller, requires actual live membership
+  outside restart, and returns all local sessions from that same snapshot.
+  Existing provider, root, project and shared-process checks retain their
+  inputs. Remembered restart overlays remain visible but cannot authorize
+  caller operations.
+- The deterministic two-request regression failed 0/1 before the correction
+  and passed 1/1 after it. It models the event-owner interleave; actual daemon
+  coverage includes the unchanged first-root-request case plus unknown and
+  failed-restart caller refusals. The initial exact-name filter ran zero tests
+  and is retained as a filter miss, not RED evidence.
+- Wingbox impact preceded all edits: spawning reaches daemon/restart and
+  tests/control; daemon reaches control and routing/scoping plus its admin,
+  delivery, native-peer, phone, install, tray and update adapters. Local
+  control/routing/spawn/remote/restart checks cover the changed control path;
+  broader adapters compile under all-target Clippy and remain in release CI.
+  The graph links request_caller_sessions to spawning_tests; it misses the
+  new Bridge method, and flow is module-level, so that path was read directly.
+  New-test and documentation queries were outside the prior graph.
+- Local final-delta checks passed: deterministic race 1/1; remote Codex 4/4
+  with default parallel execution; control 8/8; routing 17/17; spawn 7/7;
+  focused restart 1/1 including both away-caller refusals. Formatting and
+  diff checks passed. Full hosted CI and new-source native proof remain
+  release gates; earlier native evidence is historical for this delta.
+- All-target workspace Clippy with warnings denied passed in 1m 22s.
+  Independent reviewer accepted the source delta with synthetic-owner and
+  author-run evidence limits; exact-head CI and native delivery remain open.

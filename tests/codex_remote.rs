@@ -468,6 +468,25 @@ async fn a_remote_codex_start_is_named_and_holds_its_role() {
     assert_eq!(roles["assignments"]["mono-dev-3"], "dev", "{roles}");
     assert_eq!(roles["assignments"]["mono-qa-1"], "qa", "{roles}");
 
+    /* REQ-028: An unknown caller must not reach launch or role authority. */
+    let refused = b
+        .node
+        .rpc(Request::Spawn {
+            sender: Some(format!("codex:{}", Uuid::new_v4())),
+            project: None,
+            agent: Some(Agent::Codex),
+            role: "dev".into(),
+            model: None,
+            effort: None,
+            note: None,
+        })
+        .await;
+    assert!(
+        matches!(&refused, Reply::Error { message }
+        if message == "The calling session is not live on this laptop"),
+        "{refused:?}"
+    );
+
     // AC-2, B-8: root acts on its first request, right after its claim.
     let (root, args) = start(page, logs, work, "root").await;
     assert_eq!(root, "mono-root-1");

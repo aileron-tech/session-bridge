@@ -20,6 +20,26 @@ use std::{
 };
 use uuid::Uuid;
 
+/// Request the event owner's caller snapshot over the control boundary.
+async fn request_caller_sessions(
+    events: &tokio::sync::mpsc::Sender<Event>,
+    sender: Option<&str>,
+) -> Result<Vec<Session>> {
+    let (reply, result) = tokio::sync::oneshot::channel();
+    events
+        .send(Event::CallerSessions {
+            sender: sender.map(str::to_owned),
+            reply,
+        })
+        .await?;
+    let Reply::Sessions { sessions, .. } =
+        result.await.context("Bridge stopped before answering")??.0
+    else {
+        anyhow::bail!("Could not list the caller's local sessions");
+    };
+    Ok(sessions)
+}
+
 /// A terminal window opened and not yet claimed by its launch process.
 pub(super) struct Pending {
     /// The agent, model and effort resolved at the start (REQ-045): what
@@ -93,27 +113,11 @@ impl Control {
         Ok(sessions)
     }
 
-    /// The local sessions, discovered again first when `sender` is not
-    /// known yet (#82 B-8): a session started a moment ago, whose first
-    /// request comes before the next discovery round, is found. An unknown
-    /// sender is then refused by [`Self::caller`].
+    /// A single event refreshes and validates the caller, then returns all
+    /// local sessions from that same snapshot (#82 B-8). A watcher result
+    /// cannot remove a newly discovered caller between two listing requests.
     async fn sessions_for(&self, sender: Option<&str>) -> Result<Vec<Session>> {
-        if let Some(sender) = sender {
-            // The listing refreshes discovery unless it knows the sender;
-            // its own answer is not needed here.
-            let refreshed = self
-                .ask(|reply| Event::List {
-                    sender: Some(sender.to_owned()),
-                    project: None,
-                    reply,
-                })
-                .await?;
-            if let Err(e) = refreshed {
-                // An unknown sender stays unknown: caller() refuses it.
-                eprintln!("Discovery for {sender} found nothing: {e:#}");
-            }
-        }
-        self.local_sessions().await
+        request_caller_sessions(&self.events, sender).await
     }
 
     /// The caller and the session it is, if any.
@@ -848,3 +852,7 @@ fn settings_reply(settings: SpawnSettings, app_server: bool) -> Reply {
         app_server,
     }
 }
+
+#[cfg(test)]
+#[path = "spawning_tests.rs"]
+mod tests;
