@@ -969,3 +969,21 @@ Independent source review and corrected exact-head CI remain pending.
   Codex source was inspected across repositories because those contracts are
   not edges in the bridge graph. Original failures and impact outputs remain
   under .scratch/issue-171-evidence in the hotfix checkout.
+
+## 2026-12-02 - Restart lifecycle fixture correction (issue #171)
+
+- CI 46921911204 on 47093fc passed four jobs but failed one of 21
+  codex_wake cases: the lifecycle fixture requested an incomplete native
+  permission reset, correctly refused before stopping its old client.
+- The fixture now saves an explicit OnRequest/workspace policy and answers
+  native config/read with its configuration object. It also checks the exact
+  thread/settings/update request. All original client replacement, lost-session,
+  pending-message and server-survival assertions remain unchanged.
+- The corrected focused case passed 1/1 in 17.69 seconds. The original CI
+  failure is preserved in .scratch/issue-171-evidence/ci-failure.log.
+  Production and build inputs are unchanged, so the existing native launch
+  and restart packet remains applicable; corrected-head CI is still required.
+- Wingbox impact preceded edits and found no dependents of tests/codex_wake.rs;
+  its analysis links the fixture to the native thread and control boundaries.
+  The changed function is itself a Tokio integration test, with no callers in
+  the graph. The test executes the daemon through the admin and native sockets.
