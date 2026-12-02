@@ -9,6 +9,15 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Fixes
 
+## 0.8.5 - 2026-12-02
+
+### Changes
+
+### Fixes
+
+- Keep the bridge responsive to other requests while it discovers an unknown
+  session, and retain native replies while a slow discovery finishes.
+
 ## 0.8.4 - 2026-12-02
 
 ### Changes

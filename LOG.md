@@ -1184,3 +1184,30 @@ Independent source review and corrected exact-head CI remain pending.
   The selector's runner-output test failed before this change and passes after.
   Hosted CI must still verify the selected runner and the candidate.
 - cargo fmt --check and cargo clippy --workspace -- -D warnings passed.
+
+## 2026-12-02 - Issue #80: responsive discovery
+
+- Move unknown-session discovery out of the serialized request loop. The
+  watcher runs forced rounds and the loop resumes each waiting request after
+  a sufficiently fresh result; RPC waits are bounded before mutation.
+- Keep native peer frames in a bounded queue with listener backpressure while
+  discovery runs. The existing pre-validation crash window remains; the native
+  protocol does not acknowledge or replay an unsaved frame.
+- The process-level status regression failed on a6b6f0a with a one-second
+  status timeout and passed on the candidate. A native peer regression failed
+  when the first candidate dropped the reply at eight seconds, then passed
+  with peer backpressure. Exact logs: /tmp/issue-80-red.log,
+  /tmp/issue-80-green.log, /tmp/issue-80-peer-red2.log and
+  /tmp/issue-80-peer-green.log. The earlier peer test compile error is retained
+  in /tmp/issue-80-peer-red.log.
+- Wingbox quick and pre-edit impact queries returned an invalid-map error on
+  the stale graph; source inspection and the prior design's graph output were
+  used as fallbacks. No graph-based reachability proof is claimed.
+- On the 0.8.5 candidate, affected admin messaging, control, messaging,
+  routing and usage suites passed 55 tests. The strengthened routing test
+  separately passed with 140 unique replies, a full pending queue and a
+  concurrent status request. cargo fmt --check and cargo clippy --workspace
+  -- -D warnings passed.
+- A half-closed caller remains supported. A socket disconnect alone cannot be
+  distinguished from a write half-close, so immediate disconnect detection is
+  not claimed; pending RPCs expire before the transport read deadline.

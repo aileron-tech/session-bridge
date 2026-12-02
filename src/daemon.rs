@@ -24,7 +24,7 @@ use crate::{
 use anyhow::{Context, Result};
 use fs2::FileExt;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -116,7 +116,10 @@ enum Event {
     RemoteSeen(Vec<Session>),
     /// Sessions found by the background discovery (it runs outside the
     /// loop, so a slow `lsof` never holds messages up), per agent.
-    Discovered(discovery::Round),
+    Discovered {
+        round: discovery::Round,
+        generation: u64,
+    },
     /// Leave the event loop and stop cleanly.
     Shutdown,
     Forwarded {
@@ -164,6 +167,123 @@ enum Event {
     /// thread, from the last queue sweep (REQ-042); threads not listed do
     /// not wait or cannot be told.
     CodexWaiting(BTreeMap<Uuid, String>),
+}
+
+const DISCOVERY_PENDING_LIMIT: usize = 128;
+const DISCOVERY_DEADLINE: Duration = Duration::from_secs(8);
+
+struct PendingDiscovery {
+    event: Event,
+    generation: u64,
+    deadline: Option<tokio::time::Instant>,
+}
+
+impl Event {
+    /// Only valid requests that need an unknown identity wait for discovery.
+    fn needs_discovery(&self, bridge: &Bridge) -> bool {
+        let unknown = |id: &str| !bridge.known.contains_key(id);
+        let native = |id: &str| {
+            SessionId::parse(id)
+                .is_ok_and(|session| matches!(session.provider, Provider::Codex | Provider::Claude))
+        };
+        match self {
+            Self::Rpc(request, _) => match request.as_ref() {
+                Request::Send {
+                    sender,
+                    session_id,
+                    message,
+                    project,
+                } => {
+                    let sender = SessionId::parse(sender);
+                    let recipient = SessionId::parse(session_id);
+                    domain::validate_message(message).is_ok()
+                        && project
+                            .as_ref()
+                            .is_none_or(|p| domain::validate_project(p).is_ok())
+                        && sender
+                            .as_ref()
+                            .is_ok_and(|s| matches!(s.provider, Provider::Codex | Provider::Claude))
+                        && recipient.as_ref().is_ok_and(|recipient| {
+                            sender.as_ref().is_ok_and(|sender| {
+                                unknown(&sender.to_string()) || unknown(&recipient.to_string())
+                            })
+                        })
+                }
+                Request::UserSend {
+                    session_id,
+                    message,
+                    attached,
+                    ..
+                } => {
+                    domain::validate_message(&crate::attachments::delivered_text(message, attached))
+                        .is_ok()
+                        && SessionId::parse(session_id)
+                            .is_ok_and(|s| matches!(s.provider, Provider::Codex | Provider::Claude))
+                        && unknown(session_id)
+                }
+                Request::List {
+                    sender: Some(sender),
+                    ..
+                } => native(sender) && unknown(sender),
+                _ => false,
+            },
+            Self::List {
+                sender: Some(sender),
+                ..
+            } => native(sender) && unknown(sender),
+            Self::CallerSessions {
+                sender: Some(sender),
+                ..
+            } => {
+                native(sender)
+                    && !bridge
+                        .live
+                        .iter()
+                        .any(|session| &session.session_id == sender)
+            }
+            Self::Peer(_, frame) => frame
+                .from
+                .as_deref()
+                .and_then(|v| v.strip_prefix("uds:"))
+                .is_some_and(|path| {
+                    !bridge
+                        .live
+                        .iter()
+                        .any(|session| session.socket.as_deref() == Some(Path::new(path)))
+                }),
+            _ => false,
+        }
+    }
+
+    fn disconnected(&self) -> bool {
+        match self {
+            Self::Rpc(_, reply) => reply.is_closed(),
+            Self::List { reply, .. } | Self::CallerSessions { reply, .. } => reply.is_closed(),
+            _ => false,
+        }
+    }
+
+    fn refuse_discovery(self, reason: &str) {
+        match self {
+            Self::Rpc(_, reply) => {
+                if reply
+                    .send(Reply::Error {
+                        message: reason.into(),
+                    })
+                    .is_err()
+                {
+                    eprintln!("Client disconnected before discovery refusal");
+                }
+            }
+            Self::List { reply, .. } | Self::CallerSessions { reply, .. } => {
+                if reply.send(Err(anyhow::anyhow!("{reason}"))).is_err() {
+                    eprintln!("Client disconnected before discovery refusal");
+                }
+            }
+            Self::Peer(_, _) => eprintln!("Rejected peer message: {reason}"),
+            _ => eprintln!("Cannot defer event: {reason}"),
+        }
+    }
 }
 
 /// Entry point for control requests from the CLI, MCP adapters and the admin
@@ -1345,6 +1465,7 @@ struct Bridge {
     known: BTreeMap<String, Session>,
     bound: BTreeSet<PathBuf>,
     events: mpsc::Sender<Event>,
+    peers: mpsc::Sender<(Route, Box<PeerFrame>)>,
     listeners: JoinSet<Result<()>>,
     native_peers: crate::native_peers::NativePeers,
     lan: Lan,
@@ -1449,7 +1570,13 @@ pub async fn run(config: Config) -> Result<()> {
         ),
     }
     let socket = config.socket();
-    let (events, mut receiver) = mpsc::channel(128);
+    let (events, mut receiver) = mpsc::channel(DISCOVERY_PENDING_LIMIT);
+    let (peers, mut peer_receiver) = mpsc::channel(DISCOVERY_PENDING_LIMIT);
+    let (discover_now, mut discovery_requests) = watch::channel(0_u64);
+    let mut discovery_generation = 0_u64;
+    let mut pending = VecDeque::<PendingDiscovery>::new();
+    let mut ready = VecDeque::<PendingDiscovery>::new();
+    let mut pending_tick = tokio::time::interval(Duration::from_millis(100));
     let (inbound, mut inbound_receiver) = mpsc::channel(64);
     let (live_sessions, live) = watch::channel(Vec::new());
     let (remembered_dirs, remembered) = watch::channel(BTreeSet::new());
@@ -1673,6 +1800,7 @@ pub async fn run(config: Config) -> Result<()> {
         known,
         bound: BTreeSet::new(),
         events: events.clone(),
+        peers,
         listeners: JoinSet::new(),
         native_peers: crate::native_peers::NativePeers::default(),
         lan,
@@ -1702,20 +1830,43 @@ pub async fn run(config: Config) -> Result<()> {
     }
     // Discovery runs on its own from here, every 3 s after the previous one
     // finished; the loop only takes in its results.
-    {
+    let mut discovery_task = {
         let events = events.clone();
         let sources = bridge.config.sources.clone();
         tokio::spawn(async move {
             let mut watcher = discovery::Watcher::default();
+            let mut last_started = 0;
             loop {
-                tokio::time::sleep(Duration::from_secs(3)).await;
-                let found = watcher.discover(&sources).await;
-                if events.send(Event::Discovered(found)).await.is_err() {
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(3)) => {},
+                    changed = discovery_requests.changed() => if changed.is_err() { break; },
+                }
+                let generation = *discovery_requests.borrow_and_update();
+                let found = if generation != last_started {
+                    watcher.discover_now(&sources).await
+                } else {
+                    watcher.discover(&sources).await
+                };
+                let failed = found
+                    .part(&Provider::Claude)
+                    .is_some_and(|part| part.why().is_some());
+                last_started = generation;
+                if events
+                    .send(Event::Discovered {
+                        round: found,
+                        generation,
+                    })
+                    .await
+                    .is_err()
+                {
                     break;
                 }
+                if failed {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                }
             }
-        });
-    }
+        })
+    };
     for route in bridge.store.routes()? {
         if let Err(e) = bridge.bind_route(route).await {
             eprintln!("Reply route awaits recovery: {e:#}");
@@ -1759,6 +1910,7 @@ pub async fn run(config: Config) -> Result<()> {
         bridge.live.len()
     );
     loop {
+        let can_take_peer = pending.len() + ready.len() < DISCOVERY_PENDING_LIMIT;
         tokio::select! {
             _=tokio::signal::ctrl_c() => break,
             _=terminate.recv() => break,
@@ -1774,7 +1926,33 @@ pub async fn run(config: Config) -> Result<()> {
                     transport::write_frame(&mut stream,&control.call_from(peer,request).await).await
                 });
             },
-            Some(event)=receiver.recv()=> match event {
+            Some((event, resumed))=async {
+                if let Some(item) = ready.pop_front() {
+                    if item.deadline.is_some_and(|deadline| deadline <= tokio::time::Instant::now()) {
+                        item.event.refuse_discovery("Session discovery timed out");
+                        return Some((None, true));
+                    }
+                    return Some((Some(item.event), true));
+                }
+                tokio::select! {
+                    event = receiver.recv() => event.map(|event| (Some(event), false)),
+                    peer = peer_receiver.recv(), if can_take_peer => peer.map(|(route, frame)| (Some(Event::Peer(route, frame)), false)),
+                }
+            } => {
+                let Some(event) = event else { continue; };
+                if event.disconnected() { continue; }
+                if !resumed && event.needs_discovery(&bridge) {
+                    if pending.len() + ready.len() >= DISCOVERY_PENDING_LIMIT {
+                        event.refuse_discovery("Too many requests waiting for session discovery");
+                    } else {
+                        discovery_generation += 1;
+                        let deadline = (!matches!(event, Event::Peer(..))).then(|| tokio::time::Instant::now() + DISCOVERY_DEADLINE);
+                        pending.push_back(PendingDiscovery { event, generation: discovery_generation, deadline });
+                        discover_now.send_replace(discovery_generation);
+                    }
+                    continue;
+                }
+                match event {
                 Event::PipelineNotification { project, target, message, reply } => {
                     let result = bridge.enqueue_pipeline(&project, &target, message).await
                         .unwrap_or_else(|e| Reply::Error { message: format!("{e:#}") });
@@ -1822,15 +2000,43 @@ pub async fn run(config: Config) -> Result<()> {
                     if overlay_codex_waiting(&mut bridge.live,&bridge.codex_waiting) {bridge.live_sessions.send_replace(bridge.live.clone());}
                 },
                 Event::RemoteSeen(sessions)=>if let Err(e)=bridge.remember_remote(sessions){eprintln!("Could not record remote sessions: {e:#}");},
-                Event::Discovered(round)=>{
+                Event::Discovered{round,generation}=>{
                     // A failed part keeps what the bridge took in last, which
                     // a refresh may have made newer than the watcher's (#78).
                     let round=round.retain(&bridge.last_round(),&discovery::is_alive);
                     log_round(&round,false);
-                    if round.any_read() && let Err(e)=bridge.apply(round).await {eprintln!("Applying discovered sessions failed: {e:#}");}
+                    let claude_scanned = round.scanned(&Provider::Claude);
+                    let result = if round.any_read() { bridge.apply(round).await } else { Err(anyhow::anyhow!("Session discovery failed")) };
+                    while pending.front().is_some_and(|item| item.generation <= generation) {
+                        let Some(mut item) = pending.pop_front() else { break; };
+                        if matches!(item.event, Event::Peer(..)) && (!claude_scanned || result.is_err()) {
+                            discovery_generation += 1;
+                            item.generation = discovery_generation;
+                            pending.push_back(item);
+                            discover_now.send_replace(discovery_generation);
+                            continue;
+                        }
+                        match &result {
+                            Ok(()) => ready.push_back(item),
+                            Err(e) => item.event.refuse_discovery(&format!("Session discovery failed: {e:#}")),
+                        }
+                    }
+                    if let Err(e)=result {eprintln!("Applying discovered sessions failed: {e:#}");}
                 },
                 Event::Forwarded{id,outcome}=>if let Err(e)=bridge.complete_forward(id,outcome){eprintln!("Forwarded message {id}: {e:#}");},
                 Event::Shutdown=>{eprintln!("Shutdown requested");stopping=true;break;},
+                }
+            },
+            _=pending_tick.tick()=>{
+                let mut retained = VecDeque::new();
+                while let Some(item) = pending.pop_front() {
+                    if item.deadline.is_some_and(|deadline| deadline <= tokio::time::Instant::now()) {
+                        item.event.refuse_discovery("Session discovery timed out");
+                    } else if !item.event.disconnected() {
+                        retained.push_back(item);
+                    }
+                }
+                pending = retained;
             },
             Some(inbound)=inbound_receiver.recv()=>if let Err(e)=bridge.handle_inbound(inbound).await{eprintln!("Paired bridge request failed: {e:#}");},
             Some(result)=bridge.tasks.join_next()=>if let Err(e)=result.context("Background task panicked").and_then(|r|r){eprintln!("{e:#}");},
@@ -1846,8 +2052,17 @@ pub async fn run(config: Config) -> Result<()> {
             },
             Some(result)=handlers.join_next()=>if let Err(e)=result.context("Client handler panicked").and_then(|r|r){eprintln!("Client request failed: {e:#}");},
             Some(result)=bridge.listeners.join_next()=>{result.context("Reply listener panicked")??;},
+            result=&mut discovery_task=>{
+                eprintln!("Session discovery worker stopped: {result:?}");
+                break;
+            },
         }
     }
+    for item in pending.into_iter().chain(ready) {
+        item.event
+            .refuse_discovery("Bridge stopped during session discovery");
+    }
+    discovery_task.abort();
     if stopping {
         // Let the request that asked for the shutdown receive its answer.
         let drained = tokio::time::timeout(Duration::from_secs(2), async {
@@ -1942,17 +2157,6 @@ fn log_round(round: &discovery::Round, start: bool) {
     }
 }
 impl Bridge {
-    /// Discovers now, inside the loop: only for a session the background
-    /// discovery has not reported yet. An agent whose read fails keeps its
-    /// live sessions (REQ-015 A-1).
-    async fn refresh(&mut self) -> Result<()> {
-        let round = discovery::round(&self.config.sources, &self.last_round()).await;
-        log_round(&round, false);
-        if !round.any_read() {
-            anyhow::bail!("{}", round.why().unwrap_or("Session discovery failed"));
-        }
-        self.apply(round).await
-    }
     /// The live local sessions per agent already read, for a round to keep.
     fn last_round(&self) -> discovery::Last {
         let of = |agent: Provider| {
@@ -1968,13 +2172,6 @@ impl Bridge {
             codex: of(Provider::Codex),
             claude: of(Provider::Claude),
         }
-    }
-    /// Discovers only when one of `ids` is not known yet.
-    async fn refresh_unless_known(&mut self, ids: &[String]) -> Result<()> {
-        if ids.iter().all(|id| self.known.contains_key(id)) {
-            return Ok(());
-        }
-        self.refresh().await
     }
     /// Takes in a discovery's round.
     async fn apply(&mut self, round: discovery::Round) -> Result<()> {
@@ -2190,12 +2387,6 @@ impl Bridge {
     /// One event owns both steps: a stale watcher round cannot replace the
     /// refreshed snapshot between caller validation and the control operation.
     async fn caller_sessions(&mut self, sender: Option<String>) -> ListResult {
-        if sender
-            .as_ref()
-            .is_some_and(|id| !self.live.iter().any(|session| &session.session_id == id))
-        {
-            self.refresh().await?;
-        }
         if let Some(id) = &sender {
             anyhow::ensure!(
                 self.live.iter().any(|session| &session.session_id == id)
@@ -2214,8 +2405,6 @@ impl Bridge {
         project: Option<String>,
     ) -> Result<(Reply, Option<String>)> {
         if let Some(sender) = &sender {
-            self.refresh_unless_known(std::slice::from_ref(sender))
-                .await?;
             anyhow::ensure!(
                 !self
                     .known
@@ -2629,8 +2818,6 @@ impl Bridge {
                     "Only native agent sessions send peer messages; bridge notifications originate internally"
                 );
                 let recipient = SessionId::parse(&session_id)?;
-                self.refresh_unless_known(&[sender.to_string(), recipient.to_string()])
-                    .await?;
                 anyhow::ensure!(
                     self.known.contains_key(&sender.to_string()),
                     "Sender session is not registered"
@@ -2655,7 +2842,6 @@ impl Bridge {
                     matches!(recipient.provider, Provider::Codex | Provider::Claude),
                     "Send to an agent session"
                 );
-                self.refresh_unless_known(&[recipient.to_string()]).await?;
                 // Images stay on this laptop (REQ-051 S-2): nothing is sent.
                 if !attached.is_empty()
                     && let Some(host) = self
@@ -3255,7 +3441,7 @@ impl Bridge {
         platform::remove_stale_endpoint(&route.socket)?;
         let mut listener = platform::Listener::bind(&route.socket)?;
         self.bound.insert(route.socket.clone());
-        let events = self.events.clone();
+        let peers = self.peers.clone();
         self.listeners.spawn(async move {
             loop {
                 let mut stream = listener.accept().await?;
@@ -3265,11 +3451,7 @@ impl Bridge {
                 }
                 .await;
                 match frame {
-                    Ok(frame) => {
-                        events
-                            .send(Event::Peer(route.clone(), Box::new(frame)))
-                            .await?
-                    }
+                    Ok(frame) => peers.send((route.clone(), Box::new(frame))).await?,
                     Err(e) => eprintln!("Reply frame rejected: {e:#}"),
                 }
             }
@@ -3282,13 +3464,6 @@ impl Bridge {
             .as_deref()
             .and_then(|v| v.strip_prefix("uds:"))
             .context("Missing peer return address")?;
-        if !self
-            .live
-            .iter()
-            .any(|s| s.socket.as_deref() == Some(Path::new(from)))
-        {
-            self.refresh().await?;
-        }
         let sender = self
             .live
             .iter()
