@@ -7,11 +7,22 @@ on:
 permissions:
   contents: read
 jobs:
+  platforms:
+    runs-on: ubuntu-latest
+    outputs:
+      all_platforms: ${{ steps.select.outputs.all_platforms }}
+      test_matrix: ${{ steps.select.outputs.test_matrix }}
+      macos_runner: ${{ steps.select.outputs.macos_runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s .github/scripts -p '*_test.py'
+      - id: select
+        run: python3 .github/scripts/release_platforms.py
   test:
+    needs: platforms
     strategy:
       fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
+      matrix: ${{ fromJSON(needs.platforms.outputs.test_matrix) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -27,10 +38,11 @@ jobs:
       - name: Store, page and phone tests
         run: cargo test --locked --test attachments --test channel --test editing --test issues --test phone --test phone_plain --test requirements --test trace --test workflow --test working_on --test codex_remote
   ui:
+    needs: platforms
     # The admin page end to end (qa/, headless Chrome, a test bridge with
     # stand-in agents). Observe mode: it reports but does not block yet; the
     # report and screenshots are kept on every run to review false positives.
-    runs-on: macos-latest
+    runs-on: ${{ needs.platforms.outputs.macos_runner }}
     continue-on-error: true
     env:
       QA_DRIVER: cdp
@@ -53,9 +65,10 @@ jobs:
           path: ${{ runner.temp }}/qa
           if-no-files-found: ignore
   macos-install:
+    needs: platforms
     # Drives the real installer on a clean runner: LaunchAgent, menu-bar icon,
     # stop, reinstall and uninstall (never run against a developer's service).
-    runs-on: macos-latest
+    runs-on: ${{ needs.platforms.outputs.macos_runner }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
@@ -97,6 +110,8 @@ jobs:
           if launchctl print "$service" >/dev/null 2>&1; then echo "Service still loaded after uninstall"; exit 1; fi
           "$bridge" uninstall | grep -q "No background service is installed"
   windows-install:
+    needs: platforms
+    if: needs.platforms.outputs.all_platforms == 'true'
     # Drives the real installer: logon task, background service, CLI readback.
     runs-on: windows-latest
     steps:

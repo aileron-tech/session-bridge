@@ -8,23 +8,22 @@ on:
 permissions:
   contents: read
 jobs:
+  platforms:
+    runs-on: ubuntu-latest
+    outputs:
+      build_matrix: ${{ steps.select.outputs.build_matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s .github/scripts -p '*_test.py'
+      - id: select
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: python3 .github/scripts/release_platforms.py
   build:
+    needs: platforms
     strategy:
       fail-fast: true
-      matrix:
-        include:
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            asset: session-bridge-aarch64-apple-darwin
-            built: session-bridge
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-            asset: session-bridge-x86_64-apple-darwin
-            built: session-bridge
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            asset: session-bridge-x86_64-pc-windows-msvc.exe
-            built: session-bridge.exe
+      matrix: ${{ fromJSON(needs.platforms.outputs.build_matrix) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

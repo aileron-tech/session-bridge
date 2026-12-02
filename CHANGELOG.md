@@ -13,6 +13,9 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Changes
 
+- Publish macOS-only patch releases for faster delivery; Windows and Linux
+  verification and binaries are reserved for X.Y.0 release cuts such as 0.9.0.
+
 ### Fixes
 
 - Match channel mentions and default recipients using Unicode case folding,

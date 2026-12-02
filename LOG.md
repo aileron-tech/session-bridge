@@ -1158,3 +1158,29 @@ Independent source review and corrected exact-head CI remain pending.
   Independent #81 Unicode browser routing/defaults passed 1/1 and mention
   units 14/14. Independent #173 audit verified all nine catalog artifacts.
   Same reviewer performed source review and QA, distinct from implementation.
+
+## 2026-12-02 - Issue #176: release platform policy
+
+- Clarify that macOS patch releases may use Ubuntu for metadata and checksum
+  infrastructure; product tests and binaries follow the selected platforms.
+  Record root coordination, Terra development and background long-running jobs.
+- Selector unit tests: 5 passed. Strict mypy: 2 files passed. actionlint on CI
+  and release workflows: passed. These checks do not prove hosted CI or assets.
+- Wingbox impact was attempted before edits, but the stale main-checkout graph
+  returned an invalid-map node count mismatch during automatic refresh. Workflow
+  YAML is outside the graph; the selector is new and unindexed. No graph-based
+  dependent or test reachability proof is claimed.
+- Earlier CI run 46962666692 included cancelled macOS jobs due to runner
+  capacity; its results are preserved and do not verify this candidate.
+- Initial platform selector, workflows and release copy were drafted by root
+  before the coordination-only instruction and handed to the Terra developer
+  for completion. Updated the release-asset verifier to derive its expected
+  names from the selector and preserve API size, digest and checksum checks;
+  its local fixture exercises patch acceptance and rejects extra or corrupt
+  assets. The verifier is release evidence tooling under .scratch, not a
+  tracked product or release workflow file.
+- Patch CI selects macos-15-intel for the existing test, UI and installer jobs
+  after ARM runner acquisition failed; release asset targets remain unchanged.
+  The selector's runner-output test failed before this change and passes after.
+  Hosted CI must still verify the selected runner and the candidate.
+- cargo fmt --check and cargo clippy --workspace -- -D warnings passed.
