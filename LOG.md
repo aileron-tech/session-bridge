@@ -1344,3 +1344,74 @@ cargo fmt --check and cargo clippy --workspace -- -D warnings passed.
 Independent review accepted 9dda62a with a bounded source verdict; its
 replay passed four stop tests, with compiler provenance not independently
 attested. Hosted installer CI and installed-service verification remain open.
+
+## Issue #90 / Release #182: macOS listener inheritance diagnosis
+
+Recorded the 873a46f source and dependency analysis and an owned-process
+forced-interleaving probe. The probe exited 0 and showed the inherited
+socket after the parent bound it; it does not reproduce an application
+race. The independently reviewed diagnosis proposes a separately scoped
+fix. No product files changed and no project tests were run.
+Independent review subsequently verified pinned Mio and Rust socket-creation
+sources; the full Rust spawn implementation was not independently verified,
+and the probe was not independently run.
+
+## Issue #184 / Release #182: macOS child descriptor isolation design
+
+Prepared a design-only proposal for child-image descriptor isolation at the
+2532a01 source baseline. Mapped daemon and helper ownership, documented the
+Rust fallback error-pipe constraint, Apple's explicit spawn file actions,
+compatibility tradeoffs and deterministic owned-process and lifecycle acceptance.
+No product code, live service or native agent was changed or run. Independent
+review and implementation feasibility remain open.
+Independent review preparation identified additional Rust fallback cases,
+closed-stdio and libc binding constraints, and Tokio's lack of a stable
+raw-PID-to-Child conversion. The revised proposal specifies candidate child
+ownership and targeted equivalence tests; runtime feasibility remains unproved.
+Independent review also identified that Unix pathname unlink/rebind does not
+prove the prior socket object was released; acceptance now requires an owned
+child descriptor or equivalent object-identity check and a positive control.
+
+## Issue #103 / Release #182: requirements-suite profile
+
+The 873a46f requirements suite passed 11/11 in 10.498 s; isolated case and
+phase measurements identify the deliberate 5 s locked-store budget, periodic
+fixture discovery and a non-reading fixture inbox during root-role assignment.
+An instrumented inbox-drain comparison reduced the assignment from 5158 ms to
+154 ms. Historical cross-tree timings remain unverified; no product change or
+full-suite, formatter or linter run was made for this diagnosis.
+
+## Issue #108 / Release #182: remote Codex UI QA
+
+Recovered the #82 QA stand-ins against their transcript manifest and added a
+private app-server, native/shim/plain clients, MCP wrapper and a CI-catalogued
+headless launch, same-thread restart and close/hide scenario. Checks preserve
+native approval updates and verify that the server, unrelated control and
+held rollout survive the client lifecycle. Original and adapted smoke checks
+passed 15/15 each; focused Bun tests passed 6/6 and the CDP action passed 1/1.
+Strict TypeScript, cargo fmt, cargo clippy and C/shell syntax checks passed.
+Hosted CI and a real Codex installation were not tested.
+A temporary `bun add --cwd` unexpectedly modified the parent home package
+manifest, lockfile and installed packages. The added manifest dependency was
+removed; the prior lockfile and installed-package state cannot be verified.
+The exact commands and current hashes are in `incident.txt` under
+`.scratch/issue-108-types` at the shared workspace root, not this worktree.
+
+Independent review found a fixture race in `1caa839`: file existence did not
+mean its JSON record was complete. The test now waits for a complete newline
+within a deadline and reports malformed completed records. The reviewer
+observed 3/4 before the fix; two test-first cases failed before implementation,
+and the affected tests passed 6/6 afterward.
+
+## Issue #185 / Release #182: 0.8.9 candidate integration
+
+Composed the accepted #90, #103 and #184 evidence with the corrected #108
+revision provisionally. Audited source blobs and preserved all log entries;
+version metadata and an empty user-facing changelog section prepare 0.8.9.
+Independent #108 review accepted 3c8a845; candidate verification, hosted CI
+and publication remain separate gates. The home tooling incident and limits are recorded above.
+Candidate checks: isolated cargo build --locked, cargo fmt --check, cargo
+clippy --workspace -- -D warnings and strict TypeScript passed. Against the
+candidate binary, affected Bun tests passed 6/6 and headless CDP lifecycle
+passed 1/1. Binary SHA-256 36a564d9d5b5822da71183ea166776e069805a86ce982a7f09aa7800f191c16b;
+report SHA-256 219727478d8ae485a9924373b8675ab24ceb589f0e38fbe616f76766a25cbadf.

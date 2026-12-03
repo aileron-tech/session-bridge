@@ -9,6 +9,12 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Fixes
 
+## 0.8.9 - 2026-12-03
+
+### Changes
+
+### Fixes
+
 ## 0.8.8 - 2026-12-03
 
 ### Changes
