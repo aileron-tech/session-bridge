@@ -841,21 +841,33 @@ async fn the_sweep_removes_older_copies_of_a_scheduled_post() {
         .unwrap()
         .parse()
         .unwrap();
-    methods(&mut requests);
+    let adds: Vec<_> = methods(&mut requests)
+        .into_iter()
+        .filter(|r| r["method"] == "thread/queue/add")
+        .collect();
+    assert_eq!(adds.len(), 4);
+    for (request, message) in adds.iter().zip([copies[0], copies[1], copies[2], typed]) {
+        assert!(
+            request["params"]["input"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(&message.to_string())
+        );
+    }
+    // The stand-in acknowledges these four adds as q-1 through q-4.
     codex_queue_ids(
         &s.codex_home,
         &s.thread,
         &[
-            ("q-old1", copies[0]),
-            ("q-typed", typed),
-            ("q-old2", copies[1]),
-            ("q-new", copies[2]),
+            ("q-1", copies[0]),
+            ("q-4", typed),
+            ("q-2", copies[1]),
+            ("q-3", copies[2]),
         ],
     );
     tokio::time::sleep(Duration::from_secs(36)).await;
-    // Judge only requests about the items this test put in the queue: a sweep
-    // may run before they replace the stand-in's own ids and act on those.
-    let ours = ["q-old1", "q-typed", "q-old2", "q-new"];
+    // Judge only requests about the items this test put in the queue.
+    let ours = ["q-1", "q-4", "q-2", "q-3"];
     let seen: Vec<Value> = methods(&mut requests)
         .into_iter()
         .filter(|r| {
@@ -869,18 +881,18 @@ async fn the_sweep_removes_older_copies_of_a_scheduled_post() {
         .filter(|r| r["method"] == "thread/queue/delete")
         .map(|r| r["params"]["queuedSubmissionId"].as_str().unwrap())
         .collect();
-    assert_eq!(deleted, ["q-old1", "q-old2"], "{seen:?}");
+    assert_eq!(deleted, ["q-1", "q-2"], "{seen:?}");
     let started: Vec<&str> = seen
         .iter()
         .filter(|r| r["method"] == "thread/queue/start")
         .map(|r| r["params"]["queuedSubmissionId"].as_str().unwrap())
         .collect();
     assert!(
-        !started.iter().any(|id| id.starts_with("q-old")),
+        !started.iter().any(|id| ["q-1", "q-2"].contains(id)),
         "{seen:?}"
     );
     assert!(
-        started.contains(&"q-typed"),
+        started.contains(&"q-4"),
         "the oldest of the user's remaining posts starts first: {seen:?}"
     );
     let first_delete = seen

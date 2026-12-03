@@ -1253,3 +1253,13 @@ the temporary cleanup-retry regression and a missing native-ID check; the
 corrections were validated with focused tests. Root's owned Codex 0.173 probe
 confirmed client-ID and exact-input propagation to native history. Candidate
 bridge native acceptance and release gates are recorded separately.
+
+## Issue #67 / Release #178: scheduled cleanup fixture
+
+Intel CI job 143931284258 failed the scheduled cleanup test with no deletions:
+the fixture inserted q-old1 and q-old2 after the stand-in acknowledged q-1
+and q-2. Cleanup correctly requires the recorded queue item to match. The
+fixture now uses the acknowledged IDs and verifies the four enqueue requests
+match their messages; the deletion and start-order assertions remain intact.
+The focused test passed with both older items removed, cargo fmt --check passed,
+and cargo clippy --workspace -- -D warnings passed. Intel CI remains pending.
