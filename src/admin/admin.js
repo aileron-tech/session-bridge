@@ -1259,7 +1259,9 @@ async function closeSession() {
   const party = parties().get(selected?.address);
   const session = party?.session;
   if (!session) return;
-  if (!confirm(`Close ${session.name}? Its process ends; work it has not saved is lost.`)) return;
+  if (!confirm(session.status === "did not come back" && session.restart?.ok
+    ? `Close ${session.name}? Its pending messages will be refused.`
+    : `Close ${session.name}? Its process ends; work it has not saved is lost.`)) return;
   try {
     const reply = await call({ method: "close", session_id: session.session_id });
     $("composer-hint").textContent = `Closed ${reply.name}.`;
@@ -2154,7 +2156,9 @@ async function startInProject(project, { agent, role, model, effort, note }) {
 }
 
 async function closeFromProjects(session) {
-  if (!confirm(`Close ${session.name}? Its process ends; work it has not saved is lost.`)) return;
+  if (!confirm(session.status === "did not come back" && session.restart?.ok
+    ? `Close ${session.name}? Its pending messages will be refused.`
+    : `Close ${session.name}? Its process ends; work it has not saved is lost.`)) return;
   try {
     const reply = await call({ method: "close", session_id: session.session_id });
     $("projects-note").textContent = `Closed ${reply.name}.`;

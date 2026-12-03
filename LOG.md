@@ -1211,3 +1211,25 @@ Independent source review and corrected exact-head CI remain pending.
 - A half-closed caller remains supported. A socket disconnect alone cannot be
   distinguished from a write half-close, so immediate disconnect detection is
   not claimed; pending RPCs expire before the transport read deadline.
+
+## Issue: #110 - Release: #177 - lost Codex restart recovery
+
+Allow a bridge-started Codex client that did not return to be retried on the
+same thread or closed. Serialize recovery and close with token claims, retain
+pending delivery until discovery resolves the restart, and do not signal the
+shared app server. Use the existing Run settings and root and project checks.
+
+The targeted codex_wake stand-in test passed with failed open, discovery held
+past the deadline, concurrent retries and retry/close, pending delivery,
+lost-root refusals, and rejection of old launch tokens. A failed-open test and
+the held-discovery test first reproduced premature refusals. The affected root,
+client takeover, restart, pending, uncertainty, and remote permission tests
+passed; cargo fmt --all -- --check and workspace Clippy passed. The headless
+CDP page check covers lost retry and close confirmation.
+
+The restart preview uses pid 0 for an eligible lost client; the bridge does not
+signal pid 0. The private native probe created an isolated Codex app-server,
+bridge and owned client, but the client showed a sign-in screen and the thread
+unloaded before restart preview. Native retry and close remain unverified. The
+owned processes were stopped; no authentication was copied or global settings
+changed. Version metadata is prepared for 0.8.6 without publication.

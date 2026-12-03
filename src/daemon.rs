@@ -1985,11 +1985,19 @@ pub async fn run(config: Config) -> Result<()> {
                     }
                 },
                 Event::Restarting{session_id,name,pid,until}=>match until {
+                    Some(0) if pid == 0=>{
+                        bridge.restarting.remove(&session_id);
+                        bridge.away_after_restart.insert(session_id.clone());
+                        bridge.restart_failed.insert(session_id,(name,now()?));
+                    },
                     Some(until)=>{bridge.restart_failed.remove(&session_id);bridge.restarting.insert(session_id,(name,until,pid));},
                     None=>{bridge.restarting.remove(&session_id);},
                 },
                 Event::Closed{session_id}=>{
                     bridge.live.retain(|s|s.session_id!=session_id);
+                    bridge.restart_failed.remove(&session_id);
+                    bridge.restarting.remove(&session_id);
+                    bridge.away_after_restart.remove(&session_id);
                     bridge.live_sessions.send_replace(bridge.live.clone());
                 },
                 Event::Edit{op,items,text,codex,reply}=>{
@@ -2444,8 +2452,23 @@ impl Bridge {
                     ..s.clone()
                 })
         });
+        // Only a bridge-started Codex client has a recoverable lost thread.
+        let recoverable: BTreeSet<String> = self
+            .launches
+            .lock()
+            .map(|launches| {
+                launches
+                    .sessions
+                    .iter()
+                    .filter(|(_, record)| {
+                        record.agent == crate::spawn::Agent::Codex && record.client_pid.is_some()
+                    })
+                    .map(|(id, _)| id.clone())
+                    .collect()
+            })
+            .map_err(|_| anyhow::anyhow!("Launch records are unavailable"))?;
         // A restart that did not come back is listed so, in the session's
-        // place, for a while (REQ-049 M-2); listing only, never a target.
+        // place, for a while (REQ-049 M-2).
         let failed = self.restart_failed.keys().filter_map(|id| {
             (!self.live.iter().any(|s| &s.session_id == id))
                 .then(|| self.known.get(id))
@@ -2455,7 +2478,11 @@ impl Bridge {
                     pid: 0,
                     socket: None,
                     waiting_for: None,
-                    restart: None,
+                    restart: recoverable.contains(id).then_some(discovery::RestartView {
+                        ok: Some(true),
+                        refused: None,
+                        holds_root: None,
+                    }),
                     ..s.clone()
                 })
         });
@@ -3273,17 +3300,16 @@ impl Bridge {
         }
         // A session being restarted is away, not ended (REQ-049 M-1): its
         // messages wait for it, also while its old process is still listed.
-        if let Some((name, until, _)) = self.restarting.get(&message.recipient.to_string())
-            && crate::spawn::launch::restarting(Some(*until), now()?)
-        {
+        // The deadline requests a discovery decision; it does not prove that
+        // the thread ended while that discovery is still in flight.
+        if let Some((name, _, _)) = self.restarting.get(&message.recipient.to_string()) {
             let reason = format!("{name} is restarting");
             return self.set_delivery(id, Delivery::Pending { reason });
         }
         // A Codex session of the app server whose restart did not come back
         // is away, not ended: its messages wait (#82, root's decision). It
-        // cannot be restarted from the page again (restartable skips "did
-        // not come back" rows), so they wait until its thread unloads, and
-        // then follow the ended-session rule (REQ-038).
+        // waits until a successful retry, close, or thread unload; an unload
+        // then follows the ended-session rule (REQ-038).
         if self
             .away_after_restart
             .contains(&message.recipient.to_string())

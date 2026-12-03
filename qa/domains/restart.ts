@@ -45,7 +45,11 @@ async function stub(ctx: Ctx, records: Record<string, Json>) {
           if (s.host || s.agent === "user") continue;
           s.restart = state.records[s.session_id] ? { ok: true } : { refused: noRecord };
           if (state.restarting.has(s.session_id)) s.status = "restarting";
-          if (state.lost.has(s.session_id)) { s.status = "did not come back"; delete s.restart; }
+          if (state.lost.has(s.session_id)) {
+            s.status = "did not come back";
+            if (state.records[s.session_id]?.agent === "codex") s.agent = "codex";
+            else delete s.restart;
+          }
         }
         return reply;
       }
@@ -56,7 +60,7 @@ async function stub(ctx: Ctx, records: Record<string, Json>) {
         if (state.refuse[body.session_id]) return { result: "restart_preview", pid: 0, record: null, args: "", refused: state.refuse[body.session_id] };
         if (state.gone.has(body.session_id)) return { result: "restart_preview", pid: 0, record: null, args: "", refused: `${r.name} is not live on this laptop` };
         const error = check(body);
-        return { result: "restart_preview", pid: state.pid, record: r, args: error ? "" : args(body.session_id, r, body), ...(error ? { error } : {}) };
+        return { result: "restart_preview", pid: state.lost.has(body.session_id) ? 0 : state.pid, record: r, args: error ? "" : args(body.session_id, r, body), ...(error ? { error } : {}) };
       }
       if (body.method === "user_restart") {
         state.calls.push(body);
@@ -66,9 +70,11 @@ async function stub(ctx: Ctx, records: Record<string, Json>) {
         if (next === "stale") { state.pid += 1; throw fail(`${r.name} restarted or changed since the dialog opened: reload`, 409); }
         if (next === "stuck") throw fail(`${r.name} was not restarted; nothing else was changed: ${r.name} did not exit within 10 s`);
         if (next === "ended") { state.gone.add(body.session_id); throw fail(`${r.name} ended and did not restart: the terminal did not open`); }
-        if (body.pid !== state.pid) throw fail(`${r.name} restarted or changed since the dialog opened: reload`, 409);
+        const expected = state.lost.has(body.session_id) ? 0 : state.pid;
+        if (body.pid !== expected) throw fail(`${r.name} restarted or changed since the dialog opened: reload`, 409);
         const error = check(body);
         if (error) throw fail(error);
+        state.lost.delete(body.session_id);
         state.restarting.add(body.session_id);
         setTimeout(() => {
           state.restarting.delete(body.session_id);
@@ -295,8 +301,61 @@ export const restart: Domain = {
         await ctx.page.click('[data-qa="restart-confirm"]');
         await ctx.page.hidden('[data-qa="restart-dialog"]');
         await ctx.page.textContains("#composer-hint", `${t.name} did not come back within 120 s`, 20_000);
+        await ctx.page.textContains("#composer-hint", "check its message delivery status");
         await ctx.page.textContains("#thread-badges", "did not come back", 10_000);
         await ctx.page.hidden('[data-qa="restart-session"]');
+      });
+      /* REQ-049: Issue #110: a lost Codex client offers a same-thread retry. */
+      const c = await ctx.step("a lost Codex client", () => setup(ctx));
+      await ctx.step("the lost client can be restarted without a stop signal", async () => {
+        await openConversation(ctx, c.name);
+        await stub(ctx, c.records);
+        await ctx.page.evaluate((id: string) => {
+          const state = (window as unknown as { __restart: { records: { [key: string]: { agent: string } }; lost: Set<string> } }).__restart;
+          state.records[id].agent = "codex";
+          state.lost.add(id);
+        }, c.id);
+        await ctx.page.evaluate(() => (window as unknown as { refreshSessions: () => Promise<void> }).refreshSessions());
+        await ctx.page.visible('[data-qa="restart-session"]');
+        await ctx.page.visible('#close-session');
+        await ctx.page.evaluate(() => {
+          const state = window as unknown as { closePrompt: string; originalConfirm: typeof window.confirm };
+          state.originalConfirm = window.confirm;
+          window.confirm = (message: string) => { state.closePrompt = message; return false; };
+        });
+        await ctx.page.click('#close-session');
+        const closePrompt = await ctx.page.evaluate(() => {
+          const state = window as unknown as { closePrompt: string; originalConfirm: typeof window.confirm };
+          window.confirm = state.originalConfirm;
+          return state.closePrompt;
+        });
+        ctx.expect(closePrompt.includes("pending messages will be refused"), closePrompt);
+        await ctx.page.click('.tabs__tab[data-tab="projects"]');
+        await ctx.page.visible('#tab-projects');
+        await ctx.nav("projects", `project:${c.project}`);
+        await ctx.page.textContains(row(c.id), "did not come back");
+        await ctx.page.evaluate(() => {
+          const state = window as unknown as { closePrompt: string; originalConfirm: typeof window.confirm };
+          state.originalConfirm = window.confirm;
+          window.confirm = (message: string) => { state.closePrompt = message; return false; };
+        });
+        await ctx.page.click(`${row(c.id)} [data-qa="project-close"]`);
+        const projectPrompt = await ctx.page.evaluate(() => {
+          const state = window as unknown as { closePrompt: string; originalConfirm: typeof window.confirm };
+          window.confirm = state.originalConfirm;
+          return state.closePrompt;
+        });
+        ctx.expect(projectPrompt.includes("pending messages will be refused"), projectPrompt);
+        await ctx.page.click('.tabs__tab[data-tab="chats"]');
+        await ctx.page.visible('#tab-chats');
+        await ctx.page.click('[data-qa="restart-session"]:not([aria-disabled])');
+        await ctx.page.visible('[data-qa="restart-dialog"]');
+        ctx.expect(!(await ctx.page.text('[data-qa="restart-what"]')).includes("stop signal"), "lost client should not be signalled");
+        await ctx.page.evaluate(() => { (window as unknown as { __restart: { next: string } }).__restart.next = "lost"; });
+        await ctx.page.click('[data-qa="restart-confirm"]');
+        const sent = await lastCall(ctx, "user_restart");
+        ctx.expect(sent.pid === 0 && sent.session_id === c.id, JSON.stringify(sent));
+        await ctx.page.textContains("#composer-hint", "messages for it wait until it returns or is closed", 20_000);
       });
     },
   },

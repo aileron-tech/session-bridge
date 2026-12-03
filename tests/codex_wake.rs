@@ -1889,7 +1889,7 @@ async fn close_ends_only_a_sessions_own_codex_client() {
 
 /// Stand-in terminal: <title> <command...>, run in the background; a
 /// *-hold-* session is only recorded, so its launch never claims.
-const TERMINAL: &str = "#!/bin/sh\ntitle=$1; shift\ncase \"$title\" in *-hold-*) printf '%s\\n' \"$@\" >\"$SB_TEST_LOGS/held\"; exit 0;; esac\n\"$@\" >\"$SB_TEST_LOGS/$title.log\" 2>&1 </dev/null &\n";
+const TERMINAL: &str = "#!/bin/sh\ntitle=$1; shift\ncase \"$title\" in *-hold-*) if [ -f \"$SB_TEST_LOGS/fail-held\" ]; then exit 1; fi; if [ ! -f \"$SB_TEST_LOGS/allow-held\" ]; then printf '%s\\n' \"$@\" >\"$SB_TEST_LOGS/held\"; exit 0; fi;; esac\n\"$@\" >\"$SB_TEST_LOGS/$title.log\" 2>&1 </dev/null &\n";
 /// Stand-in Codex for a restart's new client: answers `codex queue`, and
 /// otherwise stays alive under its arguments (`resume ... <thread>`).
 const RESUMING: &str = "#!/bin/sh\nif [ \"$1\" = queue ]; then echo \"$@\" >> \"$SB_TEST_LOGS/queue\"; echo \"Queued message q-1 for thread $3.\"; exit 0; fi\nwhile :; do sleep 1; done\n";
@@ -2057,6 +2057,58 @@ async fn restart_ends_a_codex_client_and_waits_for_the_new_one() {
     })
     .await;
     assert!(lost_exit.is_finished(), "its old client was ended");
+    /* REQ-057: Issue #110: a lost session assigned root remains protected
+    in the list, preview, restart, and close. */
+    page.ok(json!({"method": "assign_role", "session_id": lost_id, "role": "root"}))
+        .await;
+    let listed = page
+        .ok(json!({"method": "list", "sender": null, "project": null}))
+        .await;
+    let lost_row = listed["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["session_id"] == lost_id.as_str())
+        .unwrap();
+    assert_eq!(lost_row["restart"]["holds_root"], true, "{lost_row}");
+    let preview = page
+        .ok(json!({"method": "restart_preview", "session_id": lost_id}))
+        .await;
+    assert!(
+        preview["refused"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("holds root"),
+        "{preview}"
+    );
+    for request in [
+        json!({"method": "user_restart", "session_id": lost_id, "pid": 0, "role": "root"}),
+        json!({"method": "close", "session_id": lost_id}),
+    ] {
+        let (_, reply) = page.call(request).await;
+        assert_eq!(reply["result"], "error", "{reply}");
+        assert!(
+            reply["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("holds root"),
+            "{reply}"
+        );
+    }
+    page.ok(json!({"method": "assign_role", "session_id": lost_id, "role": "hold"}))
+        .await;
+    /* REQ-049: Issue #110: a lost bridge-started client can be safely retried. */
+    let retry = page
+        .ok(json!({"method": "restart_preview", "session_id": lost_id}))
+        .await;
+    assert!(
+        retry["refused"].is_null(),
+        "lost client must offer a retry: {retry}"
+    );
+    assert!(
+        retry["record"].is_object(),
+        "retry keeps its launch record: {retry}"
+    );
     /* REQ-028, REQ-049: A remembered failed restart is visible but cannot
     authorize a control request as a live caller. */
     for request in [
@@ -2111,6 +2163,220 @@ async fn restart_ends_a_codex_client_and_waits_for_the_new_one() {
             .iter()
             .any(|s| s["session_id"] == lost_id.as_str() && s["status"] == "did not come back"),
         "still listed so"
+    );
+    /* REQ-049: Issue #110: retry resumes the same thread and releases only
+    its pending message after a new client claims it. */
+    /* REQ-049: Issue #110: a failed recovery remains away and pending. */
+    fs::write(logs.join("fail-held"), "").unwrap();
+    let (_status, refused) = page
+        .call(json!({"method": "user_restart", "session_id": lost_id, "pid": 0, "role": "hold"}))
+        .await;
+    assert_eq!(refused["result"], "error", "{refused}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("did not restart"),
+        "{refused}"
+    );
+    fs::remove_file(logs.join("fail-held")).unwrap();
+    common::eventually("failed recovery stays away", async || {
+        let listed = page
+            .ok(json!({"method": "list", "sender": null, "project": null}))
+            .await;
+        listed["sessions"]
+            .as_array()?
+            .iter()
+            .any(|s| s["session_id"] == lost_id.as_str() && s["status"] == "did not come back")
+            .then_some(())
+    })
+    .await;
+    assert_eq!(state_of(&page, &id).await, "pending");
+    /* REQ-049: Issue #110: discovery held past the retry deadline cannot
+    turn a pending message into a refusal before it resolves the thread. */
+    let fifo = node.home.path().join(".claude/sessions/blocked.json");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (opened_tx, opened_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let blocked_fifo = fifo.clone();
+    let writer = std::thread::spawn(move || {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(blocked_fifo)
+            .unwrap();
+        let _ = opened_tx.send(());
+        let _ = release_rx.recv();
+        drop(file);
+    });
+    timeout(Duration::from_secs(8), opened_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    // Produce a fresh unclaimed token, and let its window expire while
+    // discovery is held. The next retry must revoke that token itself.
+    let retry = json!({"method": "user_restart", "session_id": lost_id, "pid": 0, "role": "hold"});
+    let (a, b) = tokio::join!(page.call(retry.clone()), page.call(retry));
+    let replies = [a.1, b.1];
+    assert_eq!(
+        replies
+            .iter()
+            .filter(|r| r["result"] == "restarting")
+            .count(),
+        1,
+        "{replies:?}"
+    );
+    assert_eq!(
+        replies.iter().filter(|r| r["result"] == "error").count(),
+        1,
+        "{replies:?}"
+    );
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let during_blocked_discovery = state_of(&page, &id).await;
+    let sent_during_block = page
+        .ok(json!({"method": "user_send", "session_id": lost_id, "message": "Still waiting?"}))
+        .await;
+    fs::remove_file(&fifo).unwrap();
+    release_tx.send(()).unwrap();
+    writer.join().unwrap();
+    assert_eq!(during_blocked_discovery, "pending");
+    assert_eq!(
+        sent_during_block["receipt"]["delivery"]["state"], "pending",
+        "{sent_during_block}"
+    );
+    common::eventually("the unclaimed retry is lost", async || {
+        let listed = page
+            .ok(json!({"method": "list", "sender": null, "project": null}))
+            .await;
+        listed["sessions"]
+            .as_array()?
+            .iter()
+            .any(|s| s["session_id"] == lost_id.as_str() && s["status"] == "did not come back")
+            .then_some(())
+    })
+    .await;
+    let first_launch = fs::read_to_string(logs.join("held")).unwrap();
+    fs::write(logs.join("allow-held"), "").unwrap();
+    page.ok(json!({"method": "user_restart", "session_id": lost_id, "pid": 0, "role": "hold"}))
+        .await;
+    let recovered = common::eventually("the lost client claimed again", async || {
+        let launches: Value = serde_json::from_slice(&fs::read(&records).ok()?).ok()?;
+        let pid = launches["sessions"][&lost_id]["client_pid"].as_u64()? as u32;
+        (pid != lost_pid).then_some(pid)
+    })
+    .await;
+    common::eventually("the pending message is queued", async || {
+        (state_of(&page, &id).await == "queued").then_some(())
+    })
+    .await;
+    let old_args: Vec<&str> = first_launch.lines().skip(1).collect();
+    let late = node.cli(&old_args).await;
+    assert!(
+        !late.status.success(),
+        "old launch must not claim after retry"
+    );
+    assert!(
+        String::from_utf8_lossy(&late.stderr).contains("unknown or expired"),
+        "{late:?}"
+    );
+    let recovered_line = session_bridge::spawn::process::command_line(recovered)
+        .await
+        .unwrap();
+    assert!(recovered_line.contains(&lost_thread), "{recovered_line}");
+    /* REQ-049: Issue #110: closing another lost restart ends its mark
+    without terminating the shared app server. */
+    fs::remove_file(logs.join("allow-held")).unwrap();
+    common::eventually("the recovered client is restartable", async || {
+        (preview_pid(&lost_id).await == recovered).then_some(())
+    })
+    .await;
+    page.ok(
+        json!({"method": "user_restart", "session_id": lost_id, "pid": recovered, "role": "hold"}),
+    )
+    .await;
+    common::eventually("the client is lost again", async || {
+        let listed = page
+            .ok(json!({"method": "list", "sender": null, "project": null}))
+            .await;
+        listed["sessions"]
+            .as_array()?
+            .iter()
+            .any(|s| s["session_id"] == lost_id.as_str() && s["status"] == "did not come back")
+            .then_some(())
+    })
+    .await;
+    let second_launch = fs::read_to_string(logs.join("held")).unwrap();
+    /* REQ-049: Issue #110: a simultaneous retry and close has one winner. */
+    let retry = page
+        .call(json!({"method": "user_restart", "session_id": lost_id, "pid": 0, "role": "hold"}));
+    let close = page.call(json!({"method": "close", "session_id": lost_id}));
+    let (retry, close) = tokio::join!(retry, close);
+    let replies = [retry.1, close.1];
+    assert_eq!(
+        replies
+            .iter()
+            .filter(|r| r["result"] == "restarting" || r["result"] == "closed")
+            .count(),
+        1,
+        "{replies:?}"
+    );
+    assert_eq!(
+        replies.iter().filter(|r| r["result"] == "error").count(),
+        1,
+        "{replies:?}"
+    );
+    if replies.iter().any(|r| r["result"] == "restarting") {
+        common::eventually("the winning retry remains unclaimed", async || {
+            let listed = page
+                .ok(json!({"method": "list", "sender": null, "project": null}))
+                .await;
+            listed["sessions"]
+                .as_array()?
+                .iter()
+                .any(|s| s["session_id"] == lost_id.as_str() && s["status"] == "did not come back")
+                .then_some(())
+        })
+        .await;
+        let last_launch = fs::read_to_string(logs.join("held")).unwrap();
+        page.ok(json!({"method": "close", "session_id": lost_id}))
+            .await;
+        let args: Vec<&str> = last_launch.lines().skip(1).collect();
+        let late = node.cli(&args).await;
+        assert!(
+            !late.status.success()
+                && String::from_utf8_lossy(&late.stderr).contains("unknown or expired"),
+            "{late:?}"
+        );
+    }
+    let old_args: Vec<&str> = second_launch.lines().skip(1).collect();
+    let late = node.cli(&old_args).await;
+    assert!(
+        !late.status.success(),
+        "old launch must not claim after close"
+    );
+    assert!(
+        String::from_utf8_lossy(&late.stderr).contains("unknown or expired"),
+        "{late:?}"
+    );
+    assert!(
+        running(&mut lost_server),
+        "closing must leave the app server running"
+    );
+    let listed = page
+        .ok(json!({"method": "list", "sender": null, "project": null}))
+        .await;
+    assert!(
+        !listed["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["session_id"] == lost_id.as_str()),
+        "{listed}"
     );
     for (who, server) in [("back", &mut back_server), ("lost", &mut lost_server)] {
         assert!(running(server), "the app server of {who} keeps running");

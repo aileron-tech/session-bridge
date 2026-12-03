@@ -134,6 +134,48 @@ impl Control {
         Ok(Ok((target, record, proof)))
     }
 
+    /// A failed remote Codex restart has no client to signal. The launch
+    /// record and the dead recorded client identify the recoverable thread.
+    pub(super) async fn recoverable(
+        &self,
+        session_id: &str,
+    ) -> Result<std::result::Result<(Session, LaunchRecord), RestartRefusal>> {
+        let sessions = self.local_sessions().await?;
+        let Some(target) = sessions
+            .into_iter()
+            .find(|s| s.session_id == session_id && s.status == spawn::launch::DID_NOT_COME_BACK)
+        else {
+            return Ok(Err(RestartRefusal::NotLive(session_id.to_owned())));
+        };
+        let book = self.roles.lock().await.clone();
+        {
+            let names = self
+                .names
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Session names are unavailable"))?;
+            if let Err(holds) = spawn::stop::stoppable(&book, &names, &target) {
+                return Ok(Err(holds.into()));
+            }
+        }
+        let record = self
+            .launches
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Launch records are unavailable"))?
+            .sessions
+            .get(session_id)
+            .cloned();
+        let Some(record) = record else {
+            return Ok(Err(RestartRefusal::NoRecord));
+        };
+        if record.agent != Agent::Codex
+            || record.client_pid.is_none()
+            || record.client_pid.is_some_and(crate::discovery::is_alive)
+        {
+            return Ok(Err(RestartRefusal::NotLive(target.name.clone())));
+        }
+        Ok(Ok((target, record)))
+    }
+
     /// What a restart with `overrides` would run, checked as the restart
     /// checks it (D-b, R-3): preview and restart never disagree.
     async fn plan(&self, record: &LaunchRecord, overrides: Overrides) -> Result<Plan> {
@@ -190,17 +232,24 @@ impl Control {
         session_id: String,
         overrides: Overrides,
     ) -> Result<Reply> {
-        let (target, record, proof) = match self.restartable(&session_id).await? {
-            Err(refused) => {
-                return Ok(Reply::RestartPreview {
-                    pid: 0,
-                    record: None,
-                    args: String::new(),
-                    refused: Some(refused.to_string()),
-                    error: None,
-                });
-            }
-            Ok(found) => found,
+        let (target, record, pid) = match self.restartable(&session_id).await? {
+            Ok((target, record, proof)) => (target, record, proof.pid()),
+            Err(refused) => match self.recoverable(&session_id).await? {
+                Ok((target, record)) => (target, record, 0),
+                Err(why) => {
+                    let reason = match why {
+                        RestartRefusal::NotLive(_) => refused,
+                        other => other,
+                    };
+                    return Ok(Reply::RestartPreview {
+                        pid: 0,
+                        record: None,
+                        args: String::new(),
+                        refused: Some(reason.to_string()),
+                        error: None,
+                    });
+                }
+            },
         };
         let (args, error) = match self.plan(&record, overrides).await {
             Ok(plan) => {
@@ -218,7 +267,7 @@ impl Control {
             Err(e) => (String::new(), Some(format!("{e:#}"))),
         };
         Ok(Reply::RestartPreview {
-            pid: proof.pid(),
+            pid,
             record: Some(record),
             args,
             refused: None,
@@ -228,12 +277,28 @@ impl Control {
 
     /// Restarts a session (R-1..R-7).
     pub(super) async fn user_restart(&self, restart: Restart) -> Result<Reply> {
-        let (target, record, proof) = match self.restartable(&restart.session_id).await? {
-            Ok(found) => found,
-            Err(refused) => anyhow::bail!(refused),
+        // Serialize a recovery with the previous token's claim. A claimant
+        // records its pid while holding this same lock.
+        let mut recovery = if restart.pid == 0 {
+            Some(self.pending.lock().await)
+        } else {
+            None
         };
-        // The process the dialog named is the proof's (REQ-057).
-        let pid = proof.pid();
+        let (target, record, proof) = if recovery.is_some() {
+            let (target, record) = self
+                .recoverable(&restart.session_id)
+                .await?
+                .map_err(anyhow::Error::from)?;
+            (target, record, None)
+        } else {
+            let (target, record, proof) = self
+                .restartable(&restart.session_id)
+                .await?
+                .map_err(anyhow::Error::from)?;
+            (target, record, Some(proof))
+        };
+        // Zero identifies a failed restart with no process to signal.
+        let pid = proof.as_ref().map_or(0, Stoppable::pid);
         // R-3: all checks before anything happens.
         if pid != restart.pid {
             return Ok(Reply::Conflict {
@@ -267,6 +332,14 @@ impl Control {
         let resume = resume_of(&target, &record)?;
 
         // R-4: away, not ended, from now on; then the process ends.
+        if let Some(waiting) = recovery.as_mut() {
+            waiting.retain(|_, pending| {
+                pending
+                    .resume
+                    .as_ref()
+                    .is_none_or(|resume| resume.resume.session_id() != target.session_id)
+            });
+        }
         let until = now()? + window_secs();
         self.events
             .send(Event::Restarting {
@@ -280,11 +353,15 @@ impl Control {
             session_id: target.session_id.clone(),
             name: target.name.clone(),
             pid,
-            until: None,
+            // A failed recovery remains away with its messages pending.
+            until: (pid == 0).then_some(0),
         };
         // Every failure from here on ends the window at once, so a session
         // that did not restart is not held as restarting.
         let stopped: Result<()> = async {
+            let Some(proof) = proof else {
+                return Ok(());
+            };
             process::terminate(proof).await?;
             let started = Instant::now();
             while crate::discovery::is_alive(pid) {
@@ -351,21 +428,25 @@ impl Control {
                 ),
                 title: target.name.clone(),
             };
-            self.pending.lock().await.insert(
-                token,
-                Pending {
-                    choice,
-                    origin: spawn::RunOrigin::User,
-                    settings: settings.clone(),
-                    cwd: record.cwd.clone(),
-                    name: target.name.clone(),
-                    prompt: prompt.clone().unwrap_or_default(),
-                    opened: Instant::now(),
-                    role: role.clone(),
-                    flags: flags.clone(),
-                    resume: Some(ResumeLaunch { resume, prompt }),
-                },
-            );
+            let pending = Pending {
+                choice,
+                origin: spawn::RunOrigin::User,
+                settings: settings.clone(),
+                cwd: record.cwd.clone(),
+                name: target.name.clone(),
+                prompt: prompt.clone().unwrap_or_default(),
+                opened: Instant::now(),
+                role: role.clone(),
+                flags: flags.clone(),
+                resume: Some(ResumeLaunch { resume, prompt }),
+            };
+            if let Some(waiting) = recovery.as_mut() {
+                waiting.insert(token, pending);
+            } else {
+                self.pending.lock().await.insert(token, pending);
+            }
+            // Let the new terminal claim only after the old token is revoked.
+            drop(recovery.take());
             let spawner = (self.spawners)(settings.terminal)?;
             spawner
                 .open(&launch)
@@ -374,6 +455,7 @@ impl Control {
         }
         .await;
         if let Err(e) = resumed {
+            drop(recovery.take());
             if e.is::<crate::spawn::service::UncertainOpen>() {
                 return Err(e);
             }

@@ -511,10 +511,10 @@ impl Control {
                 );
             }
         }
-        drop(waiting);
         if let Some(resume) = &pending.resume {
             self.reclaim_client(&resume.resume.session_id(), pid)?;
         }
+        drop(waiting);
         if creates_thread {
             pending.resume = Some(self.create_thread(&pending, pid, now).await?);
         }
@@ -661,6 +661,38 @@ impl Control {
             spawn::stop::stoppable(&book, &names, target)
         };
         let proof = spawn::may_close(who, &target.cwd.to_string_lossy(), target_stop)?;
+        if target.status == spawn::launch::DID_NOT_COME_BACK {
+            // Serialize with the previous launch's claim. Never signal the
+            // shared app server or a PID from an old discovery snapshot.
+            let mut waiting = self.pending.lock().await;
+            let (target, _) = self
+                .recoverable(&session_id)
+                .await?
+                .map_err(anyhow::Error::from)?;
+            let thread = crate::domain::SessionId::parse(&session_id)?.id;
+            let socket = crate::codex_wake::control_socket(&self.codex_home);
+            match crate::codex_wake::interrupt(&socket, &thread).await {
+                Ok(crate::codex_wake::Interrupt::Interrupted(_))
+                | Ok(crate::codex_wake::Interrupt::NoActiveTurn) => {}
+                Ok(crate::codex_wake::Interrupt::Refused(why)) => anyhow::bail!(
+                    "Codex did not stop the running turn of {}: {why}; nothing was closed",
+                    target.name
+                ),
+                Err(e) => anyhow::bail!(
+                    "Codex did not stop the running turn of {}: {e:#}; nothing was closed",
+                    target.name
+                ),
+            }
+            self.mark_closed(&session_id, Some(super::now()?))?;
+            waiting.retain(|_, pending| {
+                pending
+                    .resume
+                    .as_ref()
+                    .is_none_or(|resume| resume.resume.session_id() != session_id)
+            });
+            self.events.send(Event::Closed { session_id }).await?;
+            return Ok(Reply::Closed { name: target.name });
+        }
         // One process may carry several sessions (a shared Codex app server):
         // ending it would end them all.
         anyhow::ensure!(
