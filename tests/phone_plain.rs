@@ -88,6 +88,27 @@ fn free_port_pair() -> u16 {
         }
     }
 }
+
+/// Turns phone access on at a free port pair; tries another pair only when
+/// a port was taken between its check and the bridge's bind (address in
+/// use). Returns the first port and the reply.
+async fn phone_access_on(page: &AdminPage) -> (u16, Value) {
+    for _ in 0..5 {
+        let port = free_port_pair();
+        let body = json!({"method": "phone_access", "enabled": true, "port": port});
+        let (status, reply) = page.call(body.clone()).await;
+        let message = reply["message"].as_str().unwrap_or_default();
+        if reply["result"] == "error" && message.contains("Address already in use") {
+            eprintln!("{body} -> {reply}; trying another port pair");
+            continue;
+        }
+        assert_eq!(status, 200, "{body} -> {reply}");
+        assert_ne!(reply["result"], "error", "{body} -> {reply}");
+        return (port, reply);
+    }
+    panic!("No free phone port pair in 5 tries")
+}
+
 fn inbox() -> (tempfile::TempDir, UnixListener, PathBuf) {
     let sockets = tempfile::Builder::new()
         .prefix("sb-pp-")
@@ -298,11 +319,8 @@ async fn a_phone_pairs_and_calls_without_a_certificate() {
         .await;
     assert!(matches!(refused, Reply::Error { .. }), "AC-2: {refused:?}");
 
-    let port = free_port_pair();
-    let on = page
-        .ok(json!({"method": "phone_access", "enabled": true, "port": port}))
-        .await["phones"]
-        .clone();
+    let (port, reply) = phone_access_on(&page).await;
+    let on = reply["phones"].clone();
     assert_eq!(on["listening"], true, "{on}");
     assert_eq!(on["fingerprint"], "", "no certificate in this mode");
     let plain = SocketAddr::new(IpAddr::V4(lan), port + 1);

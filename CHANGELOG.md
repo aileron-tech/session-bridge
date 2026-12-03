@@ -9,6 +9,14 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Fixes
 
+## 0.8.8 - 2026-12-03
+
+### Changes
+
+### Fixes
+
+- Wait for macOS service removal before reporting that stop or uninstall succeeded.
+
 ## 0.8.7 - 2026-12-03
 
 ### Changes

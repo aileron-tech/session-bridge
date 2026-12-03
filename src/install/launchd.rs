@@ -165,7 +165,88 @@ pub async fn state(home: &Path) -> Result<super::ServiceState> {
 
 /// Unloads this home's agent, which stops the bridge until the next login.
 pub async fn stop(_config: &Config) -> Result<()> {
-    run(Path::new("/bin/launchctl"), &["bootout", &service_target()]).await
+    stop_with_launchctl(
+        Path::new("/bin/launchctl"),
+        &service_target(),
+        100,
+        std::time::Duration::from_millis(100),
+        std::time::Duration::from_secs(10),
+    )
+    .await
+}
+
+async fn stop_with_launchctl(
+    launchctl: &Path,
+    service: &str,
+    attempts: usize,
+    interval: std::time::Duration,
+    timeout: std::time::Duration,
+) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let output = launchctl_output(launchctl, &["bootout", service], deadline).await?;
+    anyhow::ensure!(
+        output.status.success(),
+        "launchctl bootout failed: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for attempt in 0..attempts {
+        let output = launchctl_output(launchctl, &["print", service], deadline).await?;
+        if output.status.code() == Some(113)
+            && String::from_utf8_lossy(&output.stderr).contains("Could not find service")
+        {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            output.status.success(),
+            "launchctl print failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if attempt + 1 < attempts {
+            tokio::time::sleep_until((tokio::time::Instant::now() + interval).min(deadline)).await;
+        }
+    }
+    anyhow::bail!("Service {service} is still loaded after launchctl bootout")
+}
+
+async fn launchctl_output(
+    launchctl: &Path,
+    args: &[&str],
+    deadline: tokio::time::Instant,
+) -> Result<std::process::Output> {
+    use tokio::io::AsyncReadExt;
+    let mut child = Command::new(launchctl)
+        .args(args)
+        .kill_on_drop(true)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let result = tokio::time::timeout_at(deadline, async {
+        tokio::try_join!(
+            child.wait(),
+            stdout.read_to_end(&mut out),
+            stderr.read_to_end(&mut err)
+        )
+    })
+    .await;
+    match result {
+        Ok(result) => {
+            let (status, _, _) = result?;
+            Ok(std::process::Output {
+                status,
+                stdout: out,
+                stderr: err,
+            })
+        }
+        Err(_) => {
+            child.kill().await?;
+            anyhow::bail!("launchctl {} timed out", args[0])
+        }
+    }
 }
 
 /// Unloads (and so stops) the agent registered for this home and removes its
@@ -211,6 +292,120 @@ pub async fn start() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fake_launchctl(prints_before_absent: usize) -> (tempfile::TempDir, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("launchctl");
+        let count = dir.path().join("count");
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = bootout ]; then exit 0; fi\nn=0\n[ ! -f '{count}' ] || n=$(cat '{count}')\nn=$((n + 1))\necho $n > '{count}'\n[ $n -le {prints_before_absent} ] && exit 0\necho \"Could not find service\" >&2\nexit 113\n",
+            count = count.display()
+        );
+        fs::write(&executable, script).unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+        (dir, executable)
+    }
+
+    /* REQ-022: Stop waits until launchd removes the service. */
+    #[tokio::test]
+    async fn stop_waits_for_delayed_removal() {
+        let (dir, executable) = fake_launchctl(2);
+        stop_with_launchctl(
+            &executable,
+            "test/service",
+            4,
+            std::time::Duration::ZERO,
+            std::time::Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("count")).unwrap().trim(),
+            "3"
+        );
+    }
+
+    /* REQ-022: Stop reports failure if launchd never removes the service. */
+    #[tokio::test]
+    async fn stop_fails_when_service_never_disappears() {
+        let (dir, executable) = fake_launchctl(10);
+        let error = stop_with_launchctl(
+            &executable,
+            "test/service",
+            3,
+            std::time::Duration::ZERO,
+            std::time::Duration::from_secs(2),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("still loaded"));
+        assert_eq!(
+            fs::read_to_string(dir.path().join("count")).unwrap().trim(),
+            "3"
+        );
+    }
+
+    /* REQ-022: A launchctl error cannot be mistaken for successful removal. */
+    #[tokio::test]
+    async fn stop_reports_launchctl_print_errors() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("launchctl");
+        fs::write(
+            &executable,
+            "#!/bin/sh\n[ \"$1\" = bootout ] && exit 0\necho probe-failed >&2\nexit 113\n",
+        )
+        .unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+        let error = stop_with_launchctl(
+            &executable,
+            "test/service",
+            3,
+            std::time::Duration::ZERO,
+            std::time::Duration::from_secs(2),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("probe-failed"));
+    }
+
+    /* REQ-022: A stuck launchctl is terminated and stop reports a timeout. */
+    #[tokio::test]
+    async fn stop_terminates_a_hanging_launchctl() {
+        use std::os::unix::fs::PermissionsExt;
+        for operation in ["bootout", "print"] {
+            let dir = tempfile::tempdir().unwrap();
+            let executable = dir.path().join("launchctl");
+            let pid_file = dir.path().join("pid");
+            fs::write(&executable, format!("#!/bin/sh\nif [ \"$1\" = '{operation}' ]; then\necho $$ > '{}'\nexec /bin/sleep 30\nfi\nexit 0\n", pid_file.display())).unwrap();
+            fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+            let error = stop_with_launchctl(
+                &executable,
+                "test/service",
+                3,
+                std::time::Duration::ZERO,
+                std::time::Duration::from_millis(300),
+            )
+            .await
+            .unwrap_err();
+            assert!(error.to_string().contains("timed out"));
+            let pid: i32 = fs::read_to_string(pid_file)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            assert_eq!(
+                unsafe { libc::kill(pid, 0) },
+                -1,
+                "owned child must be reaped"
+            );
+            assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::ESRCH)
+            );
+        }
+    }
 
     /* REQ-021: Uninstall recognizes which definition file the loaded agent came from. */
     #[test]

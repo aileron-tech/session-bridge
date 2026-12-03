@@ -15,6 +15,19 @@ jobs:
       macos_runner: ${{ steps.select.outputs.macos_runner }}
     steps:
       - uses: actions/checkout@v4
+      - name: Observe integration suite inventory
+        id: suite_inventory
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          python3 .github/scripts/ci_suite_inventory.py 2>&1 | tee "$RUNNER_TEMP/suite-inventory.txt"
+      - name: Summarize integration suite inventory
+        if: always()
+        run: |
+          echo "Integration suite inventory (observe only): ${{ steps.suite_inventory.outcome }}" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f "$RUNNER_TEMP/suite-inventory.txt" ]; then
+            cat "$RUNNER_TEMP/suite-inventory.txt" >> "$GITHUB_STEP_SUMMARY"
+          fi
       - run: python3 -m unittest discover -s .github/scripts -p '*_test.py'
       - id: select
         run: python3 .github/scripts/release_platforms.py

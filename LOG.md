@@ -1263,3 +1263,84 @@ fixture now uses the acknowledged IDs and verifies the four enqueue requests
 match their messages; the deletion and start-order assertions remain intact.
 The focused test passed with both older items removed, cargo fmt --check passed,
 and cargo clippy --workspace -- -D warnings passed. Intel CI remains pending.
+
+## Issue #181 / Release #180: capacity diagnosis
+
+Inspected the saved CLI capacity-error receipt and released delivery paths;
+the channel tool drops the stored failure reason. Documented a proposed
+additive reason field and the checks needed without changing delivery states.
+No tests or native queue mutations were performed; historical native version
+provenance and implementation validation remain open.
+
+## Issue #93 / Release #180: phone test port retry
+
+The plain phone test retries address-in-use setup failures using the existing
+phone test's five-attempt helper pattern. A temporary forced collision failed
+before the change and passed with the retry, including its retry log. The
+uninstrumented `cargo test --test phone_plain -- --nocapture` passed one test;
+`cargo fmt --check` and `cargo clippy --workspace -- -D warnings` passed.
+Windows and Linux were not run for this patch.
+
+## Issue #109 / Release #180: observe CI suite inventory
+
+Added a Python inventory checker for the test job's explicit Cargo integration
+suite selectors and an observe-only step in the platforms job. The checker
+reports missing and unknown suites and exits nonzero; the step retains its
+outcome without blocking the job. At base 3d55bfc, the inventory was 24/24.
+A copied workflow with the codex_remote selector removed reported it missing
+and exited 1. Python script discovery passed 10 tests; ruff, black --check,
+mypy --strict and cargo fmt --check passed. GitHub Actions execution and Cargo
+clippy were not run locally; this CI-only change avoided the concurrent Rust
+build. Wingbox impact was attempted before edits but its stale graph refresh
+did not complete. The requirement register has no
+specific CI inventory requirement; the new tests use the issue ID pending an
+appropriate requirement allocation, rather than mislabeling a product rule.
+
+## Issue #109 / Release #180: CI inventory requirement
+
+Root allocated REQ-063, linked to issue #109, for the observe-only inventory
+contract. Each focused Python test now names it. This resolves the earlier
+annotation gap; the requirement is draft and does not assert CI execution.
+
+## Issue #88 / Release #180: phone trust-hint QA
+
+The phone trust-hint QA action now uses a Rustls client with an empty root
+store, which sends the certificate refusal alert. The original headless CDP
+run failed after three TLS EOFs; the updated action passed with the real hint
+and dismissal. A connection refusal still fails the fixture. The helper is
+unavailable on Windows, where phone TLS is not supported.
+
+## Issue #174 / Release #180: keyboard-scroll diagnosis
+
+Recovered the original CI report and screenshot and compared them with the
+corrected capture path. One current headless action passed; a controlled
+keydown cancellation confirmed the failing 900px viewport capture and
+restoration. The original cause remains unknown, so no behavior was changed.
+
+## Issue #183 / Release #180: macOS stop completion
+
+CI 47025799817 job 143978347044 reported stop success while launchctl still
+showed the service. launchd bootout can return before removal; stop and
+uninstall now wait for a confirmed missing service or report a bounded failure.
+Ownership checks remain in place. Regression tests use a fake launchctl and
+cover delayed removal, a service that stays loaded, and unexpected probe errors.
+The original CI failure is the behavioral RED; the synthetic test-first run
+failed to compile because the injectable helper did not yet exist, rather
+than reproducing the old behavior at runtime.
+Focused verification: cargo test --lib install::service::tests (4 passed),
+cargo test --test shell_daemon separate_bridge_leaves_the_service_alone
+(1 passed), cargo test --test shell_daemon uninstall_without_a_service_for_this_home
+(1 passed), cargo fmt --check and cargo clippy --workspace -- -D warnings passed.
+Hosted CI and installed-service verification are pending release integration.
+Independent review found the initial attempt count did not bound a stuck
+launchctl child. Stop now applies one deadline to bootout and print and kills
+and reaps a timed-out child it spawned. The new fake-launchctl regression
+covers a hung bootout and a hung print without touching the live service.
+The initial hanging-test run failed at compile time due to the new timeout
+parameter, before implementation; it was not a runtime reproduction.
+Revised verification: cargo test --lib install::service::tests (5 passed,
+including both hanging operations), both isolated-home tests above (2 passed),
+cargo fmt --check and cargo clippy --workspace -- -D warnings passed.
+Independent review accepted 9dda62a with a bounded source verdict; its
+replay passed four stop tests, with compiler provenance not independently
+attested. Hosted installer CI and installed-service verification remain open.
