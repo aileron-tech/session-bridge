@@ -96,6 +96,41 @@ pub(super) struct Start {
     pub note: Option<String>,
 }
 
+fn resolve_start_directory(
+    caller: Option<&Session>,
+    project: Option<String>,
+    sessions: &[Session],
+) -> Result<PathBuf> {
+    match (caller, project) {
+        (Some(own), _) => Ok(own.cwd.clone()),
+        (None, Some(project)) if Path::new(&project).is_absolute() => {
+            std::fs::canonicalize(&project)
+                .ok()
+                .filter(|path| path.is_dir())
+                .with_context(|| format!("{project} is not a directory"))
+        }
+        (None, Some(project)) => {
+            let mut dirs: Vec<&PathBuf> = sessions
+                .iter()
+                .filter(|session| session.project == project)
+                .map(|session| &session.cwd)
+                .collect();
+            dirs.sort();
+            dirs.dedup();
+            match dirs.as_slice() {
+                [one] => Ok((*one).clone()),
+                [] => anyhow::bail!(
+                    "No live session in #{project} on this laptop shows its directory; give the directory instead"
+                ),
+                _ => anyhow::bail!(
+                    "#{project} is in several directories; give the directory instead"
+                ),
+            }
+        }
+        (None, None) => anyhow::bail!("Name the project or directory to start in"),
+    }
+}
+
 impl Control {
     /// Local live sessions (parents), as the event loop last saw them.
     pub(super) async fn local_sessions(&self) -> Result<Vec<Session>> {
@@ -167,36 +202,7 @@ impl Control {
         // A root session starts in its own directory; the user names a
         // project (by name, where its live sessions share one directory) or
         // a directory.
-        let cwd = match (&caller, project) {
-            (Some(own), _) => own.cwd.clone(),
-            (None, Some(project)) if Path::new(&project).is_absolute() => {
-                // Sessions report resolved directories (/tmp is /private/tmp
-                // on macOS), so the path is resolved before it is compared.
-                std::fs::canonicalize(&project)
-                    .ok()
-                    .filter(|p| p.is_dir())
-                    .with_context(|| format!("{project} is not a directory"))?
-            }
-            (None, Some(project)) => {
-                let mut dirs: Vec<&PathBuf> = sessions
-                    .iter()
-                    .filter(|s| s.project == project)
-                    .map(|s| &s.cwd)
-                    .collect();
-                dirs.sort();
-                dirs.dedup();
-                match dirs.as_slice() {
-                    [one] => (*one).clone(),
-                    [] => anyhow::bail!(
-                        "No live session in #{project} on this laptop shows its directory; give the directory instead"
-                    ),
-                    _ => anyhow::bail!(
-                        "#{project} is in several directories; give the directory instead"
-                    ),
-                }
-            }
-            (None, None) => anyhow::bail!("Name the project or directory to start in"),
-        };
+        let cwd = resolve_start_directory(caller.as_ref(), project, &sessions)?;
         let project = crate::discovery::project_name(&cwd);
         let live = sessions.iter().filter(|s| s.cwd == cwd).count();
         let own_dir = caller
@@ -210,6 +216,7 @@ impl Control {
             _ => Caller::User,
         };
         spawn::may_spawn(who, &cwd.to_string_lossy(), &role.name, live)?;
+        self.observe_headroom(&cwd, "start").await;
 
         let settings = self.spawn_settings.lock().await.clone();
         // Bad run settings are reported before a window opens.
@@ -782,6 +789,7 @@ impl Control {
     pub(super) async fn spawn_preview(
         &self,
         role: String,
+        project: Option<String>,
         agent: Option<Agent>,
         model: Option<String>,
         effort: Option<String>,
@@ -798,11 +806,20 @@ impl Control {
         // A bad extra flag is the preview's error, as it would be the start's.
         spawn::run_args(&settings, true, self.app_server(), &choice)?;
         let (model, effort) = crate::protocol::Chosen::of(&choice);
+        let headroom = match project {
+            Some(project) => {
+                let sessions = self.sessions_for(None).await?;
+                let folder = resolve_start_directory(None, Some(project), &sessions)?;
+                self.headroom_for(&folder).await
+            }
+            None => self.unknown_headroom("No project selected").await,
+        };
         Ok(Reply::SpawnPreview {
             agent: choice.agent(),
             model,
             effort,
             command: spawn::preview(&settings, self.app_server(), &choice),
+            headroom,
         })
     }
 
@@ -817,6 +834,7 @@ impl Control {
         terminal: Option<spawn::Terminal>,
         claude: Option<spawn::ClaudeRun>,
         codex: Option<spawn::CodexRun>,
+        headroom: Option<crate::usage::headroom::Thresholds>,
     ) -> Result<Reply> {
         let mut settings = self.spawn_settings.lock().await;
         let mut next: SpawnSettings = settings.clone();
@@ -840,6 +858,10 @@ impl Control {
         }
         if let Some(codex) = codex {
             next.codex = codex;
+        }
+        if let Some(headroom) = headroom {
+            crate::usage::headroom::check_thresholds(&headroom).map_err(anyhow::Error::msg)?;
+            next.headroom = headroom;
         }
         for agent in [Agent::Claude, Agent::Codex] {
             spawn::run_args(&next, true, true, &RunChoice::plain(agent))?;

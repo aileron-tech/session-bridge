@@ -207,6 +207,8 @@ pub struct SpawnSettings {
     /// The run settings were filled once from the user's shell aliases.
     #[serde(default)]
     pub imported: bool,
+    #[serde(default)]
+    pub headroom: crate::usage::headroom::Thresholds,
 }
 
 /// Claude's approvals for sessions the user starts.

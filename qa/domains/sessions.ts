@@ -6,13 +6,14 @@ import { openConversation } from "./chats";
 export const sessions: Domain = {
   name: "sessions",
   actions: {
-    /** New session with a role and the user's note; it appears, named and briefed. */
+    /* REQ-028: A channel start previews its project headroom and launches with its role and note. */
     start: async (ctx) => {
       const project = ctx.uid("start");
       const role = ctx.uid("worker");
-      await ctx.step("a project with a live session, and a role", async () => {
-        await ctx.bridge.addClaude(ctx.uid("lead"), project);
+      const lead = await ctx.step("a project with a live session, and a role", async () => {
+        const session = await ctx.bridge.addClaude(ctx.uid("lead"), project);
         await ctx.pageOk({ method: "save_role", name: role, prompt: `You are the ${role}.`, previous: null });
+        return session;
       });
       await ctx.step("open the channel", () => openConversation(ctx, `#${project}`));
       await ctx.step("fill New session", async () => {
@@ -21,6 +22,9 @@ export const sessions: Domain = {
         await ctx.page.select("#spawn-agent", "claude");
         await ctx.page.select("#spawn-role", role);
         await ctx.page.type("#spawn-note", "Start with the login flow.");
+        await ctx.page.waitFor(() => Boolean(document.getElementById("spawn-headroom")?.textContent), { message: "channel resource observation" });
+        const observation = await ctx.page.text("#spawn-headroom");
+        ctx.expect(observation.includes(lead.cwd) || observation.includes("Headroom unknown"), `unexpected project observation: ${observation}`);
       });
       await ctx.step("start", async () => {
         await ctx.page.click("#spawn-start");

@@ -7,7 +7,13 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Changes
 
+- Install and supervise the bridge on Ubuntu x86_64 with a user systemd service.
+- Show resource headroom and configurable observation thresholds for session starts without blocking them.
+
 ### Fixes
+
+- Find the newest compatible stable release when newer releases omit this platform.
+- Refuse a session's own failed verdict when it would give that session a second active issue.
 
 ## 0.8.9 - 2026-12-03
 

@@ -1,6 +1,6 @@
 //! REQ-060 on real issues.db: single-assignment, release-scoped WIP and atomic refusals.
 use super::*;
-use crate::workflow::{Guard, Source, StateDef, Transition, states::*};
+use crate::workflow::{AssignRule, AssigneeField, Guard, Source, StateDef, Transition, states::*};
 
 fn st(id: &str) -> StateId {
     StateId::parse(id).unwrap()
@@ -254,7 +254,54 @@ fn a_not_pass_verdict_returns_the_fix_past_the_limit() {
     );
 }
 
-/* REQ-060: an explicit workflow remap retains current assignment and exposes existing excess instead of losing work. */
+/* REQ-043: a session cannot return its own reviewed work past its WIP limit, and a refusal writes nothing. */
+#[test]
+fn refuses_self_verdict_return_with_an_existing_hold() {
+    let dir = folder();
+    let mut workflow = ruleless();
+    let review = workflow
+        .states
+        .iter_mut()
+        .find(|s| s.id.as_str() == REVIEW)
+        .unwrap();
+    review.wip = false;
+    review.rules = vec![AssignRule {
+        field: AssigneeField::Assigned,
+        roles: vec!["developer".into()],
+    }];
+    let mut store = store_with_workflow(dir.path(), DEV, 2, workflow);
+    let r = roster();
+    store
+        .move_issue_in(1, go(IN_PROGRESS), developer(), 10, None, &r)
+        .unwrap();
+    store
+        .move_issue_in(1, go(REVIEW), developer(), 11, None, &r)
+        .unwrap();
+    store
+        .move_issue_in(2, go(IN_PROGRESS), developer(), 12, None, &r)
+        .unwrap();
+    let before = store.get(1).unwrap();
+    let refused = store
+        .move_issue_in(
+            1,
+            Move {
+                result: Some(Verdict::NotPass),
+                ..go(FIX)
+            },
+            developer(),
+            13,
+            None,
+            &r,
+        )
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("already works on #2"),
+        "{refused}"
+    );
+    assert_eq!(store.get(1).unwrap(), before);
+}
+
+/* REQ-043: a workflow remap preserves excess but refuses a third active hold. */
 #[test]
 fn a_workflow_remap_may_exceed_the_limit_visibly() {
     let dir = folder();
@@ -278,7 +325,7 @@ fn a_workflow_remap_may_exceed_the_limit_visibly() {
             guard: Guard::default(),
         });
     }
-    let mut store = store_with_workflow(dir.path(), DEV, 2, parked);
+    let mut store = store_with_workflow(dir.path(), DEV, 3, parked);
     let r = roster();
     store
         .move_issue_in(2, go(IN_PROGRESS), developer(), 6, None, &r)
@@ -300,6 +347,15 @@ fn a_workflow_remap_may_exceed_the_limit_visibly() {
         working::working_on(&workflow, &all, DEV, None).unwrap().wip,
         2
     );
+    let before = store.get(3).unwrap();
+    let refused = store
+        .move_issue_in(3, go(IN_PROGRESS), developer(), 10, None, &r)
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("already works on #1"),
+        "{refused}"
+    );
+    assert_eq!(store.get(3).unwrap(), before);
 }
 
 /* REQ-060: a persisted future-release reviewer remains assigned while current-release assignment succeeds once. */

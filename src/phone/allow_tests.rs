@@ -233,7 +233,7 @@ fn phone_may_not_touch_root() {
     }
 }
 
-/* REQ-060, REQ-036, REQ-043: The phone sees sessions and projects without their local directories, and sessions without their issue, goal or "no issue" mark (REQ-043 AC-26, A-2). */
+/* REQ-060, REQ-036, REQ-043, REQ-028: The phone sees sessions and projects without their local directories, headroom path, issue, goal or "no issue" mark. */
 #[test]
 fn phone_replies_leave_out_local_paths() {
     let session: crate::discovery::Session = serde_json::from_value(json!({
@@ -245,14 +245,27 @@ fn phone_replies_leave_out_local_paths() {
     }))
     .unwrap();
     assert!(session.working_on.is_some() && session.no_issue);
-    let Reply::Sessions { sessions, .. } = phone_reply(Reply::Sessions {
+    let Reply::Sessions {
+        sessions, headroom, ..
+    } = phone_reply(Reply::Sessions {
         sessions: vec![session],
         recent_messages: Vec::new(),
         unavailable_hosts: Vec::new(),
-    }) else {
+        headroom: Some(crate::usage::headroom::view(
+            crate::usage::headroom::Headroom::Passes(crate::usage::headroom::Reading {
+                cpu: crate::usage::headroom::Cpu::Load { one: 1.0, cores: 4 },
+                memory_available: 1,
+                disk_free: 2,
+                disk_path: "/Users/someone/work/mono".into(),
+            }),
+            Default::default(),
+        )),
+    })
+    else {
         panic!("sessions expected");
     };
     assert_eq!(sessions[0].cwd, std::path::PathBuf::new());
+    assert!(headroom.is_none());
     assert_eq!(sessions[0].name, "a");
     // REQ-043: AC-26 (A-2): no issue, goal or "no issue" mark on the phone.
     assert_eq!(sessions[0].working_on, None);

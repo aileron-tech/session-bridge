@@ -211,8 +211,8 @@ pub fn working_on_with<'a>(
     })
 }
 
-/// A NOT PASS return to a previous developer or the previous holder of the
-/// exact destination stage. Current assignment never replaces provenance.
+/// An independent NOT PASS return to a previous developer or the previous
+/// holder of the exact destination stage. Assignment never replaces provenance.
 fn returns_by_verdict(_workflow: &Workflow, before: &Issue, next: &Issue) -> bool {
     let Some(assigned) = next.assignee(AssigneeField::Assigned) else {
         return false;
@@ -222,6 +222,7 @@ fn returns_by_verdict(_workflow: &Workflow, before: &Issue, next: &Issue) -> boo
             c.kind == ChangeKind::Move
                 && c.result == Some(Verdict::NotPass)
                 && c.to.as_ref() == Some(&next.state)
+                && !matches!(&c.who, Who::Session(actor) if actor == assigned)
         })
         && before.assignment_history.iter().any(|entry| {
             entry.session == assigned

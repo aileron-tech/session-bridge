@@ -21,6 +21,121 @@ async fn set_qa_prompt(page: &AdminPage) {
     page.ok(serde_json::json!({"method": "save_role", "name": "qa", "prompt": "Test it.", "previous": "qa", "version": version})).await;
 }
 
+/* REQ-028: #54 logs low and unknown headroom without refusing page starts. */
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn observe_headroom_reports_short_and_unknown_without_stopping_starts() {
+    let mut node = Node::new("headroom-observe", None);
+    let home = node.home.path().to_path_buf();
+    let tools = home.join("tools");
+    let logs = home.join("logs");
+    let project = home.join("work").join("observe");
+    for dir in [&tools, &logs, &project, &home.join(".claude/prompts")] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let reading = home.join("headroom.json");
+    fs::write(&reading, serde_json::to_vec(&serde_json::json!({"cpu":{"Load":{"one":99.0,"cores":1}}, "memory_available":1,"disk_free":1,"disk_path":project})).unwrap()).unwrap();
+    node.env.extend([
+        (
+            "SESSION_BRIDGE_TERMINAL".into(),
+            script(&tools.join("terminal"), TERMINAL),
+        ),
+        (
+            "SESSION_BRIDGE_CLAUDE_BIN".into(),
+            script(&tools.join("claude"), CLAUDE),
+        ),
+        ("SB_TEST_LOGS".into(), logs.display().to_string()),
+        (
+            "SESSION_BRIDGE_TEST_HEADROOM".into(),
+            reading.display().to_string(),
+        ),
+    ]);
+    fs::set_permissions(home.join(".claude"), fs::Permissions::from_mode(0o700)).unwrap();
+    let _cleanup = Cleanup(tools);
+    let daemon_log = home.join("daemon.log");
+    node.start_logged(&daemon_log).await;
+    let page = AdminPage::open(&node).await;
+    let status = serde_json::to_value(node.rpc(Request::Status).await).unwrap();
+    assert_eq!(status["headroom"]["passes"], false, "{status}");
+    let preview = page.ok(serde_json::json!({"method":"spawn_preview","project":project,"role":"qa","agent":"claude"})).await;
+    assert_eq!(
+        preview["headroom"]["disk_path"],
+        fs::canonicalize(&project)
+            .unwrap()
+            .to_string_lossy()
+            .as_ref(),
+        "{preview}"
+    );
+    let low = page
+        .ok(serde_json::json!({"method":"spawn","project":project,"agent":"claude","role":"qa"}))
+        .await;
+    assert_eq!(low["result"], "spawned", "{low}");
+    let root = live(&node, low["name"].as_str().unwrap()).await;
+    let listing = serde_json::to_value(
+        node.rpc(Request::List {
+            sender: Some(root.session_id),
+            project: None,
+        })
+        .await,
+    )
+    .unwrap();
+    assert_eq!(
+        listing["headroom"]["disk_path"],
+        fs::canonicalize(&project)
+            .unwrap()
+            .to_string_lossy()
+            .as_ref(),
+        "{listing}"
+    );
+    let session_id = live(&node, low["name"].as_str().unwrap()).await.session_id;
+    let preview = page
+        .ok(serde_json::json!({"method":"restart_preview","session_id":session_id}))
+        .await;
+    let first_pid = preview["pid"].as_u64().unwrap() as u32;
+    let restarted = page.ok(serde_json::json!({"method":"user_restart","session_id":session_id,"pid":first_pid,"role":"qa"})).await;
+    assert_eq!(restarted["result"], "restarting", "{restarted}");
+    let second_pid = eventually("restarted with low headroom", async || {
+        let (_, preview) = page
+            .call(serde_json::json!({"method":"restart_preview","session_id":session_id}))
+            .await;
+        let pid = preview["pid"].as_u64()? as u32;
+        (pid != 0 && pid != first_pid).then_some(pid)
+    })
+    .await;
+    fs::write(&reading, r#"{"unknown":"fixture unavailable"}"#).unwrap();
+    let status = serde_json::to_value(node.rpc(Request::Status).await).unwrap();
+    assert_eq!(
+        status["headroom"]["unknown"], "fixture unavailable",
+        "{status}"
+    );
+    let restarted = page.ok(serde_json::json!({"method":"user_restart","session_id":session_id,"pid":second_pid,"role":"qa"})).await;
+    assert_eq!(restarted["result"], "restarting", "{restarted}");
+    let third_pid = eventually("restarted with unknown headroom", async || {
+        let (_, preview) = page
+            .call(serde_json::json!({"method":"restart_preview","session_id":session_id}))
+            .await;
+        let pid = preview["pid"].as_u64()? as u32;
+        (pid != 0 && pid != second_pid).then_some(pid)
+    })
+    .await;
+    assert_ne!(third_pid, second_pid);
+    let unknown = page
+        .ok(serde_json::json!({"method":"spawn","project":project,"agent":"claude","role":"qa"}))
+        .await;
+    assert_eq!(unknown["result"], "spawned", "{unknown}");
+    let text = fs::read_to_string(daemon_log).unwrap();
+    assert!(
+        text.contains("time=")
+            && text.contains("version=")
+            && text.contains("limits load=")
+            && text.contains("would refuse start")
+            && text.contains("would refuse restart")
+            && text.contains("memory")
+            && text.contains("fixture unavailable"),
+        "{text}"
+    );
+}
+
 const TERMINAL: &str = "#!/bin/sh\n# Stand-in terminal: <title> <command...>, run in the background;\n# a *-hold-* session is only recorded, for the test to run later.\ntitle=$1; shift\ncase \"$title\" in *-hold-*) printf '%s\\n' \"$@\" >\"$SB_TEST_LOGS/held\"; exit 0;; esac\n\"$@\" >\"$SB_TEST_LOGS/$title.log\" 2>&1 </dev/null &\n";
 
 const CLAUDE: &str = r#"#!/usr/bin/env python3
@@ -948,6 +1063,7 @@ async fn role_defaults_choose_the_agent_model_and_effort() {
         },
         Request::SpawnPreview {
             role: "qa".into(),
+            project: None,
             agent: None,
             model: None,
             effort: None,

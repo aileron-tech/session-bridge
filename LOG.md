@@ -1415,3 +1415,122 @@ clippy --workspace -- -D warnings and strict TypeScript passed. Against the
 candidate binary, affected Bun tests passed 6/6 and headless CDP lifecycle
 passed 1/1. Binary SHA-256 36a564d9d5b5822da71183ea166776e069805a86ce982a7f09aa7800f191c16b;
 report SHA-256 219727478d8ae485a9924373b8675ab24ceb589f0e38fbe616f76766a25cbadf.
+
+## Issue #175 / Release #121: Linux service and compatible updates
+
+Route Linux installation through a per-user systemd unit and map the existing
+Ubuntu x86_64 release asset. Discover the highest compatible stable published
+release across GitHub pages, preserving explicitly configured single-release
+URLs, checksum failures and no-downgrade behavior. The Config structure now
+records whether the URL was explicitly supplied; the environment contract is
+unchanged. Add a dedicated all-platform CI lifecycle check on a disposable
+Ubuntu user. Initial updater regression failed 3 of 7 tests with the released
+behavior and a provisional first-release selector; after changes, 10 updater,
+5 systemd helper, 3 update integration,
+10 control integration and 1 client test passed on macOS. Preliminary review
+identified incorrect systemd path quoting, executable dollar expansion,
+unbounded manager commands and incomplete lifecycle checks. Corrected unit
+rendering and subprocess cleanup; strengthened the Linux CI job to verify
+loaded paths, stop/restart PIDs, bad checksum preservation and replacement.
+The original executable-dollar assertion was corrected against systemd v255
+parser behavior. GitHub API pages 1 and 2 returned distinct stable releases.
+Ubuntu compile and real systemd lifecycle remain pending the hosted CI run;
+they are not claimed as passed locally.
+
+## Issue #187 / Release #121: partial hosted-validation candidate
+
+Set Cargo package and lockfile metadata to 0.9.0 on the accepted issue #175
+candidate so the existing selector enables all-platform CI, including the
+Linux service lifecycle job. This is a partial candidate for validation; it
+does not contain all release #121 issues and is not a publication candidate.
+The selector reported three test platforms and four binary targets; its five
+unit tests passed. Cargo metadata --locked reports version 0.9.0. No product
+build or hosted runtime check was run for this metadata-only delta.
+
+## Issue #187 / Release #121: checkpoint fixture portability
+
+Hosted Ubuntu CI on candidate 304da4d failed the checkpoint fixture: its
+ordinary read-only open succeeded because the temporary directory was writable.
+SQLite permits a WAL read when it can create sidecar files. The fixture now
+removes directory write permission, retaining its assertion that the ordinary
+open fails and the immutable fallback returns the committed row; permissions
+are restored during cleanup. Production discovery code is unchanged. The
+original hosted result remains a failure until a corrected candidate is run.
+Source: https://www.sqlite.org/wal.html#readonly
+On macOS, the affected discovery tests passed 9/9 and the directly dependent
+Codex queue tests passed 2/2. The separate Linux systemd lifecycle and Windows
+test and installation jobs passed on 304da4d; the corrected Ubuntu test remains
+unverified until hosted CI runs it.
+
+## Issue #54 / Release #121: observe resource headroom
+
+Added non-blocking resource observations for starts and restarts, saved
+thresholds, project-aware previews, status and session listings. The Run tab
+shows the readings and settings. Unknown or insufficient readings are logged
+with the observation timestamp, version and thresholds; starts continue.
+Windows uses a separate CPU sampling baseline. Enforcement is deferred to
+issue #186 after the observation period.
+
+Verification on macOS: sampler unit tests 8/8; headroom model 9/9; sampler
+and settings integration 1/1 each; spawn suite 8/8 and updated low/unknown
+start and restart regression 1/1; unknown-headroom pid-0 recovery 1/1; phone
+privacy 1/1; affected control and usage binaries passed; fmt and workspace
+Clippy passed. Headless CDP Run, project preview and stand-in start passed
+1/1, with report SHA256
+10f9556125158b4b9cd9cb9267baf0b86a9d7e5e5814de63ffb1ff17016dad2b.
+The channel-start CDP scenario also passed 1/1 with report SHA256
+f9e7b8e18a0c98e00130a2a0ce6afbbfab29f67c2dd8384cb46f4d8bd01fe0d3.
+The normal Windows cross-check failed because Windows C headers were absent.
+A separate Rust-only Windows target check passed with a host SQLite search
+path solely for type checking; Windows linking and runtime remain unverified.
+
+Issue: #54. Release: #121. Strengthened the CPU-history regression to run the
+production timer while polling the host and verify separate sampler ownership
+and sample timing. A temporary counterfactual that sampled the host system
+failed the ownership assertion; the restored implementation passed locally.
+The counterfactual and its original failure are retained in the issue evidence.
+Native Windows execution remains unverified.
+
+## Issue #98 / Release #121: enforce WIP on self-verdicts
+
+Refuse a session's own NOT PASS return when it would give that session a
+second active issue, while preserving independent and user returns to a
+historical assignee. Cover refusal of a third hold after a workflow remap.
+The role-aware SQLite regression failed before the fix because the self-move
+was accepted, then passed afterward. The affected store and domain tests
+passed 8 and 20 tests respectively; cargo fmt --check and workspace Clippy
+passed. The isolated daemon assignment-rules workflow passed one test; it
+does not independently reproduce the self-verdict case.
+
+## Issue #187 / Release #121: partial release integration
+
+Compose the accepted Linux and update candidate with the cumulative resource
+headroom and WIP-verdict changes. Preserve release override provenance, headroom
+wiring, both Cargo metadata changes and the earlier issue evidence. This remains
+partial release validation; other release issues are not included.
+On macOS, integrated unit checks passed: WIP 20, SQLite WIP 8, sampler 9,
+phone permissions 17, updater 10 and systemd helpers 5. Integration checks
+passed: control 10, headroom 9, sampler 1, settings 1, spawn 8 and update 3.
+Cargo metadata --locked, cargo fmt --all -- --check, git diff --check and
+cargo clippy --workspace -- -D warnings passed. The usage::headroom unit filter
+matched zero tests; the headroom integration binary above exercised its model.
+Hosted all-platform checks on the combined candidate are still required.
+
+## Issue #187 / Release #121: Windows test import correction
+
+Hosted Windows CI on integrated candidate afc07a9 failed strict Clippy because
+an unconditional Sampler import was unused when the sole test was excluded by
+cfg(not(windows)). Move the import into that test; its assertions and the
+strict lint remain unchanged. Preserve the original failed run 47063891316 and
+its Windows job log; a corrected Windows hosted run is required.
+Local macOS sampler test passed 1/1; fmt and workspace all-target Clippy passed.
+
+## Issue #187 / Release #121: hosted headroom coverage
+
+The existing observe-only suite inventory reported headroom, headroom_sampler
+and headroom_settings missing from the CI test matrix. Add all three to the
+existing matrix command, retaining its platform selector and existing policy.
+The local inventory changed from expected 27, selected 24 to 27 of 27; its
+10 unit tests passed. YAML parsing and bash syntax checks passed. The sampler
+integration test remains excluded on Windows; hosted platform execution for
+this correction is pending.

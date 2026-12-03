@@ -83,6 +83,7 @@
           <label class="schedule-form__field schedule-form__message">Your instructions (optional) <textarea id="spawn-note" rows="2" placeholder="Added to its first prompt, after the role's instructions"></textarea></label>
           <p class="schedule-form__hint" id="spawn-preview"></p>
           <p class="run-agent__preview" id="spawn-command" data-qa="spawn-command"></p>
+          <p class="schedule-form__hint" id="spawn-headroom" data-qa="spawn-headroom" role="status"></p>
           <p class="field__problem" id="spawn-problem" data-qa="spawn-problem" role="status"></p>
           <div class="schedule-form__actions">
             <button class="button" type="submit" id="spawn-start">Start</button>
@@ -571,6 +572,14 @@
       </div>
       <form class="run-form" id="run-form">
         <label for="run-terminal" class="schedule-form__field run-form__terminal" data-pane="terminal">Terminal app (macOS) <select id="run-terminal" name="terminal"><option value="agterm">agterm</option><option value="terminal">Terminal</option><option value="iterm">iTerm2</option></select></label>
+        <fieldset class="run-agent" data-pane="resources">
+          <legend>Resources</legend>
+          <p id="run-headroom-current" role="status">Checking resources...</p>
+          <label class="schedule-form__field" for="run-headroom-load">Load limit (times logical cores) <input id="run-headroom-load" name="headroom-load" type="number" min="0.01" max="100" step="0.01" required></label>
+          <label class="schedule-form__field" for="run-headroom-cpu">Windows CPU limit (%) <input id="run-headroom-cpu" name="headroom-cpu" type="number" min="1" max="100" step="1" required></label>
+          <label class="schedule-form__field" for="run-headroom-memory">Available memory (GiB) <input id="run-headroom-memory" name="headroom-memory" type="number" min="0" step="any" required></label>
+          <label class="schedule-form__field" for="run-headroom-disk">Free project disk (GiB) <input id="run-headroom-disk" name="headroom-disk" type="number" min="0" step="any" required></label>
+        </fieldset>
         <fieldset class="run-agent" data-pane="claude">
           <legend>Claude</legend>
           <label class="schedule-form__field">Approvals <select id="run-claude-approvals">

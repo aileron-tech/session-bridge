@@ -838,6 +838,8 @@ pub enum Request {
     SpawnPreview {
         role: String,
         #[serde(default)]
+        project: Option<String>,
+        #[serde(default)]
         agent: Option<crate::spawn::Agent>,
         #[serde(default)]
         model: Option<String>,
@@ -858,6 +860,8 @@ pub enum Request {
         claude: Option<crate::spawn::ClaudeRun>,
         #[serde(default)]
         codex: Option<crate::spawn::CodexRun>,
+        #[serde(default)]
+        headroom: Option<crate::usage::headroom::Thresholds>,
     },
     /// Phone access and paired phones (REQ-036); admin page only.
     Phones,
@@ -900,6 +904,8 @@ pub enum Reply {
     Sessions {
         sessions: Vec<Session>,
         recent_messages: Vec<Receipt>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        headroom: Option<crate::usage::headroom::HeadroomView>,
         /// Paired bridges that did not answer the listing.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         unavailable_hosts: Vec<String>,
@@ -911,6 +917,8 @@ pub enum Reply {
         pid: u32,
         sessions: usize,
         messages: Vec<Receipt>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        headroom: Option<crate::usage::headroom::HeadroomView>,
     },
     Lan {
         lan: crate::lan::model::LanView,
@@ -1023,6 +1031,7 @@ pub enum Reply {
         effort: Option<Chosen>,
         /// The command, as the Run tab shows it.
         command: String,
+        headroom: crate::usage::headroom::HeadroomView,
     },
     Projects {
         projects: Vec<crate::projects::ProjectView>,

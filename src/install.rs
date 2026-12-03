@@ -3,12 +3,18 @@ use anyhow::{Context, Result};
 use std::{fs, path::Path};
 use tokio::process::Command;
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 #[path = "install/launchd.rs"]
+mod service;
+#[cfg(target_os = "linux")]
+#[path = "install/systemd.rs"]
 mod service;
 #[cfg(windows)]
 #[path = "install/task_scheduler.rs"]
 mod service;
+#[cfg(all(test, unix, not(target_os = "linux")))]
+#[path = "install/systemd.rs"]
+mod systemd_test;
 pub use service::start as start_service;
 pub use service::{EXECUTABLE, replace_executable};
 

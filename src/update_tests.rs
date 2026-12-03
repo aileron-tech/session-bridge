@@ -1,6 +1,18 @@
 use super::*;
 use proptest::prelude::*;
 
+/* REQ-023: an explicit override remains a single-release source even if it equals the default URL. */
+#[test]
+fn preserves_explicit_release_override_provenance() {
+    let official = fetch::LATEST.to_owned();
+    assert_eq!(release_source(None), (official.clone(), false));
+    assert_eq!(release_source(Some(official.clone())), (official, true));
+    assert_eq!(
+        release_source(Some("http://localhost/latest".into())),
+        ("http://localhost/latest".into(), true)
+    );
+}
+
 fn asset(name: &str) -> Asset {
     Asset {
         name: name.into(),
@@ -40,7 +52,10 @@ fn names_platform_assets() {
         asset_name("windows", "x86_64").as_deref(),
         Some("session-bridge-x86_64-pc-windows-msvc.exe")
     );
-    assert_eq!(asset_name("linux", "x86_64"), None);
+    assert_eq!(
+        asset_name("linux", "x86_64").as_deref(),
+        Some("session-bridge-x86_64-unknown-linux-gnu")
+    );
     assert_eq!(asset_name("windows", "aarch64"), None);
 }
 
@@ -113,12 +128,79 @@ fn plans_updates() {
         Err(UpdateError::BadTag("nightly".into()))
     );
     assert_eq!(
-        plan("0.3.0", &full, "linux", "x86_64"),
+        plan("0.3.0", &full, "linux", "aarch64"),
         Err(UpdateError::UnsupportedPlatform {
             os: "linux".into(),
-            arch: "x86_64".into()
+            arch: "aarch64".into()
         })
     );
+}
+
+/* REQ-023: choose the highest compatible version, regardless of API ordering, without downgrading. */
+#[test]
+fn selects_the_highest_compatible_published_release() {
+    let linux = "session-bridge-x86_64-unknown-linux-gnu";
+    let releases = vec![
+        release(
+            "v0.9.1",
+            &["session-bridge-aarch64-apple-darwin", "SHA256SUMS"],
+        ),
+        release("v0.8.0", &[linux, "SHA256SUMS"]),
+        release("v0.9.0", &[linux, "SHA256SUMS"]),
+    ];
+    assert_eq!(
+        plan_releases("0.8.0", &releases, "linux", "x86_64"),
+        Ok(Plan::Update {
+            version: "0.9.0".into(),
+            binary: asset(linux),
+            sums: asset("SHA256SUMS")
+        })
+    );
+    assert_eq!(
+        plan_releases("0.9.2", &releases, "linux", "x86_64"),
+        Ok(Plan::UpToDate {
+            version: "0.9.2".into()
+        })
+    );
+}
+
+/* REQ-023: a missing platform binary or checksum is reported rather than silently accepting an incomplete release. */
+#[test]
+fn compatible_selection_reports_missing_assets() {
+    let name = "session-bridge-x86_64-unknown-linux-gnu";
+    assert!(matches!(
+        plan_releases(
+            "0.8.0",
+            &[release("v0.9.0", &["SHA256SUMS"])],
+            "linux",
+            "x86_64"
+        ),
+        Err(UpdateError::NoBinary { .. })
+    ));
+    assert_eq!(
+        plan_releases("0.8.0", &[release("v0.9.0", &[name])], "linux", "x86_64"),
+        Err(UpdateError::NoChecksums("0.9.0".into()))
+    );
+}
+
+/* REQ-023: compatible-release selection uses each supported platform's own binary. */
+#[test]
+fn selects_each_supported_platform_asset() {
+    for (os, arch, name) in [
+        ("macos", "aarch64", "session-bridge-aarch64-apple-darwin"),
+        ("macos", "x86_64", "session-bridge-x86_64-apple-darwin"),
+        (
+            "windows",
+            "x86_64",
+            "session-bridge-x86_64-pc-windows-msvc.exe",
+        ),
+        ("linux", "x86_64", "session-bridge-x86_64-unknown-linux-gnu"),
+    ] {
+        let releases = [release("v0.9.0", &[name, "SHA256SUMS"])];
+        assert!(
+            matches!(plan_releases("0.8.0", &releases, os, arch), Ok(Plan::Update { binary, .. }) if binary.name == name)
+        );
+    }
 }
 
 proptest! {

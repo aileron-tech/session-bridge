@@ -1,5 +1,29 @@
-use super::{Event, Reply, Session, request_caller_sessions};
+use super::{Event, Reply, Session, request_caller_sessions, resolve_start_directory};
 use serde_json::json;
+
+/* REQ-028: #54 resolves the same project directory for observation and starts. */
+#[test]
+fn start_directory_requires_one_real_project_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_string_lossy().into_owned();
+    assert_eq!(
+        resolve_start_directory(None, Some(path), &[]).unwrap(),
+        std::fs::canonicalize(dir.path()).unwrap()
+    );
+    assert!(resolve_start_directory(None, None, &[]).is_err());
+    assert!(resolve_start_directory(None, Some("missing-project".into()), &[]).is_err());
+    let session = |cwd: &str| -> Session {
+        serde_json::from_value(json!({"session_id":"codex:x","agent":"codex","project":"demo","cwd":cwd,"name":"worker","status":"open","kind":"session"})).unwrap()
+    };
+    assert!(
+        resolve_start_directory(
+            None,
+            Some("demo".into()),
+            &[session("/one"), session("/two")]
+        )
+        .is_err()
+    );
+}
 
 /* REQ-028: A discovery result arriving after the caller refresh must not
 replace the snapshot used to authorize its first control request. Keep the
@@ -31,6 +55,7 @@ async fn caller_lookup_keeps_its_snapshot_when_the_watcher_changes() {
                         sessions: live.clone(),
                         recent_messages: vec![],
                         unavailable_hosts: vec![],
+                        headroom: None,
                     },
                     None,
                 )))

@@ -16,6 +16,7 @@ fn config(home: &Path) -> Config {
         supervised: true,
         tray: false,
         releases: String::new(),
+        releases_override: true,
         crontab: String::new(),
         ssh: String::new(),
         terminal: None,

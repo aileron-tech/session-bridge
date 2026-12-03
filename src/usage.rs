@@ -1,5 +1,6 @@
 //! Host and session usage (REQ-029): the pure model. Reading the system is
 //! [`sampler`]'s job; this module chooses, aggregates and describes.
+pub mod headroom;
 pub mod sampler;
 
 use serde::{Deserialize, Serialize};

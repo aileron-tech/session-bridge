@@ -193,6 +193,12 @@ The binaries are not code-signed or notarized; the checksum shows the file is
 the one the release published. Later releases install with
 `session-bridge update`.
 
+On Ubuntu x86_64, choose the latest cross-platform X.Y.0 release and download
+its `session-bridge-x86_64-unknown-linux-gnu` asset and `SHA256SUMS` from that
+release. Verify it with `sha256sum -c --ignore-missing SHA256SUMS`, make the
+binary executable, and run it with `install`. A running per-user systemd
+manager is required; the service is installed for the current user.
+
 From source:
 
 ```sh
@@ -822,16 +828,16 @@ channel on a cron schedule, for example every 10 minutes to `@master` in
 Starting with 0.8.4, patch releases carry macOS binaries (Apple silicon and
 Intel). Cross-platform cuts use X.Y.0 versions, such as 0.9.0, and verify and
 build macOS, Windows x86_64 and Linux x86_64. Each release includes SHA256SUMS
-for the binaries it publishes. Linux install/update readiness is a prerequisite
-for the 0.9.0 cut; it is not claimed by a macOS patch release.
+for the binaries it publishes.
 Release metadata and checksum jobs may run on Ubuntu for every release; these
 jobs do not verify or publish a Linux product binary for a macOS patch.
 
-The current Windows updater checks GitHub's latest release and reports a
-missing binary when that release is macOS-only. Until platform-aware discovery
-ships, Windows users can select the latest Windows asset from the release list.
+The updater selects the newest stable release with a binary for this platform,
+so Windows and Linux can use a cross-platform release when newer macOS-only
+patches exist. An explicitly configured `SESSION_BRIDGE_RELEASES_URL` continues
+to supply a single release object.
 
-On macOS:
+On macOS, Windows, or Linux:
 
 ```sh
 session-bridge update --check   # is a newer release available?

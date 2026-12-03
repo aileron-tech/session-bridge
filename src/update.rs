@@ -7,7 +7,15 @@ use thiserror::Error;
 
 pub mod fetch;
 
-/// The latest release, as the GitHub API returns it.
+/// Preserve whether a release URL was explicitly supplied by the caller.
+pub fn release_source(override_url: Option<String>) -> (String, bool) {
+    match override_url {
+        Some(url) => (url, true),
+        None => (fetch::LATEST.into(), false),
+    }
+}
+
+/// A release, as the GitHub API returns it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Release {
     pub tag_name: String,
@@ -42,6 +50,8 @@ pub enum UpdateError {
     NoChecksums(String),
     #[error("No prebuilt binary exists for {os} {arch}")]
     UnsupportedPlatform { os: String, arch: String },
+    #[error("No published stable release with a version was found")]
+    NoRelease,
 }
 
 /// `major.minor.patch` of a version or tag (`v0.3.0`).
@@ -58,6 +68,7 @@ pub fn asset_name(os: &str, arch: &str) -> Option<String> {
         ("macos", "aarch64") => "aarch64-apple-darwin",
         ("macos", "x86_64") => "x86_64-apple-darwin",
         ("windows", "x86_64") => "x86_64-pc-windows-msvc.exe",
+        ("linux", "x86_64") => "x86_64-unknown-linux-gnu",
         _ => return None,
     };
     Some(format!("session-bridge-{target}"))
@@ -103,6 +114,32 @@ pub fn plan(current: &str, release: &Release, os: &str, arch: &str) -> Result<Pl
         binary,
         sums,
     })
+}
+
+fn plan_releases(
+    current: &str,
+    releases: &[Release],
+    os: &str,
+    arch: &str,
+) -> Result<Plan, UpdateError> {
+    let name = asset_name(os, arch).ok_or_else(|| UpdateError::UnsupportedPlatform {
+        os: os.into(),
+        arch: arch.into(),
+    })?;
+    let newest = |only_compatible: bool| {
+        releases
+            .iter()
+            .filter_map(|release| version(&release.tag_name).map(|v| (v, release)))
+            .filter(|(_, release)| {
+                !only_compatible || release.assets.iter().any(|a| a.name == name)
+            })
+            .max_by_key(|(v, _)| *v)
+            .map(|(_, release)| release)
+    };
+    let release = newest(true)
+        .or_else(|| newest(false))
+        .ok_or(UpdateError::NoRelease)?;
+    plan(current, release, os, arch)
 }
 
 #[cfg(test)]
