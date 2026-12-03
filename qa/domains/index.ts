@@ -7,6 +7,7 @@ import { cron } from "./cron";
 import { peers } from "./peers";
 import { phones } from "./phones";
 import { projects } from "./projects";
+import { remoteCodex } from "./remote-codex";
 import { restart } from "./restart";
 import { requirements } from "./requirements";
 import { roles } from "./roles";
@@ -17,4 +18,4 @@ import { views } from "./views";
 import { waiting } from "./waiting";
 import { workflow } from "./workflow";
 
-export const domains = [chats, attach, sessions, waiting, asking, cron, roles, projects, restart, issues, issuesLayout, workflow, requirements, run, peers, usage, phones, views];
+export const domains = [chats, attach, sessions, waiting, asking, cron, roles, projects, remoteCodex, restart, issues, issuesLayout, workflow, requirements, run, peers, usage, phones, views];

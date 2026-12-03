@@ -1,0 +1,18 @@
+#!/bin/sh
+# QA stand-in npm-shim Codex client (#82): `sh .../codex resume ...` with a
+# child. SB_QA_CHILD_IGNORES_TERM=1 makes the child ignore SIGTERM.
+logs=${SB_QA_CLIENT_LOGS:-${SB_QA_DIR:-/tmp}}
+python3 -c '
+import json, os, signal, sys, time
+if os.environ.get("SB_QA_CHILD_IGNORES_TERM") == "1":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+logs = sys.argv[1]
+with open(os.path.join(logs, "shim-children.jsonl"), "a") as f:
+    f.write(json.dumps({"pid": os.getpid(), "ppid": os.getppid()}) + "\n")
+while True:
+    time.sleep(1)
+' "$logs" &
+child=$!
+printf '{"pid": %s, "child": %s, "argv": "%s"}\n' "$$" "$child" "$*" >> "$logs/clients.jsonl"
+trap 'kill $child 2>/dev/null; exit 0' TERM
+wait $child
