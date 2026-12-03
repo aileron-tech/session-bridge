@@ -79,6 +79,7 @@ fn app_server(socket: &Path, handler: Handler) -> mpsc::UnboundedReceiver<Value>
     let listener = UnixListener::bind(socket).unwrap();
     let (seen, received) = mpsc::unbounded_channel();
     tokio::spawn(async move {
+        let mut queued = 0;
         loop {
             let (stream, _) = listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
@@ -88,7 +89,20 @@ fn app_server(socket: &Path, handler: Handler) -> mpsc::UnboundedReceiver<Value>
                 if request.get("id").is_none() {
                     continue;
                 }
-                let reply = match handler(&request) {
+                let answer = match handler(&request) {
+                    Ok(result)
+                        if request["method"] == "thread/queue/add" && result == json!({}) =>
+                    {
+                        queued += 1;
+                        Ok(json!({"queuedSubmission": {
+                            "id": format!("q-{queued}"),
+                            "clientUserMessageId": request["params"]["clientUserMessageId"],
+                            "input": request["params"]["input"]
+                        }}))
+                    }
+                    other => other,
+                };
+                let reply = match answer {
                     // Stands for an answer that never comes.
                     Err(HANG) => continue,
                     Ok(result) => json!({"id": request["id"], "result": result}),
@@ -234,26 +248,41 @@ async fn the_users_codex_messages_are_started() {
         .ok(json!({"method": "user_send", "session_id": session, "message": "Kick off"}))
         .await;
     assert_eq!(sent["receipt"]["delivery"]["state"], "queued", "{sent}");
-    let calls = fs::read_to_string(s.codex_home.join("queue-calls.txt")).unwrap();
-    assert!(
-        calls.starts_with(&format!("queue --thread {} --message ", s.thread)),
-        "{calls}"
-    );
-    assert!(!calls.contains("--resume"), "{calls}");
-    let mut next = async || {
-        timeout(Duration::from_secs(10), requests.recv())
+    let mut seen = Vec::new();
+    loop {
+        let next = timeout(Duration::from_secs(10), requests.recv())
             .await
             .unwrap()
+            .unwrap();
+        let started = next["method"] == "thread/queue/start";
+        seen.push(next);
+        if started {
+            break;
+        }
+    }
+    assert!(
+        seen.iter().any(|r| r["method"] == "initialize"
+            && r["params"]["capabilities"]["experimentalApi"] == true)
+    );
+    assert!(seen.iter().any(|r| r["method"] == "initialized"));
+    let queued = seen
+        .iter()
+        .find(|r| r["method"] == "thread/queue/add")
+        .unwrap();
+    assert_eq!(queued["params"]["threadId"], s.thread.to_string());
+    assert!(
+        queued["params"]["input"][0]["text"]
+            .as_str()
             .unwrap()
-    };
-    let init = next().await;
-    assert_eq!(init["method"], "initialize");
-    assert_eq!(init["params"]["capabilities"]["experimentalApi"], true);
-    assert_eq!(next().await["method"], "initialized");
-    let start = next().await;
-    assert_eq!(start["method"], "thread/queue/start");
+            .contains("Kick off")
+    );
+    let start = seen
+        .iter()
+        .find(|r| r["method"] == "thread/queue/start")
+        .unwrap();
     assert_eq!(start["params"]["threadId"], s.thread.to_string());
     assert_eq!(start["params"]["queuedSubmissionId"], "q-1");
+    assert!(!s.codex_home.join("queue-calls.txt").exists());
     s.node.stop().await;
 }
 
@@ -293,17 +322,23 @@ async fn agent_messages_are_not_started() {
         matches!(&reply, Reply::Receipt { receipt } if receipt.delivery == session_bridge::domain::Delivery::Queued),
         "{reply:?}"
     );
+    let mut seen = Vec::new();
+    while let Ok(Some(request)) = timeout(Duration::from_millis(300), requests.recv()).await {
+        seen.push(request);
+    }
+    let additions: Vec<_> = seen
+        .iter()
+        .filter(|r| r["method"] == "thread/queue/add")
+        .collect();
+    assert_eq!(additions.len(), 1, "{seen:?}");
     assert!(
-        fs::read_to_string(s.codex_home.join("queue-calls.txt"))
+        additions[0]["params"]["input"][0]["text"]
+            .as_str()
             .unwrap()
             .contains("From a peer agent")
     );
-    assert!(
-        timeout(Duration::from_secs(2), requests.recv())
-            .await
-            .is_err(),
-        "the app server must not be asked"
-    );
+    assert!(!seen.iter().any(|r| r["method"] == "thread/queue/start"));
+    assert!(!s.codex_home.join("queue-calls.txt").exists());
     s.node.stop().await;
 }
 
@@ -1092,6 +1127,11 @@ fn recorded_item(node: &Node, message: &str) -> String {
 /// delete for any item but `q-gone`, which Codex already took.
 fn deleting(request: &Value) -> Result<Value, &'static str> {
     match request["method"].as_str() {
+        Some("thread/queue/add") => Ok(json!({"queuedSubmission": {
+            "id": format!("q-{}", Uuid::new_v4()),
+            "clientUserMessageId": request["params"]["clientUserMessageId"],
+            "input": request["params"]["input"]
+        }})),
         Some("thread/queue/delete") if request["params"]["queuedSubmissionId"] == "q-gone" => {
             Err("no such queued submission")
         }
@@ -1168,20 +1208,24 @@ async fn codex_messages_are_taken_out_to_edit() {
     assert_eq!(deletes.len(), 1, "{deletes:?}");
     assert_eq!(deletes[0]["params"]["queuedSubmissionId"], item.as_str());
     // AC-7: save queues the new text once, with its Message ID line.
-    let calls_before = fs::read_to_string(s.codex_home.join("queue-calls.txt")).unwrap();
+    methods(&mut requests);
     edit("save", &first, Some("edited text")).await;
     common::eventually("queued again", async || {
         (view(&first).await["delivery"]["state"] == "queued").then_some(())
     })
     .await;
-    let calls = fs::read_to_string(s.codex_home.join("queue-calls.txt")).unwrap();
-    let added = &calls[calls_before.len()..];
+    let calls = methods(&mut requests);
+    let additions: Vec<_> = calls
+        .iter()
+        .filter(|r| r["method"] == "thread/queue/add")
+        .collect();
+    assert_eq!(additions.len(), 1, "queued once: {calls:?}");
+    let added = additions[0]["params"]["input"][0]["text"].as_str().unwrap();
     assert!(
         added.contains("edited text") && !added.contains("first text"),
         "{added}"
     );
     assert!(added.contains(&format!("Message ID: {first}")), "{added}");
-    assert_eq!(added.matches("--thread").count(), 1, "queued once: {added}");
     assert_ne!(recorded_item(&s.node, &first), item, "a new queue item");
 
     // AC-8: Codex already took it.
@@ -1329,12 +1373,10 @@ async fn a_conflict_after_a_take_keeps_the_taken_copy() {
     s.node.stop().await;
 }
 
-/* REQ-032: A-1 AC-3: Codex takes a queued message within a second, before
-any sweep sees it in its queue: the bridge's own queue call returned the
-item, the item is absent from the same store at the next sweep, so the
-message becomes delivered and the sender's receipt says so. */
+/* REQ-004, REQ-032: An immediately absent queue item is uncertain unless
+native history confirms the exact submitted attempt. */
 #[tokio::test]
-async fn a_message_codex_took_at_once_becomes_delivered() {
+async fn a_message_absent_at_first_sweep_is_uncertain() {
     // A Claude session of the node sends: its inbox listens.
     let sockets = tempfile::Builder::new()
         .prefix("sb-wk-")
@@ -1349,9 +1391,9 @@ async fn a_message_codex_took_at_once_becomes_delivered() {
     let _requests = app_server(
         &s.codex_home
             .join("app-server-control/app-server-control.sock"),
-        agreeing,
+        accept_tracked_for_absence,
     );
-    // Codex's queue store exists and is empty: whatever is queued is taken.
+    // An empty queue does not prove a native input receipt.
     codex_queue_ids(&s.codex_home, &s.thread, &[]);
     s.node.start().await;
     let page = AdminPage::open(&s.node).await;
@@ -1390,7 +1432,102 @@ async fn a_message_codex_took_at_once_becomes_delivered() {
             .iter()
             .find(|r| r.message_id == receipt.message_id)
             .expect("the receipt is listed");
-        if mine.delivery == session_bridge::domain::Delivery::Delivered {
+        assert_ne!(mine.delivery, session_bridge::domain::Delivery::Delivered);
+        if matches!(
+            mine.delivery,
+            session_bridge::domain::Delivery::Uncertain { .. }
+        ) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "still {:?} after the sweep",
+            mine.delivery
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    s.node.stop().await;
+}
+
+/* REQ-004, REQ-032: Stand-in confirms the exact tracked submission. */
+fn accept_tracked_for_absence(request: &Value) -> Result<Value, &'static str> {
+    if request["method"] == "thread/queue/add" {
+        return Ok(json!({"queuedSubmission": {
+            "id": "q-absence",
+            "clientUserMessageId": request["params"]["clientUserMessageId"],
+            "input": request["params"]["input"]
+        }}));
+    }
+    Ok(json!({}))
+}
+
+/* REQ-004, REQ-032: An absent queued item without a native receipt is uncertain, not delivered. */
+#[tokio::test]
+async fn a_missing_queue_item_is_not_proof_of_receipt() {
+    // A Claude session of the node sends: its inbox listens.
+    let sockets = tempfile::Builder::new()
+        .prefix("sb-wk-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let dir = sockets.path().join("inboxes");
+    session_bridge::store::ensure_private_dir(&dir).unwrap();
+    let inbox = dir.join("a.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&inbox).unwrap();
+    fs::set_permissions(&inbox, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut s = setup(Some(&inbox));
+    let _requests = app_server(
+        &s.codex_home
+            .join("app-server-control/app-server-control.sock"),
+        accept_tracked_for_absence,
+    );
+    // An empty queue does not prove a native user input was recorded.
+    codex_queue_ids(&s.codex_home, &s.thread, &[]);
+    s.node.start().await;
+    let page = AdminPage::open(&s.node).await;
+    let session = format!("codex:{}", s.thread);
+    wait_for_session(&page, &session).await;
+    let sent = s
+        .node
+        .rpc(Request::Send {
+            sender: s.node.session.clone(),
+            session_id: session.clone(),
+            message: "Taken at once".into(),
+            project: None,
+        })
+        .await;
+    let Reply::Receipt { receipt } = sent else {
+        panic!("{sent:?}")
+    };
+    assert_eq!(receipt.delivery, session_bridge::domain::Delivery::Queued);
+    // The sweep runs 30 s after the bridge started.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(50);
+    loop {
+        let listed = s
+            .node
+            .rpc(Request::List {
+                sender: Some(s.node.session.clone()),
+                project: None,
+            })
+            .await;
+        let Reply::Sessions {
+            recent_messages, ..
+        } = listed
+        else {
+            panic!("{listed:?}")
+        };
+        let mine = recent_messages
+            .iter()
+            .find(|r| r.message_id == receipt.message_id)
+            .expect("the receipt is listed");
+        assert_ne!(
+            mine.delivery,
+            session_bridge::domain::Delivery::Delivered,
+            "queue absence is not a receipt"
+        );
+        if matches!(
+            mine.delivery,
+            session_bridge::domain::Delivery::Uncertain { .. }
+        ) {
             break;
         }
         assert!(
@@ -2384,4 +2521,260 @@ async fn restart_ends_a_codex_client_and_waits_for_the_new_one() {
     // SAFETY: ends the new client the stand-in terminal started.
     unsafe { libc::kill(new as i32, libc::SIGTERM) };
     node.stop().await;
+}
+
+/* REQ-004, REQ-032: Without a socket, a single CLI enqueue remains available
+and is durably marked untracked before it can return. */
+#[tokio::test]
+async fn cli_fallback_is_queued_and_never_uses_a_tracked_attempt() {
+    let mut s = setup(None);
+    let checker = r#"#!/usr/bin/env python3
+import json, os, pathlib, sys
+root = pathlib.Path(os.environ['ATTEMPT_ROOT'])
+files = list(root.glob('*.json'))
+if len(files) != 1 or json.loads(files[0].read_text()).get('tracked') is not False:
+    print('CLI mode was not durably recorded', file=sys.stderr)
+    sys.exit(1)
+(root / 'checked-before-cli').write_text('yes')
+with open(os.environ['CODEX_HOME'] + '/queue-calls.txt', 'a') as calls:
+    calls.write('--thread\n')
+print('Queued message q-1 for thread ' + sys.argv[3] + '.')
+"#;
+    fs::write(s.node.home.path().join("tools/codex"), checker).unwrap();
+    s.node.env.push((
+        "ATTEMPT_ROOT".into(),
+        s.node.data().join("codex-attempts").display().to_string(),
+    ));
+    s.node.start().await;
+    let page = AdminPage::open(&s.node).await;
+    let session = format!("codex:{}", s.thread);
+    wait_for_session(&page, &session).await;
+    let sent = page
+        .ok(json!({"method": "user_send", "session_id": session, "message": "offline fallback"}))
+        .await;
+    let id = sent["receipt"]["message_id"].as_str().unwrap();
+    assert_eq!(sent["receipt"]["delivery"]["state"], "queued", "{sent}");
+    let saved: Value = serde_json::from_slice(
+        &fs::read(
+            s.node
+                .data()
+                .join("codex-attempts")
+                .join(format!("{id}.json")),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(saved["tracked"], false);
+    assert!(
+        s.node
+            .data()
+            .join("codex-attempts/checked-before-cli")
+            .exists()
+    );
+    let calls = fs::read_to_string(s.codex_home.join("queue-calls.txt")).unwrap();
+    assert_eq!(calls.matches("--thread").count(), 1);
+    s.node.stop().await;
+}
+
+/* REQ-004, REQ-032: A lost queue/add reply never triggers a CLI fallback. */
+#[tokio::test]
+async fn lost_socket_enqueue_response_is_uncertain_without_cli_retry() {
+    fn lost(request: &Value) -> Result<Value, &'static str> {
+        if request["method"] == "thread/queue/add" {
+            Err(HANG)
+        } else {
+            Ok(json!({}))
+        }
+    }
+    let mut s = setup(None);
+    let _requests = app_server(
+        &s.codex_home
+            .join("app-server-control/app-server-control.sock"),
+        lost,
+    );
+    s.node.start().await;
+    let page = AdminPage::open(&s.node).await;
+    let session = format!("codex:{}", s.thread);
+    wait_for_session(&page, &session).await;
+    let sent = page
+        .ok(json!({"method": "user_send", "session_id": session, "message": "lost response"}))
+        .await;
+    assert_eq!(sent["receipt"]["delivery"]["state"], "uncertain", "{sent}");
+    assert!(!s.codex_home.join("queue-calls.txt").exists());
+    s.node.stop().await;
+}
+
+/* REQ-004, REQ-032: Native queue acceptance is not a receipt; a matching
+user item in native history can reconcile an uncertain delivery. */
+#[tokio::test]
+async fn native_history_confirms_only_the_current_attempt() {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    let mut s = setup(None);
+    let socket = s
+        .codex_home
+        .join("app-server-control/app-server-control.sock");
+    fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let listener = UnixListener::bind(&socket).unwrap();
+    let input = Arc::new(Mutex::new(None::<Value>));
+    let valid = Arc::new(AtomicBool::new(false));
+    let submissions = Arc::new(AtomicUsize::new(0));
+    let saved = input.clone();
+    let show_valid = valid.clone();
+    let submission_count = submissions.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            while let Some(Ok(Message::Text(text))) = ws.next().await {
+                let request: Value = serde_json::from_str(&text).unwrap();
+                let Some(id) = request.get("id") else {
+                    continue;
+                };
+                let result = match request["method"].as_str() {
+                    Some("thread/queue/add") => {
+                        submission_count.fetch_add(1, Ordering::SeqCst);
+                        *saved.lock().unwrap() = Some(request["params"].clone());
+                        json!({"queuedSubmission": {"id": "q-1", "clientUserMessageId": request["params"]["clientUserMessageId"], "input": request["params"]["input"]}})
+                    }
+                    Some("thread/turns/list") => {
+                        let attempt = saved.lock().unwrap().clone();
+                        match attempt {
+                            Some(attempt) => json!({"data": [{"id": "turn-1", "items": [{
+                                "type": "userMessage", "id": "item-1",
+                                "clientId": if show_valid.load(Ordering::SeqCst) { attempt["clientUserMessageId"].clone() } else { json!("old-attempt") },
+                                "content": attempt["input"].clone()
+                            }]}], "nextCursor": null}),
+                            None => json!({"data": [], "nextCursor": null}),
+                        }
+                    }
+                    _ => json!({}),
+                };
+                ws.send(Message::text(
+                    json!({"id": id, "result": result}).to_string(),
+                ))
+                .await
+                .unwrap();
+            }
+        }
+    });
+    codex_queue_ids(&s.codex_home, &s.thread, &[]);
+    s.node.start().await;
+    let page = AdminPage::open(&s.node).await;
+    let session = format!("codex:{}", s.thread);
+    wait_for_session(&page, &session).await;
+    let sent = page
+        .ok(json!({"method": "user_send", "session_id": session, "message": "receipt test"}))
+        .await;
+    let id = sent["receipt"]["message_id"].as_str().unwrap();
+    assert_eq!(sent["receipt"]["delivery"]["state"], "queued");
+    tokio::time::sleep(Duration::from_secs(31)).await;
+    common::eventually("queue absence is uncertain", async || {
+        (state_of(&page, id).await == "uncertain").then_some(())
+    })
+    .await;
+    let attempt = input.lock().unwrap().clone().expect("queue request");
+    assert_eq!(attempt["threadId"], s.thread.to_string());
+    assert!(attempt["clientUserMessageId"].as_str().is_some());
+    s.node.stop().await;
+    valid.store(true, Ordering::SeqCst);
+    s.node.start().await;
+    let page = AdminPage::open(&s.node).await;
+    wait_for_session(&page, &format!("codex:{}", s.thread)).await;
+    assert_eq!(state_of(&page, id).await, "uncertain");
+    tokio::time::sleep(Duration::from_secs(31)).await;
+    common::eventually("matching native receipt", async || {
+        (state_of(&page, id).await == "delivered").then_some(())
+    })
+    .await;
+    assert_eq!(
+        submissions.load(Ordering::SeqCst),
+        1,
+        "uncertain input was never resent"
+    );
+    s.node.stop().await;
+    server.abort();
+}
+
+/* REQ-004, REQ-032: A superseded queue cleanup reserves its exact message
+before asynchronous deletion, so an edit cannot requeue it in that window. */
+#[tokio::test]
+async fn superseded_cleanup_blocks_concurrent_edit_until_delete_settles() {
+    let mut s = setup(None);
+    let data = s.node.data();
+    session_bridge::store::ensure_private_dir(&data).unwrap();
+    let old = Uuid::new_v4();
+    let new = Uuid::new_v4();
+    let sender = Uuid::new_v4();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let records = [(old, "q-old", now - 20), (new, "q-new", now - 10)];
+    let mut history = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(data.join(session_bridge::store::HISTORY))
+        .unwrap();
+    for (id, item, at) in records {
+        let envelope = json!({"message_id": id, "sender": {"provider": "user", "id": sender},
+            "recipient": {"provider": "codex", "id": s.thread}, "message": "scheduled input", "project": "mono",
+            "delivery": {"state": "queued"}, "created_at": at, "scheduled": true, "codex_item": item, "codex_store": 1});
+        std::io::Write::write_all(&mut history, format!("{envelope}\n").as_bytes()).unwrap();
+    }
+    let attempts = data.join("codex-attempts");
+    session_bridge::store::ensure_private_dir(&attempts).unwrap();
+    for id in [old, new] {
+        let attempt = json!({"thread": s.thread, "socket": s.codex_home.join("app-server-control/app-server-control.sock"),
+            "client_id": Uuid::new_v4(), "tracked": false, "text": "untracked CLI input", "receipt": null});
+        let path = attempts.join(format!("{id}.json"));
+        fs::write(&path, serde_json::to_vec(&attempt).unwrap()).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    codex_queue_ids(&s.codex_home, &s.thread, &[("q-old", old), ("q-new", new)]);
+    let mut requests = app_server(
+        &s.codex_home
+            .join("app-server-control/app-server-control.sock"),
+        |request| {
+            if request["method"] == "thread/queue/delete" {
+                Err(HANG)
+            } else {
+                Ok(json!({}))
+            }
+        },
+    );
+    s.node.start().await;
+    let page = AdminPage::open(&s.node).await;
+    wait_for_session(&page, &format!("codex:{}", s.thread)).await;
+    let deleting = async {
+        loop {
+            let request = requests.recv().await.expect("stand-in closed");
+            if request["method"] == "thread/queue/delete" {
+                return request;
+            }
+        }
+    };
+    let request = timeout(Duration::from_secs(40), deleting)
+        .await
+        .expect("cleanup did not start");
+    assert_eq!(request["params"]["queuedSubmissionId"], "q-old");
+    let messages = page.ok(json!({"method": "messages"})).await;
+    let row = messages["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["message_id"] == old.to_string())
+        .unwrap();
+    let (_, reply) = page.call(json!({"method": "edit_messages", "op": "open", "items": [{"message_id": old, "version": row["version"]}]})).await;
+    assert_eq!(reply["result"], "error", "{reply}");
+    assert!(
+        reply["message"]
+            .as_str()
+            .unwrap()
+            .contains("being handed over")
+    );
+    s.node.stop().await;
 }

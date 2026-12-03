@@ -105,6 +105,15 @@ impl Bridge {
                 })));
             }
         }
+        if first_pass
+            && items
+                .iter()
+                .any(|item| self.taking_from_codex.contains(&item.message_id))
+        {
+            return Ok(Answer::Done(Box::new(Reply::Conflict {
+                message: "This message is being handed over; retry after it settles".into(),
+            })));
+        }
         let app_server = self.codex_app_server();
         let mut from_codex = Vec::new();
         for item in &items {

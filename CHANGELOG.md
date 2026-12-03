@@ -9,6 +9,20 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Fixes
 
+## 0.8.7 - 2026-12-03
+
+### Changes
+
+### Fixes
+
+- Show Codex messages as delivered only after their exact input has a native receipt; show unresolved handovers as uncertain.
+
+## 0.8.6 - 2026-12-03
+
+### Changes
+
+### Fixes
+
 - Retry or close a Codex session that did not return after a restart while its pending messages wait safely.
 
 ## 0.8.5 - 2026-12-02

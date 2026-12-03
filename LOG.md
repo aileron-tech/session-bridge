@@ -1233,3 +1233,23 @@ bridge and owned client, but the client showed a sign-in screen and the thread
 unloaded before restart preview. Native retry and close remain unverified. The
 owned processes were stopped; no authentication was copied or global settings
 changed. Version metadata is prepared for 0.8.6 without publication.
+
+## Issue #67 / Release #178: Codex delivery receipts
+
+Codex queue acceptance remains queued. New socket submissions persist a unique
+attempt and exact input before enqueue; only a matching native user-message
+client ID and input can establish a receipt. A missing queue item without a
+receipt is uncertain and is never automatically resent. The existing CLI
+fallback remains available when the socket request was not sent; its unbound
+attempt is saved before the CLI runs and cannot supply a native receipt.
+Cleanup reservations protect current queue items against concurrent edits.
+
+The released REQ-032 register says queue disappearance proves delivery. This
+contradicts the authorized issue's positive-receipt contract; the register is
+preserved read-only for its requirement owner to reconcile. The old draft's
+no-socket test failure and untested guard remain documented in the issue
+history. Local failing-first tests reproduced the false Delivered result,
+the temporary cleanup-retry regression and a missing native-ID check; the
+corrections were validated with focused tests. Root's owned Codex 0.173 probe
+confirmed client-ID and exact-input propagation to native history. Candidate
+bridge native acceptance and release gates are recorded separately.

@@ -45,6 +45,64 @@ pub fn initialize(version: &str) -> Value {
 pub fn initialized() -> Value {
     json!({"method": "initialized"})
 }
+
+#[cfg(any(unix, test))]
+pub(crate) fn queue_add(thread: &Uuid, attempt: &Uuid, text: &str) -> Value {
+    json!({"id": 2, "method": "thread/queue/add", "params": {
+        "threadId": thread.to_string(), "clientUserMessageId": attempt.to_string(),
+        "input": [{"type": "text", "text": text, "text_elements": []}]
+    }})
+}
+
+#[cfg(any(unix, test))]
+fn exact_input(content: Option<&Value>, text: &str) -> bool {
+    content.and_then(Value::as_array).is_some_and(|c| {
+        c.len() == 1
+            && c[0].get("type").and_then(Value::as_str) == Some("text")
+            && match c[0].get("text_elements") {
+                None => true,
+                Some(elements) => elements.as_array().is_some_and(Vec::is_empty),
+            }
+            && c[0].get("text").and_then(Value::as_str) == Some(text)
+    })
+}
+
+#[cfg(any(unix, test))]
+fn accepted_item(result: &Value, client: &Uuid, text: &str) -> Option<String> {
+    let queued = result.get("queuedSubmission")?;
+    if queued.get("clientUserMessageId")?.as_str()? != client.to_string()
+        || !exact_input(queued.get("input"), text)
+    {
+        return None;
+    }
+    let id = queued.get("id")?.as_str()?;
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+/// A receipt requires an actual user item with the exact attempt and input.
+#[cfg(any(unix, test))]
+pub(crate) fn native_receipt(
+    history: &Value,
+    client: &str,
+    text: &str,
+) -> Option<(String, String)> {
+    for turn in history.get("data")?.as_array()? {
+        let turn_id = turn.get("id")?.as_str().filter(|id| !id.is_empty())?;
+        for item in turn.get("items")?.as_array()? {
+            if item.get("type").and_then(Value::as_str) == Some("userMessage")
+                && item.get("clientId").and_then(Value::as_str) == Some(client)
+                && exact_input(item.get("content"), text)
+                && let Some(item_id) = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+            {
+                return Some((turn_id.to_owned(), item_id.to_owned()));
+            }
+        }
+    }
+    None
+}
 /// Starts `item`, or the head of the queue when `None`.
 pub fn queue_start(thread: &Uuid, item: Option<&str>) -> Value {
     json!({"id": 2, "method": "thread/queue/start", "params": {
@@ -62,6 +120,18 @@ pub fn turn_steer(id: u64, thread: &Uuid, turn: &str, text: &str) -> Value {
         "threadId": thread.to_string(), "expectedTurnId": turn,
         "input": [{"type": "text", "text": text, "text_elements": []}]
     }})
+}
+#[cfg(unix)]
+pub(crate) fn tracked_turn_steer(
+    id: u64,
+    thread: &Uuid,
+    turn: &str,
+    text: &str,
+    client: &Uuid,
+) -> Value {
+    let mut request = turn_steer(id, thread, turn, text);
+    request["params"]["clientUserMessageId"] = json!(client.to_string());
+    request
 }
 /// Removes `item` from the thread's queue.
 pub fn queue_delete(id: u64, thread: &Uuid, item: &str) -> Value {
@@ -231,6 +301,113 @@ mod session {
 #[cfg(unix)]
 const LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// A fallback is safe only while queue/add has not been sent.
+#[cfg(unix)]
+pub(crate) enum Submit {
+    BeforeSend,
+    Outcome(crate::domain::Delivery, Option<String>),
+}
+
+/// Submit a pre-recorded attempt. A lost answer never triggers a retry.
+#[cfg(unix)]
+pub(crate) async fn submit(socket: &Path, thread: &Uuid, attempt: &Uuid, text: &str) -> Submit {
+    use crate::domain::Delivery;
+    let mut session = match tokio::time::timeout(LIMIT, session::Session::open(socket)).await {
+        Ok(Ok(session)) => session,
+        Ok(Err(e)) => {
+            eprintln!("Cannot connect to Codex before queue submission: {e:#}");
+            return Submit::BeforeSend;
+        }
+        Err(e) => {
+            eprintln!("Codex connection timed out before queue submission: {e}");
+            return Submit::BeforeSend;
+        }
+    };
+    let (delivery, item) = match tokio::time::timeout(
+        LIMIT,
+        session.call(2, queue_add(thread, attempt, text)),
+    )
+    .await
+    {
+        Ok(Ok(Ok(result))) => match accepted_item(&result, attempt, text) {
+            Some(id) => (Delivery::Queued, Some(id)),
+            _ => (
+                Delivery::Uncertain {
+                    reason: "Codex returned no queue item; inspect before retrying".into(),
+                },
+                None,
+            ),
+        },
+        Ok(Ok(Err(e))) => (
+            Delivery::Uncertain {
+                reason: format!("Codex queue refused: {e}"),
+            },
+            None,
+        ),
+        Ok(Err(e)) => (
+            Delivery::Uncertain {
+                reason: format!("Codex queue outcome unknown: {e:#}"),
+            },
+            None,
+        ),
+        Err(e) => (
+            Delivery::Uncertain {
+                reason: format!("Codex queue outcome unknown: {e}"),
+            },
+            None,
+        ),
+    };
+    Submit::Outcome(delivery, item)
+}
+
+/// Reconcile a submission against native persisted user-message history.
+#[cfg(unix)]
+pub(crate) async fn receipt(
+    socket: &Path,
+    thread: &Uuid,
+    client: &Uuid,
+    text: &str,
+) -> Result<Option<(String, String)>> {
+    use anyhow::Context;
+    let run = async {
+        let mut session = session::Session::open(socket).await?;
+        let mut cursor: Option<String> = None;
+        for id in 2..102 {
+            let request = json!({"id": id, "method": "thread/turns/list", "params": {
+                "threadId": thread.to_string(), "limit": 100, "itemsView": "full", "cursor": cursor
+            }});
+            let history = session
+                .call(id, request)
+                .await?
+                .map_err(|e| anyhow::anyhow!("Codex history refused: {e}"))?;
+            if let Some(found) = native_receipt(&history, &client.to_string(), text) {
+                return Ok(Some(found));
+            }
+            cursor = history
+                .get("nextCursor")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            if cursor.is_none() {
+                return Ok(None);
+            }
+        }
+        anyhow::bail!("Codex history exceeded the page limit")
+    };
+    tokio::time::timeout(LIMIT, run)
+        .await
+        .context("Codex history did not answer in time")?
+}
+
+#[cfg(not(unix))]
+pub(crate) async fn receipt(
+    _socket: &Path,
+    _thread: &Uuid,
+    _client: &Uuid,
+    _text: &str,
+) -> Result<Option<(String, String)>> {
+    Ok(None)
+}
+
 /// Asks the app server on `socket` to start a queued message of `thread`.
 #[cfg(unix)]
 pub async fn start(socket: &Path, thread: &Uuid, item: Option<&str>) -> Result<Answer> {
@@ -251,6 +428,17 @@ pub async fn start(socket: &Path, thread: &Uuid, item: Option<&str>) -> Result<A
 /// `thread`, then removes it from Codex's queue.
 #[cfg(unix)]
 pub async fn steer(socket: &Path, thread: &Uuid, item: &str, text: &str) -> Result<Steer> {
+    steer_with_client(socket, thread, item, text, None).await
+}
+
+#[cfg(unix)]
+pub(crate) async fn steer_with_client(
+    socket: &Path,
+    thread: &Uuid,
+    item: &str,
+    text: &str,
+    client: Option<&Uuid>,
+) -> Result<Steer> {
     use anyhow::Context;
     let run = async {
         let mut session = session::Session::open(socket).await?;
@@ -261,7 +449,11 @@ pub async fn steer(socket: &Path, thread: &Uuid, item: &str, text: &str) -> Resu
         let Some(turn) = active_turn(&turns) else {
             return Ok(Steer::NoActiveTurn);
         };
-        if let Err(why) = session.call(3, turn_steer(3, thread, &turn, text)).await? {
+        let request = match client {
+            Some(client) => tracked_turn_steer(3, thread, &turn, text, client),
+            None => turn_steer(3, thread, &turn, text),
+        };
+        if let Err(why) = session.call(3, request).await? {
             return Ok(Steer::Refused(why));
         }
         let deleted = session
@@ -375,10 +567,87 @@ pub async fn start(_socket: &Path, _thread: &Uuid, _item: Option<&str>) -> Resul
 pub async fn steer(_socket: &Path, _thread: &Uuid, _item: &str, _text: &str) -> Result<Steer> {
     anyhow::bail!("Waking Codex threads is not available on this system")
 }
+#[cfg(not(unix))]
+pub(crate) async fn steer_with_client(
+    _socket: &Path,
+    _thread: &Uuid,
+    _item: &str,
+    _text: &str,
+    _client: Option<&Uuid>,
+) -> Result<Steer> {
+    anyhow::bail!("Waking Codex threads is not available on this system")
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /* REQ-004, REQ-032: Only a matching native user input proves receipt. */
+    #[test]
+    fn receipt_matches_native_client_and_exact_content() {
+        let history = json!({"data": [{"id": "turn-1", "items": [
+            {"type": "userMessage", "id": "item-1", "clientId": "attempt-1",
+             "content": [{"type": "text", "text": "expected", "text_elements": []}]}
+        ]}]});
+        assert_eq!(
+            native_receipt(&history, "attempt-1", "expected"),
+            Some(("turn-1".into(), "item-1".into()))
+        );
+        assert_eq!(native_receipt(&history, "attempt-2", "expected"), None);
+        assert_eq!(native_receipt(&history, "attempt-1", "old revision"), None);
+    }
+
+    /* REQ-004, REQ-032: Native queue submission carries the durable attempt id. */
+    #[test]
+    fn queue_submission_carries_attempt_identity() {
+        let thread = Uuid::new_v4();
+        let attempt = Uuid::new_v4();
+        let request = queue_add(&thread, &attempt, "exact input");
+        assert_eq!(request["method"], "thread/queue/add");
+        assert_eq!(request["params"]["threadId"], thread.to_string());
+        assert_eq!(
+            request["params"]["clientUserMessageId"],
+            attempt.to_string()
+        );
+        assert_eq!(request["params"]["input"][0]["text"], "exact input");
+        #[cfg(unix)]
+        assert_eq!(
+            tracked_turn_steer(3, &thread, "turn", "exact input", &attempt)["params"]["clientUserMessageId"],
+            attempt.to_string()
+        );
+        let response = json!({"queuedSubmission": {"id": "q-1", "clientUserMessageId": attempt.to_string(), "input": request["params"]["input"]}});
+        assert_eq!(
+            accepted_item(&response, &attempt, "exact input").as_deref(),
+            Some("q-1")
+        );
+        assert_eq!(
+            accepted_item(&response, &Uuid::new_v4(), "exact input"),
+            None
+        );
+        assert_eq!(accepted_item(&response, &attempt, "wrong"), None);
+    }
+
+    /* REQ-004, REQ-032: A native receipt requires nonempty turn and item identifiers. */
+    #[test]
+    fn receipt_requires_nonempty_native_identifiers() {
+        let history = |turn, item| {
+            json!({"data": [{"id": turn, "items": [{
+                "type": "userMessage", "id": item, "clientId": "attempt", "content": [{"type": "text", "text": "input", "text_elements": []}]
+            }]}]})
+        };
+        assert_eq!(
+            native_receipt(&history("", "item"), "attempt", "input"),
+            None
+        );
+        assert_eq!(
+            native_receipt(&history("turn", ""), "attempt", "input"),
+            None
+        );
+        assert_eq!(
+            native_receipt(&history("turn", "item"), "attempt", "input"),
+            Some(("turn".into(), "item".into()))
+        );
+    }
 
     /* REQ-042: An active Codex thread waits for "approval" (which wins) or
     "your input" by its active flags; idle, not loaded, system error, no

@@ -35,8 +35,8 @@ pub struct Envelope {
     /// the message can be taken out of that queue to edit it (REQ-046).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_item: Option<String>,
-    /// The Codex queue store (`queue_<n>.sqlite`) that item was added to
-    /// (REQ-032 A-1 C-1): its absence counts only in that same store.
+    /// The Codex queue store (`queue_<n>.sqlite`) that item was added to:
+    /// an absence is observed only in that same store, and is not a receipt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_store: Option<u32>,
     /// The user's images (REQ-051): their reference lines follow the text
@@ -65,6 +65,24 @@ pub struct Previous {
 pub struct Route {
     pub socket: PathBuf,
     pub recipient: SessionId,
+}
+
+/// A particular native submission, saved before it can be sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CodexAttempt {
+    pub thread: Uuid,
+    pub socket: PathBuf,
+    pub client_id: Uuid,
+    #[serde(default)]
+    pub tracked: bool,
+    pub text: String,
+    pub receipt: Option<CodexReceipt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CodexReceipt {
+    pub turn: String,
+    pub item: String,
 }
 
 pub use crate::platform::ensure_private_dir;
@@ -293,10 +311,32 @@ impl Store {
     pub fn open(root: PathBuf) -> Result<Self> {
         ensure_private_dir(&root)?;
         ensure_private_dir(&root.join("routes"))?;
+        ensure_private_dir(&root.join("codex-attempts"))?;
         Ok(Self {
             root,
             poisoned: Default::default(),
         })
+    }
+    pub(crate) fn save_codex_attempt(&self, message: Uuid, attempt: &CodexAttempt) -> Result<()> {
+        write_json(
+            &self
+                .root
+                .join("codex-attempts")
+                .join(format!("{message}.json")),
+            attempt,
+        )
+    }
+
+    pub(crate) fn codex_attempt(&self, message: Uuid) -> Result<Option<CodexAttempt>> {
+        let path = self
+            .root
+            .join("codex-attempts")
+            .join(format!("{message}.json"));
+        match fs::symlink_metadata(&path) {
+            Ok(_) => Ok(Some(read_json(&path)?)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
     }
     /// Appends the message's current state to the history, durably. A write
     /// that fails is cut off again; when that fails too, every later save is
@@ -422,6 +462,45 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /* REQ-004, REQ-032: An attempt identity and exact input survive restart. */
+    #[test]
+    fn codex_attempt_survives_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let store = Store::open(root.clone()).unwrap();
+        let message = Uuid::new_v4();
+        let attempt = CodexAttempt {
+            thread: Uuid::new_v4(),
+            socket: PathBuf::from("/tmp/codex.sock"),
+            client_id: Uuid::new_v4(),
+            tracked: true,
+            text: "exact input".into(),
+            receipt: None,
+        };
+        store.save_codex_attempt(message, &attempt).unwrap();
+        assert_eq!(
+            Store::open(root).unwrap().codex_attempt(message).unwrap(),
+            Some(attempt)
+        );
+    }
+
+    /* REQ-004, REQ-032: Corrupt attempt evidence is an error, not absence. */
+    #[test]
+    fn unreadable_codex_attempt_is_not_treated_as_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("state")).unwrap();
+        let message = Uuid::new_v4();
+        fs::write(
+            store
+                .root
+                .join("codex-attempts")
+                .join(format!("{message}.json")),
+            b"broken",
+        )
+        .unwrap();
+        assert!(store.codex_attempt(message).is_err());
+    }
     /* REQ-003: A queued envelope remains intact when the store is reopened. */
     #[test]
     fn pending_work_survives_reopen() {
