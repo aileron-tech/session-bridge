@@ -6,7 +6,6 @@
 // the bridge's root, and it is never installed in the user's keychain.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { connect as tlsConnect } from "node:tls";
 import type { Json } from "../framework/bridge";
 import type { Ctx, Domain } from "../framework/context";
 import { PhoneClient, freePortPair } from "../framework/phone";
@@ -29,18 +28,18 @@ function phoneFunctions(...names: string[]): Record<string, (...args: any[]) => 
 }
 
 /** A handshake that refuses the bridge's certificate, as a phone without its profile does (an unknown CA). */
-function refusedHandshake(host: string, port: number): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const socket = tlsConnect({ host, port, rejectUnauthorized: true });
-    socket.once("secureConnect", () => {
-      socket.destroy();
-      reject(new Error("the handshake was accepted without the bridge's root"));
-    });
-    socket.once("error", () => {
-      socket.destroy();
-      resolve();
-    });
+async function refusedHandshake(host: string, port: number): Promise<void> {
+  const child = Bun.spawn(["cargo", "run", "--quiet", "--locked", "--example", "qa_tls_refuser", "--", host, String(port)], {
+    cwd: join(import.meta.dir, "../.."),
+    stdout: "pipe",
+    stderr: "pipe",
   });
+  const [stdout, stderr, status] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  if (status !== 0) throw new Error(`TLS refuser failed (${status}): ${stderr.trim() || stdout.trim()}`);
 }
 
 const TRUST_HINT = (address: string) =>
