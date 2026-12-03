@@ -39,6 +39,7 @@ mod attachments;
 mod channel;
 mod delivery;
 mod editing;
+mod headroom;
 mod issues;
 mod kickoff;
 mod requirements;
@@ -70,6 +71,8 @@ pub struct Config {
     pub tray: bool,
     /// Where the latest release is described (REQ-023).
     pub releases: String,
+    /// An explicit URL returns one release object, even when it equals the default URL.
+    pub releases_override: bool,
     /// The crontab program (REQ-025); tests use a stand-in.
     pub crontab: String,
     /// The ssh program for remote hosts (REQ-027); tests use a stand-in.
@@ -726,7 +729,38 @@ impl Control {
                     url: admin.as_ref().context("Admin page missing")?.url.clone(),
                 }
             }
-            Request::List { sender, project } => self.list(sender, project).await?,
+            Request::List { sender, project } => {
+                let reply = self.list(sender.clone(), project).await?;
+                let folder = sender.as_ref().and_then(|id| {
+                    self.live
+                        .borrow()
+                        .iter()
+                        .find(|session| &session.session_id == id)
+                        .map(|session| session.cwd.clone())
+                });
+                let reading = match (sender, folder) {
+                    (_, Some(folder)) => self.headroom_for(&folder).await,
+                    (None, None) => self.home_headroom().await,
+                    (Some(_), None) => {
+                        self.unknown_headroom("Calling session directory unavailable")
+                            .await
+                    }
+                };
+                match reply {
+                    Reply::Sessions {
+                        sessions,
+                        recent_messages,
+                        unavailable_hosts,
+                        ..
+                    } => Reply::Sessions {
+                        sessions,
+                        recent_messages,
+                        unavailable_hosts,
+                        headroom: Some(reading),
+                    },
+                    other => other,
+                }
+            }
             Request::ChannelSend {
                 project,
                 message,
@@ -952,10 +986,14 @@ impl Control {
             }
             Request::SpawnPreview {
                 role,
+                project,
                 agent,
                 model,
                 effort,
-            } => self.spawn_preview(role, agent, model, effort).await?,
+            } => {
+                self.spawn_preview(role, project, agent, model, effort)
+                    .await?
+            }
             Request::Close { sender, session_id } => self.close(sender, session_id).await?,
             Request::ClaimSpawn { token, pid } => self.claim(token, pid).await?,
             Request::SpawnSettings => self.spawn_settings_reply().await,
@@ -1065,9 +1103,29 @@ impl Control {
                 terminal,
                 claude,
                 codex,
+                headroom,
             } => {
-                self.save_spawn_settings(project, short_name, terminal, claude, codex)
+                self.save_spawn_settings(project, short_name, terminal, claude, codex, headroom)
                     .await?
+            }
+            Request::Status => {
+                let reply = self
+                    .ask(|reply| Event::Rpc(Box::new(Request::Status), reply))
+                    .await?;
+                match reply {
+                    Reply::Status {
+                        pid,
+                        sessions,
+                        messages,
+                        ..
+                    } => Reply::Status {
+                        pid,
+                        sessions,
+                        messages,
+                        headroom: Some(self.home_headroom().await),
+                    },
+                    other => other,
+                }
             }
             Request::Shutdown => {
                 self.events.send(Event::Shutdown).await?;
@@ -1127,6 +1185,7 @@ impl Control {
                 sessions,
                 recent_messages,
                 unavailable_hosts,
+                headroom: None,
             }
         })
     }
@@ -2621,6 +2680,7 @@ impl Bridge {
                 .collect(),
             recent_messages,
             unavailable_hosts: Vec::new(),
+            headroom: None,
         };
         Ok((reply, project))
     }
@@ -2904,6 +2964,7 @@ impl Bridge {
                     pid: std::process::id(),
                     sessions: self.live.len(),
                     messages,
+                    headroom: None,
                 })
             }
             Request::Send {

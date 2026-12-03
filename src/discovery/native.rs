@@ -682,8 +682,21 @@ mod tests {
     away (no -wal or -shm file), when a read-only open cannot start. */
     #[tokio::test]
     async fn reads_a_checkpointed_wal_database() {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct RestoreDirectory(std::path::PathBuf, std::fs::Permissions);
+        impl Drop for RestoreDirectory {
+            fn drop(&mut self) {
+                if let Err(error) = std::fs::set_permissions(&self.0, self.1.clone()) {
+                    eprintln!("Could not restore fixture directory permissions: {error}");
+                }
+            }
+        }
+
         let dir = tempfile::tempdir().unwrap();
-        let database = dir.path().join("state_5.sqlite");
+        let locked = dir.path().join("readonly");
+        std::fs::create_dir(&locked).unwrap();
+        let database = locked.join("state_5.sqlite");
         let created = std::process::Command::new("/usr/bin/sqlite3")
             .arg(&database)
             .arg("pragma journal_mode=wal; create table threads(id text); insert into threads values('a'); pragma wal_checkpoint(truncate);")
@@ -692,15 +705,23 @@ mod tests {
         assert!(created.status.success());
         // Apple's sqlite3 keeps its WAL on close; Codex's SQLite removes it.
         for side in ["state_5.sqlite-wal", "state_5.sqlite-shm"] {
-            let _ = std::fs::remove_file(dir.path().join(side));
+            let path = locked.join(side);
+            if path.exists() {
+                std::fs::remove_file(path).unwrap();
+            }
         }
+        let original = std::fs::metadata(&locked).unwrap().permissions();
+        let _restore = RestoreDirectory(locked.clone(), original);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
         let plain = sqlite_json(&database.to_string_lossy(), "SELECT id FROM threads")
             .await
             .unwrap();
         assert!(
             !plain.status.success(),
-            "the read-only open fails as in Codex's state"
+            "the read-only open fails as in Codex's state: {}",
+            String::from_utf8_lossy(&plain.stderr)
         );
+        assert!(!locked.join("state_5.sqlite-wal").exists());
         let rows = query_metadata(&database, "SELECT id FROM threads")
             .await
             .unwrap();

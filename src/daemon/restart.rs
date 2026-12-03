@@ -330,6 +330,7 @@ impl Control {
             .await?;
         let book = self.roles.lock().await.clone();
         let resume = resume_of(&target, &record)?;
+        self.observe_headroom(&target.cwd, "restart").await;
 
         // R-4: away, not ended, from now on; then the process ends.
         if let Some(waiting) = recovery.as_mut() {

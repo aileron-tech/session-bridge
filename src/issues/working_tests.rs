@@ -325,6 +325,43 @@ fn lets_a_returned_fix_exceed_the_limit_visibly() {
     assert!(check_wip(&workflow, &before, &reviewed, &plain, &roster()).is_err());
 }
 
+/* REQ-043: only an independent session or the user may return a busy developer's historical work. */
+#[test]
+fn rejects_a_self_verdict_but_allows_independent_returns() {
+    let mut workflow = queued_workflow();
+    workflow
+        .states
+        .iter_mut()
+        .find(|s| s.id.as_str() == REVIEW)
+        .unwrap()
+        .wip = false;
+    let held = issue(1, IN_PROGRESS, 1, Some(DEV));
+    let mut reviewed = issue(2, REVIEW, 2, Some(DEV));
+    reviewed
+        .assignment_history
+        .push(crate::issues::StageAssignment {
+            state: st(IN_PROGRESS),
+            session: DEV.into(),
+            role: Some("developer".into()),
+            who: Who::User,
+            at: 1,
+        });
+    let issues = project(vec![held, reviewed.clone()]);
+    let mut returned = moved(&reviewed, FIX, Some(Verdict::NotPass));
+    for who in [Who::Session(REV.into()), Who::User] {
+        returned.history.last_mut().unwrap().who = who;
+        assert_eq!(
+            check_wip(&workflow, &issues, &reviewed, &returned, &roster()),
+            Ok(())
+        );
+    }
+    returned.history.last_mut().unwrap().who = Who::Session(DEV.into());
+    assert!(matches!(
+        check_wip(&workflow, &issues, &reviewed, &returned, &roster()),
+        Err(IssueError::Wip { .. })
+    ));
+}
+
 /* REQ-060: future #27/#121 remains assigned without blocking #124/#120 or consuming current WIP. */
 #[test]
 fn future_release_assignment_does_not_block_current_review() {

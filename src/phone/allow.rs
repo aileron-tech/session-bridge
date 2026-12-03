@@ -147,6 +147,7 @@ pub fn phone_reply(reply: crate::protocol::Reply) -> crate::protocol::Reply {
             sessions,
             recent_messages,
             unavailable_hosts,
+            headroom: _,
         } => crate::protocol::Reply::Sessions {
             sessions: sessions
                 .into_iter()
@@ -160,6 +161,7 @@ pub fn phone_reply(reply: crate::protocol::Reply) -> crate::protocol::Reply {
                 .collect(),
             recent_messages,
             unavailable_hosts,
+            headroom: None,
         },
         crate::protocol::Reply::Projects { projects } => crate::protocol::Reply::Projects {
             projects: projects

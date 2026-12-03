@@ -47,7 +47,7 @@ jobs:
       - name: Messaging and peer tests
         run: cargo test --locked --test messaging --test peer_auth -- --test-threads=1
       - name: LAN discovery, pairing and admin tests
-        run: cargo test --locked --test lan --test lan_messaging --test admin_messaging --test shell_daemon --test update --test remote --test spawn --test usage --test codex_wake
+        run: cargo test --locked --test lan --test lan_messaging --test admin_messaging --test shell_daemon --test update --test remote --test spawn --test usage --test codex_wake --test headroom --test headroom_sampler --test headroom_settings
       - name: Store, page and phone tests
         run: cargo test --locked --test attachments --test channel --test editing --test issues --test phone --test phone_plain --test requirements --test trace --test workflow --test working_on --test codex_remote
   ui:
@@ -122,6 +122,95 @@ jobs:
           test ! -e "$plist"
           if launchctl print "$service" >/dev/null 2>&1; then echo "Service still loaded after uninstall"; exit 1; fi
           "$bridge" uninstall | grep -q "No background service is installed"
+  linux-install:
+    needs: platforms
+    if: needs.platforms.outputs.all_platforms == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo build --locked
+      - name: Exercise the systemd user service and update
+        shell: bash
+        run: |
+          # REQ-021: verify Linux service ownership and uninstall.
+          # REQ-022: verify Linux service stop and restart.
+          # REQ-023: verify checked update and checksum refusal.
+          set -euo pipefail
+          account=sb-ci
+          sudo useradd --create-home --home-dir '/home/sb$ci' --shell /bin/bash "$account"
+          uid=$(id -u "$account")
+          home_dir=$(getent passwd "$account" | cut -d: -f6)
+          run_dir="/run/user/$uid"
+          fixture=$(mktemp -d /tmp/sb-linux-fixture.XXXXXX)
+          sudo chown "$account:$account" "$fixture"
+          sudo chmod 755 "$fixture"
+          sudo install -d -o "$account" -g "$account" "$home_dir/stubs" "$home_dir/.codex"
+          sudo install -o "$account" -g "$account" target/debug/session-bridge "$fixture/session-bridge"
+          for name in codex claude; do
+            printf '#!/bin/sh\nexit 0\n' | sudo tee "$home_dir/stubs/$name" >/dev/null
+            sudo chmod 755 "$home_dir/stubs/$name"
+          done
+          printf '[mcp_servers.session-bridge]\ncommand = "session-bridge"\n' | sudo tee "$home_dir/.codex/config.toml" >/dev/null
+          sudo chown "$account:$account" "$home_dir/.codex/config.toml"
+          sudo loginctl enable-linger "$account"
+          sudo systemctl start "user@$uid.service"
+          run_as() { sudo -u "$account" env HOME="$home_dir" XDG_RUNTIME_DIR="$run_dir" DBUS_SESSION_BUS_ADDRESS="unix:path=$run_dir/bus" PATH="$home_dir/stubs:/usr/local/bin:/usr/bin:/bin" "$@"; }
+          cleanup() {
+            run_as "$home_dir/.local/bin/session-bridge" uninstall || true
+            sudo loginctl disable-linger "$account" || true
+          }
+          trap cleanup EXIT
+          run_as "$fixture/session-bridge" install
+          bridge="$home_dir/.local/bin/session-bridge"
+          run_as "$bridge" status
+          unit="$home_dir/.config/systemd/user/session-bridge.service"
+          run_as systemd-analyze --user verify "$unit"
+          test "$(run_as systemctl --user show session-bridge.service --property=WorkingDirectory --value)" = "$home_dir"
+          run_as systemctl --user show session-bridge.service --property=ExecStart --value | grep -F "path=$bridge"
+          service_pid() { run_as systemctl --user show session-bridge.service --property=MainPID --value; }
+          await_gone() { for i in $(seq 1 50); do if ! run_as /bin/kill -0 "$1" 2>/dev/null; then return 0; fi; sleep 0.1; done; return 1; }
+          first=$(service_pid)
+          test "$first" -gt 0
+          run_as "$bridge" stop
+          test "$(run_as systemctl --user show session-bridge.service --property=ActiveState --value)" = inactive
+          await_gone "$first"
+          run_as "$bridge" install
+          run_as "$bridge" status
+          second=$(service_pid)
+          test "$second" -gt 0 && test "$second" != "$first"
+          asset=session-bridge-x86_64-unknown-linux-gnu
+          sudo cp "$fixture/session-bridge" "$fixture/$asset"
+          printf '\nissue-175-update-fixture\n' | sudo tee -a "$fixture/$asset" >/dev/null
+          (cd "$fixture" && sha256sum "$asset" | sudo tee SHA256SUMS >/dev/null)
+          port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
+          printf '{"tag_name":"v99.0.0","assets":[{"name":"%s","browser_download_url":"http://127.0.0.1:%s/%s"},{"name":"SHA256SUMS","browser_download_url":"http://127.0.0.1:%s/SHA256SUMS"}]}\n' "$asset" "$port" "$asset" "$port" | sudo tee "$fixture/latest.json" >/dev/null
+          python3 -m http.server "$port" --bind 127.0.0.1 --directory "$fixture" >"$RUNNER_TEMP/sb-http.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" || true; cleanup' EXIT
+          for i in $(seq 1 50); do curl -fsS "http://127.0.0.1:$port/latest.json" >/dev/null && break; sleep 0.1; done
+          before=$(sha256sum "$bridge" | cut -d' ' -f1)
+          printf '%064d  %s\n' 0 "$asset" | sudo tee "$fixture/SHA256SUMS" >/dev/null
+          if run_as env SESSION_BRIDGE_RELEASES_URL="http://127.0.0.1:$port/latest.json" "$bridge" update >"$RUNNER_TEMP/sb-bad-update.log" 2>&1; then
+            echo 'Bad checksum was accepted'; exit 1
+          fi
+          grep -q 'Checksum mismatch' "$RUNNER_TEMP/sb-bad-update.log"
+          test "$(sha256sum "$bridge" | cut -d' ' -f1)" = "$before"
+          test "$(service_pid)" = "$second"
+          test "$(run_as systemctl --user show session-bridge.service --property=ActiveState --value)" = active
+          (cd "$fixture" && sha256sum "$asset" | sudo tee SHA256SUMS >/dev/null)
+          run_as env SESSION_BRIDGE_RELEASES_URL="http://127.0.0.1:$port/latest.json" "$bridge" update
+          run_as "$bridge" status
+          third=$(service_pid)
+          test "$third" -gt 0 && test "$third" != "$second"
+          await_gone "$second"
+          test "$(sha256sum "$bridge" | cut -d' ' -f1)" = "$(sha256sum "$fixture/$asset" | cut -d' ' -f1)"
+          test "$(sha256sum "$bridge" | cut -d' ' -f1)" != "$before"
+          run_as "$bridge" uninstall
+          await_gone "$third"
+          test "$(run_as systemctl --user show session-bridge.service --property=ActiveState --value)" = inactive
+          test ! -e "$home_dir/.config/systemd/user/session-bridge.service"
+          run_as "$bridge" uninstall | grep -q 'No background service is installed'
   windows-install:
     needs: platforms
     if: needs.platforms.outputs.all_platforms == 'true'

@@ -18,6 +18,45 @@ async function openRun(ctx: Ctx, { imported = true } = {}) {
 export const run: Domain = {
   name: "run",
   actions: {
+    /* REQ-028: The Run tab shows resource observation and saves thresholds. */
+    headroom: async (ctx) => {
+      await ctx.pageOk({ method: "import_aliases" });
+      const previous = await ctx.pageOk({ method: "spawn_settings" });
+      try {
+        await ctx.step("save thresholds and observe a shortfall", async () => {
+          await openRun(ctx, { imported: false });
+          await ctx.page.visible("#run-headroom-current");
+          await ctx.page.type("#run-headroom-load", "1.25");
+          await ctx.page.type("#run-headroom-cpu", "80");
+          await ctx.page.type("#run-headroom-memory", "3");
+          await ctx.page.type("#run-headroom-disk", "1000000");
+          await ctx.page.click("#run-save");
+          await ctx.page.textContains("#run-note", "Saved.");
+          await ctx.page.textContains("#run-headroom-current", "Observation only");
+          const saved = await ctx.pageOk({ method: "spawn_settings" });
+          ctx.expect(saved.headroom.load_percent === 125 && saved.headroom.cpu_percent === 80 && saved.headroom.memory_available === 3 * 1024 ** 3 && saved.headroom.disk_free === 1000000 * 1024 ** 3, "resource thresholds did not persist");
+          ctx.expect(JSON.stringify(saved.claude) === JSON.stringify(previous.claude) && JSON.stringify(saved.codex) === JSON.stringify(previous.codex), "native Run settings changed");
+        });
+        const card = await ctx.step("preview the project observation", async () => {
+          const project = ctx.uid("headroom");
+          const session = await ctx.bridge.addClaude(ctx.uid("existing"), project);
+          await ctx.open("projects");
+          await ctx.nav("projects", `project:${project}`);
+          const card = `article.project[data-project="${project}"]`;
+          await ctx.page.visible(card);
+          await ctx.page.select(`${card} [data-field="role"]`, "qa");
+          await ctx.page.textContains(`${card} [data-qa="project-headroom"]`, "Observation only");
+          await ctx.page.textContains(`${card} [data-qa="project-headroom"]`, session.cwd);
+          return card;
+        });
+        await ctx.step("start despite the observed shortfall", async () => {
+          await ctx.page.click(`${card} [data-qa="project-start"]`);
+          await ctx.page.textContains("#projects-note", "Starting");
+        });
+      } finally {
+        await ctx.pageOk({ method: "save_spawn_settings", headroom: previous.headroom });
+      }
+    },
     /* REQ-028: The Run form saves the agterm choice and keeps it after reload. */
     terminal: async (ctx) => {
       await ctx.pageOk({ method: "import_aliases" });

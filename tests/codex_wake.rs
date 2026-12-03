@@ -2043,7 +2043,7 @@ const TERMINAL: &str = "#!/bin/sh\ntitle=$1; shift\ncase \"$title\" in *-hold-*)
 /// otherwise stays alive under its arguments (`resume ... <thread>`).
 const RESUMING: &str = "#!/bin/sh\nif [ \"$1\" = queue ]; then echo \"$@\" >> \"$SB_TEST_LOGS/queue\"; echo \"Queued message q-1 for thread $3.\"; exit 0; fi\nwhile :; do sleep 1; done\n";
 
-/* REQ-049: #82 S6 (B-4, root's decision): the user restarts a Codex
+/* REQ-049, REQ-028: #82 S6 (B-4, root's decision): the user restarts a Codex
 session of the app server: the preview names its own client's pid, the
 restart ends that client (not the app server), and the session is back once
 a new client resumed the same thread and claimed it. A restart whose new
@@ -2054,6 +2054,16 @@ a turn in its thread. */
 #[tokio::test]
 async fn restart_ends_a_codex_client_and_waits_for_the_new_one() {
     let mut node = Node::new("rt", None);
+    let daemon_log = node.home.path().join("headroom-daemon.log");
+    #[cfg(debug_assertions)]
+    {
+        let fixture = node.home.path().join("headroom.json");
+        fs::write(&fixture, r#"{"unknown":"recovery fixture unavailable"}"#).unwrap();
+        node.env.push((
+            "SESSION_BRIDGE_TEST_HEADROOM".into(),
+            fixture.display().to_string(),
+        ));
+    }
     let codex_home = node.home.path().join(".codex");
     let tools = node.home.path().join("tools");
     let logs = node.home.path().join("logs");
@@ -2120,7 +2130,7 @@ async fn restart_ends_a_codex_client_and_waits_for_the_new_one() {
             .to_string(),
     )
     .unwrap();
-    node.start().await;
+    node.start_logged(&daemon_log).await;
     let page = AdminPage::open(&node).await;
     /* REQ-049: Issue #143: QA is a preset; edit its current version. */
     let roles = page.ok(json!({"method": "roles"})).await;
@@ -2411,6 +2421,11 @@ async fn restart_ends_a_codex_client_and_waits_for_the_new_one() {
     .await;
     let first_launch = fs::read_to_string(logs.join("held")).unwrap();
     fs::write(logs.join("allow-held"), "").unwrap();
+    #[cfg(debug_assertions)]
+    let before_recovery = fs::read_to_string(&daemon_log)
+        .unwrap()
+        .matches("would refuse restart")
+        .count();
     page.ok(json!({"method": "user_restart", "session_id": lost_id, "pid": 0, "role": "hold"}))
         .await;
     let recovered = common::eventually("the lost client claimed again", async || {
@@ -2419,6 +2434,15 @@ async fn restart_ends_a_codex_client_and_waits_for_the_new_one() {
         (pid != lost_pid).then_some(pid)
     })
     .await;
+    #[cfg(debug_assertions)]
+    {
+        let observed = fs::read_to_string(&daemon_log).unwrap();
+        assert!(
+            observed.matches("would refuse restart").count() > before_recovery
+                && observed.contains("recovery fixture unavailable"),
+            "{observed}"
+        );
+    }
     common::eventually("the pending message is queued", async || {
         (state_of(&page, &id).await == "queued").then_some(())
     })

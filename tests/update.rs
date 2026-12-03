@@ -14,6 +14,7 @@ fn asset() -> &'static str {
         ("macos", "aarch64") => "session-bridge-aarch64-apple-darwin",
         ("macos", "x86_64") => "session-bridge-x86_64-apple-darwin",
         ("windows", "x86_64") => "session-bridge-x86_64-pc-windows-msvc.exe",
+        ("linux", "x86_64") => "session-bridge-x86_64-unknown-linux-gnu",
         other => panic!("no release asset for {other:?}"),
     }
 }

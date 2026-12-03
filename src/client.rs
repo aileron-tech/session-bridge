@@ -112,6 +112,7 @@ mod start_tests {
             supervised: false,
             tray: false,
             releases: String::new(),
+            releases_override: true,
             crontab: String::new(),
             ssh: String::new(),
             terminal: None,

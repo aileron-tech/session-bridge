@@ -74,6 +74,8 @@ async fn launch(config: &Config, token: uuid::Uuid) -> Result<()> {
     session_bridge::spawn::process::become_agent(&program, &argv, &cwd, &name)
 }
 fn config(home: &Path) -> Result<Config> {
+    let (releases, releases_override) =
+        session_bridge::update::release_source(env::var("SESSION_BRIDGE_RELEASES_URL").ok());
     // A bridge run from a shell may use a state directory of its own, beside
     // the installed service (REQ-021).
     let custom = env::var_os("SESSION_BRIDGE_STATE").map(PathBuf::from);
@@ -107,8 +109,8 @@ fn config(home: &Path) -> Result<Config> {
         },
         notify: env::var("SESSION_BRIDGE_NOTIFY").map_or(true, |v| v != "0"),
         tray: env::var("SESSION_BRIDGE_TRAY").is_ok_and(|v| v == "1"),
-        releases: env::var("SESSION_BRIDGE_RELEASES_URL")
-            .unwrap_or_else(|_| session_bridge::update::fetch::LATEST.into()),
+        releases,
+        releases_override,
         crontab: env::var("SESSION_BRIDGE_CRONTAB").unwrap_or_else(|_| "crontab".into()),
         ssh: env::var("SESSION_BRIDGE_SSH").unwrap_or_else(|_| "ssh".into()),
         terminal: env::var("SESSION_BRIDGE_TERMINAL").ok(),

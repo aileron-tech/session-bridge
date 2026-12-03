@@ -1140,7 +1140,15 @@ function effortOptions(select, agent, defaultLabel) {
 // preselected and named "role default", else "agent default", in the option
 // text and placeholder; `command` shows what the bridge would run. Returns
 // `sync(roleChanged)`, which refills them for the current role.
-function startChoice({ role, agent, model, effort, command, hint, problem }) {
+function describeHeadroom(reading) {
+  if (!reading) return "Resources unavailable.";
+  if (reading.unknown) return `Headroom unknown: ${reading.unknown}`;
+  const cpu = reading.load == null ? `CPU ${reading.cpu_percent}% over ${reading.window_secs}s` : `Load ${reading.load.toFixed(2)} on ${reading.cores} cores`;
+  const values = `${cpu}; memory ${(reading.memory_available / 1024 ** 3).toFixed(2)} GiB available; disk ${(reading.disk_free / 1024 ** 3).toFixed(2)} GiB free (${reading.disk_path}).`;
+  return reading.passes ? values : `${values} Observation only; a future check would refuse: ${reading.shortfalls.join("; ")}`;
+}
+
+function startChoice({ role, agent, model, effort, command, observation, hint, problem, project }) {
   let timer = null;
   let asked = 0;
   const preview = () => {
@@ -1149,18 +1157,21 @@ function startChoice({ role, agent, model, effort, command, hint, problem }) {
       const ask = ++asked;
       if (!role.value) {
         command.textContent = "";
+        observation.textContent = "";
         return;
       }
       try {
-        const reply = await call({ method: "spawn_preview", role: role.value, agent: agent.value, model: model.value.trim() || null, effort: effort.value || null });
+        const reply = await call({ method: "spawn_preview", role: role.value, project: project(), agent: agent.value, model: model.value.trim() || null, effort: effort.value || null });
         if (ask !== asked) return;
         command.textContent = reply.command;
+        observation.textContent = describeHeadroom(reply.headroom);
         problem.textContent = "";
         model.removeAttribute("aria-invalid");
       } catch (error) {
         if (ask !== asked) return;
         // The reason, said once (role=status); the command line stays quiet.
         command.textContent = "";
+        observation.textContent = "";
         problem.textContent = error.message;
         if (/model/i.test(error.message)) model.setAttribute("aria-invalid", "true");
       }
@@ -2044,12 +2055,15 @@ function renderProjects() {
     effortLabel.append(effort);
     const command = element("p", "run-agent__preview project__command");
     command.dataset.qa = "project-command";
+    const observation = element("p", "schedule-form__hint project__command");
+    observation.dataset.qa = "project-headroom";
+    observation.setAttribute("role", "status");
     const problem = element("p", "field__problem project__command");
     problem.dataset.qa = "project-problem";
     problem.setAttribute("role", "status");
     // What will run, read before Start.
-    form.append(agentLabel, roleLabel, modelLabel, effortLabel, noteLabel, command, problem, start);
-    const choice = startChoice({ role: roleSelect, agent, model, effort, command, hint: modelHint, problem });
+    form.append(agentLabel, roleLabel, modelLabel, effortLabel, noteLabel, command, observation, problem, start);
+    const choice = startChoice({ role: roleSelect, agent, model, effort, command, observation, hint: modelHint, problem, project: () => project.dir });
     choice.sync(true);
     // The command is asked for once the user turns to this form.
     form.addEventListener("focusin", () => { if (!command.textContent) choice.preview(); });
@@ -2493,7 +2507,7 @@ document.addEventListener("DOMContentLoaded", () => {
   $("spawn-open").addEventListener("click", openSpawnForm);
   $("spawn-cancel").addEventListener("click", () => { $("spawn-form").hidden = true; });
   $("spawn-form").addEventListener("submit", startSession);
-  channelChoice = startChoice({ role: $("spawn-role"), agent: $("spawn-agent"), model: $("spawn-model"), effort: $("spawn-effort"), command: $("spawn-command"), hint: $("spawn-model-hint"), problem: $("spawn-problem") });
+  channelChoice = startChoice({ role: $("spawn-role"), agent: $("spawn-agent"), model: $("spawn-model"), effort: $("spawn-effort"), command: $("spawn-command"), observation: $("spawn-headroom"), hint: $("spawn-model-hint"), problem: $("spawn-problem"), project: () => selected?.project ?? null });
   for (const id of ["spawn-role", "spawn-short"]) $(id).addEventListener("input", renderSpawnPreview);
   $("close-session").addEventListener("click", closeSession);
   $("composer-kickoff").addEventListener("click", () => insertShortcut(KICKOFF));
@@ -2553,6 +2567,7 @@ let runEditing = false;
 // The form takes input only once the saved settings are in it: a field
 // typed in before would keep a default, and Save would write it.
 let runLoaded = false;
+let runHeadroom = null;
 
 function setRunEnabled(enabled) {
   for (const control of $("run-form").elements) control.disabled = !enabled;
@@ -2584,7 +2599,15 @@ function renderRun() {
       $(`run-${agent}-flags`).value = spawnSettings[agent]?.flags ?? "";
     }
     $("run-codex-remote").checked = spawnSettings.codex?.remote ?? true;
+    const limits = spawnSettings.headroom;
+    if (limits) {
+      $("run-headroom-load").value = limits.load_percent / 100;
+      $("run-headroom-cpu").value = limits.cpu_percent;
+      $("run-headroom-memory").value = limits.memory_available / 1024 ** 3;
+      $("run-headroom-disk").value = limits.disk_free / 1024 ** 3;
+    }
   }
+  $("run-headroom-current").textContent = runHeadroom ? describeHeadroom(runHeadroom) : "Checking resources...";
   renderRunRemote();
   for (const agent of ["claude", "codex"]) {
     $(`run-${agent}-preview`).textContent = spawnSettings.preview?.[agent] ?? "";
@@ -2599,6 +2622,7 @@ let autoImportTried = false;
 async function refreshRun() {
   try {
     spawnSettings = await call({ method: "spawn_settings" });
+    runHeadroom = (await call({ method: "status" })).headroom;
     renderRun();
     if (!runLoaded) {
       runLoaded = true;
@@ -2635,7 +2659,9 @@ async function saveRun(event) {
       terminal: $("run-terminal").value,
       claude: { approvals: $("run-claude-approvals").value, flags: $("run-claude-flags").value.trim() },
       codex: { approvals: $("run-codex-approvals").value, flags: $("run-codex-flags").value.trim(), remote: $("run-codex-remote").checked },
+      headroom: { load_percent: Math.round(Number($("run-headroom-load").value) * 100), cpu_percent: Number($("run-headroom-cpu").value), memory_available: Math.round(Number($("run-headroom-memory").value) * 1024 ** 3), disk_free: Math.round(Number($("run-headroom-disk").value) * 1024 ** 3) },
     });
+    runHeadroom = (await call({ method: "status" })).headroom;
     runEditing = false;
     renderRun();
     runNote("Saved. Sessions you start from now on run this way.", false);
@@ -2838,6 +2864,7 @@ function renderRunNav() {
     { items: [{ key: "all", label: "All settings", pane: "all-panes" }] },
     { heading: "Settings", items: [
       { key: "terminal", label: "Terminal app", sub: terminal, pane: "terminal" },
+      { key: "resources", label: "Resources", pane: "resources" },
       { key: "claude", label: "Claude", sub: approvalsLabel("claude"), pane: "claude" },
       { key: "codex", label: "Codex", sub: approvalsLabel("codex"), pane: "codex" },
     ] },
