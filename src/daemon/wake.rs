@@ -28,6 +28,12 @@ const SWEEP: Duration = Duration::from_secs(30);
 /// Why the bridge removed an older queued copy of a scheduled post.
 const SUPERSEDED: &str = "superseded by the newer post of the same schedule";
 
+fn unconfirmed() -> crate::domain::Delivery {
+    crate::domain::Delivery::Uncertain {
+        reason: "Codex did not provide a receipt; inspect the session before retrying".into(),
+    }
+}
+
 /// A bridge message that Codex queued and has not run yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct QueuedPost {
@@ -42,6 +48,9 @@ pub(super) struct QueuedPost {
     /// the bridge recorded one, and the queue store it went into.
     pub codex_item: Option<String>,
     pub codex_store: Option<u32>,
+    pub queued: bool,
+    pub attempt: Option<crate::store::CodexAttempt>,
+    pub attempt_unreadable: bool,
 }
 
 /// One thread's queued bridge messages: the user's own (id, created at),
@@ -51,16 +60,22 @@ type Watched = (Vec<(Uuid, u64)>, Vec<Post>);
 /// A watched message, its recorded queue item and that item's store.
 pub(super) type Post = (Uuid, Option<String>, Option<u32>);
 
-/// The bridge messages (`posts`, one thread's, with the queue item and
-/// store the bridge recorded for each) that Codex took into the session
-/// (REQ-032), from one successful read of its queue (`read`):
-/// - a post whose recorded item is not in the store it was added to: Codex
-///   took it, also when no read ever saw it there (Codex takes input within
-///   a second, #64; REQ-032 A-1 C-1). An item with no recorded store (queued
-///   before stores were recorded) counts only when the read store is the
-///   only one;
-/// - a post without a recorded item: only one seen in the queue before
-///   (`seen`) and gone now; absence alone proves nothing for it.
+fn can_start(from_user: bool, attempt_unreadable: bool) -> bool {
+    from_user && !attempt_unreadable
+}
+
+fn attempt_targets(
+    attempt: &crate::store::CodexAttempt,
+    thread: Uuid,
+    socket: &std::path::Path,
+) -> bool {
+    attempt.thread == thread && attempt.socket.as_path() == socket
+}
+
+/// Identifies watched items absent from a successful queue read. Absence
+/// does not prove delivery: the caller records it as uncertain until native
+/// history confirms the exact input. A recorded store limits where an item
+/// can be considered absent; an item with no recorded id must be seen first.
 ///
 /// Each answer names the queued item that left, so an outcome applies only
 /// while that item is still the message's own (REQ-046: an edited message
@@ -110,7 +125,10 @@ pub(super) fn taken(
 /// Posts the user typed, and agents' posts, are never collapsed.
 fn superseded(posts: &[QueuedPost]) -> BTreeSet<Uuid> {
     let mut newest: BTreeMap<(Uuid, &str), (u64, Uuid)> = BTreeMap::new();
-    for post in posts.iter().filter(|p| p.from_user && p.scheduled) {
+    for post in posts
+        .iter()
+        .filter(|p| p.queued && p.from_user && p.scheduled && !p.attempt_unreadable)
+    {
         let key = (post.thread, post.text.as_str());
         let candidate = (post.created_at, post.message_id);
         if newest.get(&key).is_none_or(|kept| candidate > *kept) {
@@ -119,7 +137,7 @@ fn superseded(posts: &[QueuedPost]) -> BTreeSet<Uuid> {
     }
     posts
         .iter()
-        .filter(|p| p.from_user && p.scheduled)
+        .filter(|p| p.queued && p.from_user && p.scheduled && !p.attempt_unreadable)
         .filter(|p| {
             newest.get(&(p.thread, p.text.as_str())).map(|(_, id)| *id) != Some(p.message_id)
         })
@@ -132,45 +150,105 @@ const READERS: usize = 4;
 
 /// A queue item handed to a running turn. `Tried`: the hand-over was sent
 /// and its outcome is unknown, so nothing more happens to it (never sent
-/// again, never removed). `Accepted`: the turn took it; only its removal from
-/// Codex's queue is retried until it is gone.
+/// again, never removed). `Accepted`: Codex acknowledged the handover or a
+/// matching receipt was found; only queue removal is retried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Handed {
     Tried,
     Accepted,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct HandedOver {
     pub thread: Uuid,
     pub state: Handed,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<Uuid>,
 }
 /// Handed-over items by queued id, kept in `steered.json`.
 type Steered = BTreeMap<String, HandedOver>;
 
+fn load_steered(path: &std::path::Path) -> anyhow::Result<Steered> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => crate::store::read_json(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Steered::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn record_handover(
+    path: &std::path::Path,
+    steered: &mut Steered,
+    item: &str,
+    thread: Uuid,
+    text: &str,
+    client: Option<Uuid>,
+) -> anyhow::Result<()> {
+    steered.insert(
+        item.to_owned(),
+        HandedOver {
+            thread,
+            state: Handed::Tried,
+            text: Some(text.to_owned()),
+            client,
+        },
+    );
+    crate::store::write_json(path, steered)
+}
+
+fn cleanup_matches(handed: &HandedOver, queued_text: &str) -> bool {
+    handed.text.as_deref() == Some(queued_text)
+}
+
+fn mark_received(
+    steered: &mut Steered,
+    item: &str,
+    thread: Uuid,
+    client: Uuid,
+    text: &str,
+) -> bool {
+    match steered.get_mut(item) {
+        Some(handed)
+            if handed.thread == thread
+                && handed.state == Handed::Tried
+                && handed.client == Some(client)
+                && handed.text.as_deref() == Some(text) =>
+        {
+            handed.state = Handed::Accepted;
+            true
+        }
+        _ => false,
+    }
+}
+
 impl Control {
     pub(super) async fn wake_codex_queues(self) {
-        // Bridge messages seen in a Codex queue, to tell when Codex took them.
+        // Bridge messages seen in a Codex queue, to detect later absence.
         let mut seen = BTreeSet::new();
         let mut interval = tokio::time::interval(SWEEP);
-        let mut steered: Steered = if self.steered_file.exists() {
-            match crate::store::read_json(&self.steered_file) {
-                Ok(saved) => saved,
+        let (mut steered, steering_enabled): (Steered, bool) =
+            match load_steered(&self.steered_file) {
+                Ok(saved) => (saved, true),
                 Err(e) => {
-                    eprintln!("Ignoring unreadable {}: {e:#}", self.steered_file.display());
-                    Steered::new()
+                    eprintln!(
+                        "Disabling Codex handovers: cannot inspect {}: {e}",
+                        self.steered_file.display()
+                    );
+                    (Steered::new(), false)
                 }
-            }
-        } else {
-            Steered::new()
-        };
+            };
         // The last failure to read what Codex threads wait for, logged once.
         let mut unreadable = None;
         interval.tick().await;
         loop {
             interval.tick().await;
             self.sweep_codex_waiting(&mut unreadable).await;
-            if let Err(e) = self.sweep_codex_queues(&mut steered, &mut seen).await {
+            if let Err(e) = self
+                .sweep_codex_queues(&mut steered, &mut seen, steering_enabled)
+                .await
+            {
                 eprintln!("Codex queue check failed: {e:#}");
             }
         }
@@ -223,18 +301,71 @@ impl Control {
         }
     }
 
-    fn save_steered(&self, steered: &Steered) {
-        if let Err(e) = crate::store::write_json(&self.steered_file, steered) {
-            eprintln!("Cannot save {}: {e:#}", self.steered_file.display());
-        }
+    fn save_steered(&self, steered: &Steered) -> anyhow::Result<()> {
+        crate::store::write_json(&self.steered_file, steered)
     }
 
     async fn sweep_codex_queues(
         &self,
         steered: &mut Steered,
         seen: &mut BTreeSet<(Uuid, String)>,
+        steering_enabled: bool,
     ) -> anyhow::Result<()> {
         let posts = self.ask(Event::QueuedCodexPosts).await?;
+        let socket = codex_wake::control_socket(&self.codex_home);
+        for post in &posts {
+            let Some(attempt) = &post.attempt else {
+                continue;
+            };
+            if !attempt.tracked || !attempt_targets(attempt, post.thread, &socket) {
+                continue;
+            }
+            let found = match &attempt.receipt {
+                Some(receipt) => Some((receipt.turn.clone(), receipt.item.clone())),
+                None => match codex_wake::receipt(
+                    &socket,
+                    &attempt.thread,
+                    &attempt.client_id,
+                    &attempt.text,
+                )
+                .await
+                {
+                    Ok(found) => found,
+                    Err(e) => {
+                        eprintln!(
+                            "Cannot reconcile Codex receipt for {}: {e:#}",
+                            post.message_id
+                        );
+                        None
+                    }
+                },
+            };
+            if let Some((turn, native_item)) = found {
+                let confirmed = self
+                    .ask(|reply| Event::CodexReceipt {
+                        message: post.message_id,
+                        client: attempt.client_id,
+                        thread: attempt.thread,
+                        queued_item: post.codex_item.clone(),
+                        receipt: crate::store::CodexReceipt {
+                            turn,
+                            item: native_item,
+                        },
+                        reply,
+                    })
+                    .await?;
+                if confirmed
+                    && let Some(item) = &post.codex_item
+                    && mark_received(steered, item, post.thread, attempt.client_id, &attempt.text)
+                    && let Err(e) = self.save_steered(steered)
+                {
+                    eprintln!("Cannot record confirmed Codex handover: {e:#}");
+                    if let Some(handed) = steered.get_mut(item) {
+                        handed.state = Handed::Tried;
+                    }
+                }
+            }
+        }
         let stale = superseded(&posts);
         let live: Vec<Uuid> = self
             .live
@@ -244,17 +375,27 @@ impl Control {
             .filter_map(|s| crate::domain::SessionId::parse(&s.session_id).ok())
             .map(|id| id.id)
             .collect();
-        // Every queued bridge message of a live thread is watched (to mark it
-        // delivered once Codex takes it); the user's own may also be started.
+        // Every queued message of a live thread is watched for absence;
+        // the user's own may also be started.
         let mut watched: BTreeMap<Uuid, Watched> = BTreeMap::new();
-        for post in posts.iter().filter(|p| live.contains(&p.thread)) {
+        for post in posts
+            .iter()
+            .filter(|p| p.queued && live.contains(&p.thread))
+        {
             let entry = watched.entry(post.thread).or_default();
             entry
                 .1
                 .push((post.message_id, post.codex_item.clone(), post.codex_store));
-            if post.from_user {
+            if can_start(post.from_user, post.attempt_unreadable) {
                 entry.0.push((post.message_id, post.created_at));
             }
+        }
+        // Continue cleanup even when a native receipt already marked the message delivered.
+        for handed in steered
+            .values()
+            .filter(|h| h.state == Handed::Accepted && live.contains(&h.thread))
+        {
+            watched.entry(handed.thread).or_default();
         }
         let readers = Arc::new(tokio::sync::Semaphore::new(READERS));
         let mut reads = tokio::task::JoinSet::new();
@@ -277,21 +418,25 @@ impl Control {
                     outcomes.extend(
                         taken(&all, seen, &read)
                             .into_iter()
-                            .map(|(id, item)| (id, Some(item), crate::domain::Delivery::Delivered)),
+                            .map(|(id, item)| (id, Some(item), unconfirmed())),
                     );
                     let queued = read.items;
-                    // Items Codex no longer holds need no record.
-                    steered
-                        .retain(|id, h| h.thread != thread || queued.iter().any(|q| q.id == *id));
                     let mut remove = Vec::new();
                     let mut current = Vec::new();
                     for item in queued {
-                        if item.message_id.is_some_and(|id| stale.contains(&id)) {
-                            remove.push((item, SUPERSEDED));
-                        } else if let Some(handed) = steered.get(&item.id) {
+                        if let Some(handed) = steered.get(&item.id) {
                             if handed.state == Handed::Accepted {
-                                remove.push((item, "already handed to the running turn"));
+                                if handed.thread == thread && cleanup_matches(handed, &item.text) {
+                                    remove.push((item, "already handed to the running turn"));
+                                } else {
+                                    eprintln!(
+                                        "Cannot safely remove queued post {} from Codex thread {thread}: its input is unknown or changed",
+                                        item.id
+                                    );
+                                }
                             }
+                        } else if item.message_id.is_some_and(|id| stale.contains(&id)) {
+                            remove.push((item, SUPERSEDED));
                         } else {
                             current.push(item);
                         }
@@ -299,7 +444,8 @@ impl Control {
                     if !remove.is_empty() {
                         removals.push((thread, remove));
                     }
-                    if let Some((item, at)) = first_of_ours(&current, &messages) {
+                    if steering_enabled && let Some((item, at)) = first_of_ours(&current, &messages)
+                    {
                         found.push((thread, item.clone(), at));
                     }
                 }
@@ -317,19 +463,87 @@ impl Control {
 
         let socket = codex_wake::control_socket(&self.codex_home);
         for (thread, items) in removals {
+            let mut reserved = Vec::new();
+            let mut authorized = Vec::new();
+            for (item, why) in items {
+                let Some(message) = item.message_id else {
+                    continue;
+                };
+                let client = if why == SUPERSEDED {
+                    posts
+                        .iter()
+                        .find(|post| post.message_id == message)
+                        .and_then(|post| post.attempt.as_ref())
+                        .map(|attempt| attempt.client_id)
+                } else {
+                    steered.get(&item.id).and_then(|handed| handed.client)
+                };
+                let allowed = match self
+                    .ask(|reply| Event::CodexCleanup {
+                        message,
+                        thread,
+                        item: item.id.clone(),
+                        client,
+                        reply,
+                    })
+                    .await
+                {
+                    Ok(allowed) => allowed,
+                    Err(error) => {
+                        for message_id in reserved {
+                            if self
+                                .events
+                                .send(Event::Removing {
+                                    message_id,
+                                    on: false,
+                                })
+                                .await
+                                .is_err()
+                            {
+                                eprintln!("Codex cleanup stopped before releasing its reservation");
+                            }
+                        }
+                        return Err(error);
+                    }
+                };
+                if allowed {
+                    reserved.push(message);
+                    authorized.push((item, why));
+                }
+            }
+            let items = authorized;
+            if items.is_empty() {
+                continue;
+            }
             let ids: Vec<String> = items.iter().map(|(item, _)| item.id.clone()).collect();
-            match codex_wake::delete(&socket, &thread, &ids).await {
+            let answers = codex_wake::delete(&socket, &thread, &ids).await;
+            for message_id in reserved {
+                if self
+                    .events
+                    .send(Event::Removing {
+                        message_id,
+                        on: false,
+                    })
+                    .await
+                    .is_err()
+                {
+                    eprintln!("Codex cleanup stopped before releasing its reservation");
+                }
+            }
+            match answers {
                 Ok(answers) => {
                     for ((item, why), answer) in items.iter().zip(answers) {
                         match answer {
                             Ok(()) => {
-                                steered.remove(&item.id);
+                                if *why != SUPERSEDED {
+                                    steered.remove(&item.id);
+                                }
                                 eprintln!(
                                     "Removed queued post {} from Codex thread {thread}: {why}",
                                     item.id
                                 );
-                                // A dropped copy was never delivered; a copy the
-                                // turn already took was.
+                                // Deletion proves a superseded copy was refused;
+                                // an acknowledged handover still needs a receipt.
                                 if let Some(id) = item.message_id {
                                     seen.remove(&(id, item.id.clone()));
                                     outcomes.push((
@@ -340,7 +554,7 @@ impl Control {
                                                 reason: SUPERSEDED.into(),
                                             }
                                         } else {
-                                            crate::domain::Delivery::Delivered
+                                            unconfirmed()
                                         },
                                     ));
                                 }
@@ -365,7 +579,7 @@ impl Control {
             eprintln!("Codex queue check stopped before recording outcomes");
         }
         if *steered != before {
-            self.save_steered(steered);
+            self.save_steered(steered)?;
         }
         let at_now = now()?;
         for (thread, item, at) in found {
@@ -377,19 +591,39 @@ impl Control {
                     if codex_wake::steer_due(
                         &why,
                         at_now.saturating_sub(at),
-                        steered.contains_key(&item.id),
+                        !steering_enabled || steered.contains_key(&item.id),
                     ) =>
                 {
-                    // Recorded before it is sent: an uncertain hand-over is never sent again.
-                    steered.insert(
-                        item.id.clone(),
-                        HandedOver {
-                            thread,
-                            state: Handed::Tried,
-                        },
-                    );
-                    self.save_steered(steered);
-                    match codex_wake::steer(&socket, &thread, &item.id, &item.text).await {
+                    let attempt = item
+                        .message_id
+                        .and_then(|id| posts.iter().find(|p| p.message_id == id))
+                        .and_then(|p| p.attempt.as_ref());
+                    if attempt.is_some_and(|a| {
+                        !attempt_targets(a, thread, &socket) || a.text != item.text
+                    }) {
+                        eprintln!(
+                            "Codex queued input does not match the recorded attempt; not handing it over"
+                        );
+                        continue;
+                    }
+                    let client = attempt.filter(|a| a.tracked).map(|a| &a.client_id);
+                    // Persist the handover and its exact attempt before sending.
+                    if let Err(e) = record_handover(
+                        &self.steered_file,
+                        steered,
+                        &item.id,
+                        thread,
+                        &item.text,
+                        attempt.map(|attempt| attempt.client_id),
+                    ) {
+                        eprintln!("Cannot record Codex handover; not sending it: {e:#}");
+                        continue;
+                    }
+                    match codex_wake::steer_with_client(
+                        &socket, &thread, &item.id, &item.text, client,
+                    )
+                    .await
+                    {
                         Ok(Steer::Steered { deleted }) => {
                             eprintln!(
                                 "Handed the user's post to the running turn of Codex thread {thread}"
@@ -402,13 +636,10 @@ impl Control {
                                     eprintln!(
                                         "Codex thread {thread} keeps the handed-over post queued; removing it again later: {why}"
                                     );
-                                    steered.insert(
-                                        item.id.clone(),
-                                        HandedOver {
-                                            thread,
-                                            state: Handed::Accepted,
-                                        },
-                                    );
+                                    // The acknowledgement authorizes cleanup, not delivery.
+                                    if let Some(handed) = steered.get_mut(&item.id) {
+                                        handed.state = Handed::Accepted;
+                                    }
                                 }
                             }
                         }
@@ -429,7 +660,9 @@ impl Control {
                             "Handing the post to Codex thread {thread} ended uncertain; it is not sent again: {e:#}"
                         ),
                     }
-                    self.save_steered(steered);
+                    if let Err(e) = self.save_steered(steered) {
+                        eprintln!("Cannot record Codex handover result: {e:#}");
+                    }
                 }
                 Ok(Answer::Refused(why)) => {
                     eprintln!("Codex thread {thread} keeps its queue: {why}")
@@ -473,6 +706,124 @@ mod tests {
             only_store: true,
             items: items.to_vec(),
         }
+    }
+
+    /* REQ-004, REQ-032: A missing queue item alone is not a native input receipt. */
+    #[test]
+    fn a_missing_queue_item_is_not_proof_of_delivery() {
+        let id = Uuid::new_v4();
+        let posts = [(id, Some("q1".to_owned()), Some(1))];
+        let mut seen = BTreeSet::new();
+        let gone = taken(&posts, &mut seen, &read(&[]));
+        assert_eq!(gone.len(), 1);
+        assert!(matches!(
+            unconfirmed(),
+            crate::domain::Delivery::Uncertain { .. }
+        ));
+    }
+
+    /* REQ-004, REQ-032: An unreadable handover journal never means no attempts. */
+    #[test]
+    fn unreadable_handover_journal_stops_automatic_handover() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("steered.json");
+        std::fs::write(&path, b"broken").unwrap();
+        assert!(load_steered(&path).is_err());
+    }
+
+    /* REQ-004, REQ-032: No handover may be sent without durable intent. */
+    #[test]
+    fn failed_handover_intent_is_not_authorized() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing").join("steered.json");
+        let mut steered = Steered::new();
+        assert!(record_handover(&path, &mut steered, "q1", Uuid::new_v4(), "input", None).is_err());
+    }
+
+    /* REQ-004, REQ-032: A native receipt turns an uncertain steer into cleanup. */
+    #[test]
+    fn receipt_enables_cleanup_only_for_the_recorded_thread() {
+        let thread = Uuid::new_v4();
+        let client = Uuid::new_v4();
+        let mut steered = Steered::from([(
+            "q1".into(),
+            HandedOver {
+                thread,
+                state: Handed::Tried,
+                text: Some("input".into()),
+                client: Some(client),
+            },
+        )]);
+        assert!(!mark_received(
+            &mut steered,
+            "q1",
+            Uuid::new_v4(),
+            client,
+            "input"
+        ));
+        assert_eq!(steered["q1"].state, Handed::Tried);
+        // A -> B -> A can reuse text and queue ID, but never the attempt ID.
+        assert!(!mark_received(
+            &mut steered,
+            "q1",
+            thread,
+            Uuid::new_v4(),
+            "input"
+        ));
+        assert!(!mark_received(&mut steered, "q1", thread, client, "edited"));
+        assert_eq!(steered["q1"].state, Handed::Tried);
+        assert!(mark_received(&mut steered, "q1", thread, client, "input"));
+        assert_eq!(steered["q1"].state, Handed::Accepted);
+    }
+
+    /* REQ-004, REQ-032: Unknown attempt state does not authorize an automatic start. */
+    #[test]
+    fn unreadable_attempt_prevents_automatic_start() {
+        assert!(!can_start(true, true));
+        assert!(can_start(true, false));
+        assert!(!can_start(false, false));
+    }
+
+    /* REQ-004, REQ-032: A native receipt is bound to the recorded endpoint and thread. */
+    #[test]
+    fn attempt_matches_only_its_native_target() {
+        let thread = Uuid::new_v4();
+        let socket = std::path::PathBuf::from("/tmp/native.sock");
+        let attempt = crate::store::CodexAttempt {
+            thread,
+            socket: socket.clone(),
+            client_id: Uuid::new_v4(),
+            tracked: true,
+            text: "input".into(),
+            receipt: None,
+        };
+        assert!(attempt_targets(&attempt, thread, &socket));
+        assert!(!attempt_targets(&attempt, Uuid::new_v4(), &socket));
+        assert!(!attempt_targets(
+            &attempt,
+            thread,
+            std::path::Path::new("/tmp/other.sock")
+        ));
+    }
+
+    /* REQ-004, REQ-032: Cleanup may remove only the recorded input revision. */
+    #[test]
+    fn cleanup_requires_the_recorded_input() {
+        let handed = HandedOver {
+            thread: Uuid::new_v4(),
+            state: Handed::Accepted,
+            text: Some("old input".into()),
+            client: Some(Uuid::new_v4()),
+        };
+        assert!(cleanup_matches(&handed, "old input"));
+        assert!(!cleanup_matches(&handed, "changed input"));
+        assert!(!cleanup_matches(
+            &HandedOver {
+                text: None,
+                ..handed
+            },
+            "old input"
+        ));
     }
 
     /* REQ-032: A-1 AC-1: Codex takes queued input within a second, so a sweep
@@ -660,6 +1011,9 @@ mod tests {
             text: text.into(),
             codex_item: None,
             codex_store: None,
+            queued: true,
+            attempt: None,
+            attempt_unreadable: false,
         };
         let posts = vec![
             post(a, 10, true, true, "Kick off"),

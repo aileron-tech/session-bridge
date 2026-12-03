@@ -134,6 +134,22 @@ enum Event {
     /// Each names the queued item it is about; it applies only while that
     /// item is still the message's own (REQ-046: an edit queues a new one).
     CodexOutcomes(Vec<(Uuid, Option<String>, Delivery)>),
+    CodexReceipt {
+        message: Uuid,
+        client: Uuid,
+        thread: Uuid,
+        queued_item: Option<String>,
+        receipt: crate::store::CodexReceipt,
+        reply: oneshot::Sender<bool>,
+    },
+    /// Reserve a queue item for handover cleanup after validating its current owner.
+    CodexCleanup {
+        message: Uuid,
+        thread: Uuid,
+        item: String,
+        client: Option<Uuid>,
+        reply: oneshot::Sender<bool>,
+    },
     /// A waiting message is being taken out of Codex's queue to be removed
     /// (REQ-035, #69), or no longer: meanwhile a sweep that finds its item
     /// gone must not read that as delivered.
@@ -283,6 +299,33 @@ impl Event {
             Self::Peer(_, _) => eprintln!("Rejected peer message: {reason}"),
             _ => eprintln!("Cannot defer event: {reason}"),
         }
+    }
+}
+
+/// Revalidate the snapshot before a receipt can authorize a transition.
+fn receipt_attempt_matches(
+    attempt: &crate::store::CodexAttempt,
+    thread: Uuid,
+    client: Uuid,
+    expected_item: Option<&str>,
+    current_item: Option<&str>,
+) -> bool {
+    attempt.tracked
+        && attempt.thread == thread
+        && attempt.client_id == client
+        && expected_item == current_item
+}
+
+/// A cleanup snapshot is bound to the current native submission attempt.
+fn cleanup_attempt_matches(
+    attempt: Option<&crate::store::CodexAttempt>,
+    thread: Uuid,
+    client: Option<Uuid>,
+) -> bool {
+    match (attempt, client) {
+        (Some(attempt), Some(client)) => attempt.thread == thread && attempt.client_id == client,
+        (None, None) => true,
+        _ => false,
     }
 }
 
@@ -1971,9 +2014,29 @@ pub async fn run(config: Config) -> Result<()> {
                 },
                 Event::QueuedCodexPosts(reply)=>{
                     let posts=bridge.messages.values()
-                        .filter(|e| e.delivery==Delivery::Queued && e.recipient.provider==Provider::Codex)
-                        .map(|e| wake::QueuedPost{thread:e.recipient.id,message_id:e.message_id,created_at:e.created_at,from_user:e.sender.provider==Provider::User,scheduled:e.scheduled,text:e.message.clone(),codex_item:e.codex_item.clone(),codex_store:e.codex_store}).collect();
+                        .filter(|e| matches!(e.delivery,Delivery::Queued | Delivery::Uncertain{..}) && e.recipient.provider==Provider::Codex)
+                        .map(|e| {
+                            let (attempt, attempt_unreadable) = match bridge.store.codex_attempt(e.message_id) {
+                                Ok(attempt) => (attempt, false),
+                                Err(error) => { eprintln!("Cannot read Codex attempt for {}: {error:#}", e.message_id); (None, true) }
+                            };
+                            wake::QueuedPost{thread:e.recipient.id,message_id:e.message_id,created_at:e.created_at,from_user:e.sender.provider==Provider::User,scheduled:e.scheduled,text:e.message.clone(),codex_item:e.codex_item.clone(),codex_store:e.codex_store,queued:e.delivery==Delivery::Queued,attempt,attempt_unreadable}
+                        }).collect();
                     if reply.send(posts).is_err(){eprintln!("Codex queue check stopped before its answer");}
+                },
+                Event::CodexCleanup{message,thread,item,client,reply}=>{
+                    let current = bridge.messages.get(&message).is_some_and(|m| {
+                        m.recipient.provider == Provider::Codex && m.recipient.id == thread
+                            && matches!(m.delivery, Delivery::Queued | Delivery::Uncertain{..} | Delivery::Delivered)
+                            && (m.delivery != Delivery::Delivered || client.is_some())
+                            && codex_outcome_applies(m.codex_item.as_deref(), Some(item.as_str()), m.edited)
+                    });
+                    let attempt_ok = match bridge.store.codex_attempt(message) {
+                        Ok(attempt) => cleanup_attempt_matches(attempt.as_ref(), thread, client),
+                        Err(e) => { eprintln!("Cannot inspect Codex cleanup attempt {message}: {e:#}"); false },
+                    };
+                    let reserved = current && attempt_ok && bridge.taking_from_codex.insert(message);
+                    if reply.send(reserved).is_err() && reserved { bridge.taking_from_codex.remove(&message); }
                 },
                 Event::Removing{message_id,on}=>{
                     if on {bridge.taking_from_codex.insert(message_id);} else {bridge.taking_from_codex.remove(&message_id);}
@@ -1983,6 +2046,24 @@ pub async fn run(config: Config) -> Result<()> {
                         && let Err(e)=bridge.set_delivery(id,delivery) {
                         eprintln!("Message {id}: {e:#}");
                     }
+                },
+                Event::CodexReceipt{message,client,thread,queued_item,receipt,reply}=>{
+                    let mut confirmed = false;
+                    if !bridge.taking_from_codex.contains(&message)
+                        && bridge.messages.get(&message).is_some_and(|m| m.recipient.provider == Provider::Codex && m.recipient.id == thread && matches!(m.delivery, Delivery::Queued | Delivery::Uncertain{..})) {
+                        match bridge.store.codex_attempt(message) {
+                            Ok(Some(mut attempt)) if receipt_attempt_matches(&attempt, thread, client, queued_item.as_deref(), bridge.messages.get(&message).and_then(|m| m.codex_item.as_deref())) => {
+                                attempt.receipt = Some(receipt);
+                                match bridge.store.save_codex_attempt(message, &attempt).and_then(|()| bridge.set_delivery(message, Delivery::Delivered)) {
+                                    Ok(()) => confirmed = true,
+                                    Err(e) => eprintln!("Cannot record Codex receipt for {message}: {e:#}"),
+                                }
+                            }
+                            Ok(_) => {},
+                            Err(e) => eprintln!("Cannot read Codex attempt for {message}: {e:#}"),
+                        }
+                    }
+                    if reply.send(confirmed).is_err() { eprintln!("Codex receipt check stopped before its answer"); }
                 },
                 Event::Restarting{session_id,name,pid,until}=>match until {
                     Some(0) if pid == 0=>{
@@ -3369,9 +3450,65 @@ impl Bridge {
         } else {
             None
         };
+        #[cfg(unix)]
+        let codex_attempt = if message.recipient.provider == Provider::Codex {
+            let attempt = crate::store::CodexAttempt {
+                thread: message.recipient.id,
+                socket: crate::codex_wake::control_socket(&self.config.sources.codex_home),
+                client_id: Uuid::new_v4(),
+                text: text.clone(),
+                receipt: None,
+                tracked: true,
+            };
+            self.store.save_codex_attempt(id, &attempt)?;
+            Some(attempt)
+        } else {
+            None
+        };
         self.set_delivery(id, Delivery::Dispatching)?;
         let delivery = match message.recipient.provider {
             Provider::Codex => {
+                #[cfg(unix)]
+                let (delivery, item) = {
+                    let mut attempt = codex_attempt.context("Missing Codex attempt")?;
+                    match crate::codex_wake::submit(
+                        &attempt.socket,
+                        &attempt.thread,
+                        &attempt.client_id,
+                        &attempt.text,
+                    )
+                    .await
+                    {
+                        crate::codex_wake::Submit::BeforeSend => {
+                            attempt.tracked = false;
+                            self.store.save_codex_attempt(id, &attempt)?;
+                            crate::codex_sessions::queue_item(
+                                &self.config.codex,
+                                &self.config.sources.codex_home,
+                                &message.recipient.id.to_string(),
+                                &text,
+                                message.sender.provider == Provider::User,
+                            )
+                            .await
+                        }
+                        crate::codex_wake::Submit::Outcome(delivery, item) => {
+                            if message.sender.provider == Provider::User
+                                && let Some(item) = &item
+                            {
+                                let home = self.config.sources.codex_home.clone();
+                                let thread = attempt.thread;
+                                let item = item.clone();
+                                self.tasks.spawn(async move {
+                                    crate::codex_sessions::start_queued(&home, &thread, &item)
+                                        .await;
+                                    Ok(())
+                                });
+                            }
+                            (delivery, item)
+                        }
+                    }
+                };
+                #[cfg(not(unix))]
                 let (delivery, item) = crate::codex_sessions::queue_item(
                     &self.config.codex,
                     &self.config.sources.codex_home,
@@ -3575,5 +3712,73 @@ impl Bridge {
         self.messages.insert(id, envelope);
         self.index_message(id);
         self.dispatch(id).await
+    }
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+
+    /* REQ-004, REQ-032: A superseded or handed-over snapshot cannot delete
+    a later A -> B -> A attempt, even if its queue id and text are reused. */
+    #[test]
+    fn cleanup_requires_current_attempt_even_for_untracked_cli() {
+        let thread = Uuid::new_v4();
+        let old = Uuid::new_v4();
+        let current = Uuid::new_v4();
+        let attempt = crate::store::CodexAttempt {
+            thread,
+            socket: "/tmp/socket".into(),
+            client_id: current,
+            tracked: false,
+            text: "same input".into(),
+            receipt: None,
+        };
+        assert!(!cleanup_attempt_matches(Some(&attempt), thread, Some(old)));
+        assert!(!cleanup_attempt_matches(Some(&attempt), thread, None));
+        assert!(cleanup_attempt_matches(
+            Some(&attempt),
+            thread,
+            Some(current)
+        ));
+        assert!(cleanup_attempt_matches(None, thread, None));
+    }
+
+    /* REQ-004, REQ-032: A stale receipt cannot authorize a new attempt,
+    even when an edited message returns to the same content and queue id. */
+    #[test]
+    fn stale_receipt_never_authorizes_current_attempt() {
+        let thread = Uuid::new_v4();
+        let old_client = Uuid::new_v4();
+        let new_client = Uuid::new_v4();
+        let attempt = crate::store::CodexAttempt {
+            thread,
+            socket: "/tmp/socket".into(),
+            client_id: new_client,
+            tracked: true,
+            text: "same input".into(),
+            receipt: None,
+        };
+        assert!(!receipt_attempt_matches(
+            &attempt,
+            thread,
+            old_client,
+            Some("q"),
+            Some("q")
+        ));
+        assert!(!receipt_attempt_matches(
+            &attempt,
+            thread,
+            new_client,
+            Some("old"),
+            Some("new")
+        ));
+        assert!(receipt_attempt_matches(
+            &attempt,
+            thread,
+            new_client,
+            Some("q"),
+            Some("q")
+        ));
     }
 }

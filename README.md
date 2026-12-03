@@ -1079,9 +1079,11 @@ delivered"), even if the session id returns later, and its direct chat
 leaves the admin page's Chats sidebar; a project's channel shows only while
 a session is live there. `queued`
 means the native inbox accepted the write; it does not prove the model read it.
-`delivered` is a native Claude receipt; for a Codex session it means taken
-from the session's queue, not proof of reading (Codex took the item the
-bridge queued, also when it did so within a second). `held` requires the
+`delivered` is a native Claude receipt; for a newly tracked Codex message it
+means native history confirms the exact submitted input. Older Codex delivery
+states may have been inferred from queue disappearance. A newly detected
+disappearance is `uncertain` without a receipt. Neither state proves the model
+read the input. `held` requires the
 recipient's approval.
 `refused` is never retried automatically. `uncertain` means a dispatch may have
 succeeded before a failure; inspect the destination before manually resending.
