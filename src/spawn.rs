@@ -133,12 +133,14 @@ pub const ROOT_LIMIT: usize = 16;
 pub enum Agent {
     Claude,
     Codex,
+    Antigravity,
 }
 impl Agent {
     pub fn parse(text: &str) -> Option<Agent> {
         match text {
             "claude" => Some(Agent::Claude),
             "codex" => Some(Agent::Codex),
+            "antigravity" | "agy" => Some(Agent::Antigravity),
             _ => None,
         }
     }
@@ -146,6 +148,14 @@ impl Agent {
         match self {
             Agent::Claude => "claude",
             Agent::Codex => "codex",
+            Agent::Antigravity => "agy",
+        }
+    }
+    pub fn key(self) -> &'static str {
+        match self {
+            Agent::Claude => "claude",
+            Agent::Codex => "codex",
+            Agent::Antigravity => "antigravity",
         }
     }
 }
@@ -204,6 +214,8 @@ pub struct SpawnSettings {
     pub claude: ClaudeRun,
     #[serde(default)]
     pub codex: CodexRun,
+    #[serde(default)]
+    pub antigravity: AntigravityRun,
     /// The run settings were filled once from the user's shell aliases.
     #[serde(default)]
     pub imported: bool,
@@ -232,6 +244,25 @@ pub enum CodexApprovals {
     AutoReview,
     WorkspaceNever,
     Bypass,
+}
+/// Antigravity CLI (`agy`) approvals for sessions started by the bridge.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AntigravityApprovals {
+    Ask,
+    AcceptEdits,
+    Auto,
+    Plan,
+    #[default]
+    Bypass,
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AntigravityRun {
+    #[serde(default)]
+    pub approvals: AntigravityApprovals,
+    /// Extra arguments, written like a shell line (quotes, no expansion).
+    #[serde(default)]
+    pub flags: String,
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaudeRun {
@@ -448,6 +479,7 @@ pub fn agent_args(agent: Agent, name: &str, prompt: &str) -> Vec<String> {
     match agent {
         Agent::Claude => vec!["-n".into(), name.into(), prompt.into()],
         Agent::Codex => vec![prompt.into()],
+        Agent::Antigravity => vec!["-i".into(), prompt.into()],
     }
 }
 
@@ -759,9 +791,24 @@ fn bridge_flag(agent: Agent, name: &str) -> Option<&'static str> {
             "a profile can change the MCP servers the bridge needs",
         ),
     ];
+    let antigravity: &[(&str, &'static str)] = &[
+        ("-p", new),
+        ("--print", new),
+        ("--prompt", new),
+        ("-i", new),
+        ("--prompt-interactive", new),
+        ("-r", new),
+        ("--conversation", new),
+        ("--resume", new),
+        ("-c", new),
+        ("--continue", new),
+        ("--mode", approvals),
+        ("--dangerously-skip-permissions", approvals),
+    ];
     let list = match agent {
         Agent::Claude => claude,
         Agent::Codex => codex,
+        Agent::Antigravity => antigravity,
     };
     list.iter().find(|(f, _)| *f == name).map(|(_, why)| *why)
 }
@@ -798,9 +845,23 @@ fn allowed_flag(agent: Agent, name: &str) -> Option<bool> {
         ("--no-alt-screen", false),
         ("--oss", false),
     ];
+    let antigravity: &[(&str, bool)] = &[
+        ("--model", true),
+        ("--effort", true),
+        ("--add-dir", true),
+        ("--agent", true),
+        ("--project", true),
+        ("--settings", true),
+        ("--log-file", true),
+        ("--sandbox", false),
+        ("--new-project", false),
+        ("--remote-agent", false),
+        ("--remote-control", false),
+    ];
     let list = match agent {
         Agent::Claude => claude,
         Agent::Codex => codex,
+        Agent::Antigravity => antigravity,
     };
     list.iter()
         .find(|(f, _)| *f == name)
@@ -947,6 +1008,7 @@ pub(crate) fn run_args_with_launch_flags(
         let line = match agent {
             Agent::Claude => &settings.claude.flags,
             Agent::Codex => &settings.codex.flags,
+            Agent::Antigravity => &settings.antigravity.flags,
         };
         extra_flags(agent, line, choice)?
     } else {
@@ -995,6 +1057,18 @@ pub(crate) fn run_args_with_launch_flags(
                 args.push("--search".to_owned());
             }
         }
+        Agent::Antigravity => {
+            args.extend(choice_flags(choice));
+            if origin != RunOrigin::Unattended {
+                args.extend(words(match settings.antigravity.approvals {
+                    AntigravityApprovals::Ask => &[],
+                    AntigravityApprovals::AcceptEdits => &["--mode", "accept-edits"],
+                    AntigravityApprovals::Auto => &["--mode", "auto"],
+                    AntigravityApprovals::Plan => &["--mode", "plan"],
+                    AntigravityApprovals::Bypass => &["--dangerously-skip-permissions"],
+                }));
+            }
+        }
     }
     args.extend(flags);
     Ok(args)
@@ -1023,8 +1097,10 @@ pub fn preview(settings: &SpawnSettings, app_server: bool, choice: &RunChoice) -
         Ok(args) => words.extend(args.iter().map(|a| display_word(a))),
         Err(e) => return format!("{}: {e}", agent.program()),
     }
-    if agent == Agent::Claude {
-        words.extend(["-n".to_owned(), "<name>".to_owned()]);
+    match agent {
+        Agent::Claude => words.extend(["-n".to_owned(), "<name>".to_owned()]),
+        Agent::Antigravity => words.push("-i".to_owned()),
+        Agent::Codex => {}
     }
     words.push("<first prompt>".to_owned());
     words.join(" ")
@@ -1054,6 +1130,7 @@ pub fn import_aliases(output: &str, settings: &mut SpawnSettings) {
         let agent = match (name.trim(), base) {
             ("claude", Some("claude")) => Agent::Claude,
             ("codex", Some("codex")) => Agent::Codex,
+            ("agy" | "antigravity", Some("agy")) => Agent::Antigravity,
             _ => continue,
         };
         let mut kept: Vec<String> = Vec::new();
@@ -1062,6 +1139,28 @@ pub fn import_aliases(output: &str, settings: &mut SpawnSettings) {
             match (agent, word.as_str()) {
                 (Agent::Claude, "--dangerously-skip-permissions") => {
                     settings.claude.approvals = ClaudeApprovals::Bypass;
+                }
+                (Agent::Antigravity, "--dangerously-skip-permissions") => {
+                    settings.antigravity.approvals = AntigravityApprovals::Bypass;
+                }
+                (Agent::Antigravity, "--mode")
+                    if let Some(mode) = iter.peek().map(|v| v.as_str()) =>
+                {
+                    match mode {
+                        "auto" => {
+                            iter.next();
+                            settings.antigravity.approvals = AntigravityApprovals::Auto;
+                        }
+                        "accept-edits" => {
+                            iter.next();
+                            settings.antigravity.approvals = AntigravityApprovals::AcceptEdits;
+                        }
+                        "plan" => {
+                            iter.next();
+                            settings.antigravity.approvals = AntigravityApprovals::Plan;
+                        }
+                        _ => {}
+                    }
                 }
                 (Agent::Codex, "--yolo" | "--dangerously-bypass-approvals-and-sandbox") => {
                     settings.codex.approvals = CodexApprovals::Bypass;
@@ -1107,6 +1206,7 @@ pub fn import_aliases(output: &str, settings: &mut SpawnSettings) {
         match agent {
             Agent::Claude => settings.claude.flags = line,
             Agent::Codex => settings.codex.flags = line,
+            Agent::Antigravity => settings.antigravity.flags = line,
         }
     }
     settings.imported = true;

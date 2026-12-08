@@ -845,12 +845,15 @@ impl Control {
                 claude_effort,
                 codex_model,
                 codex_effort,
+                antigravity_model,
+                antigravity_effort,
             } => {
                 let defaults = crate::spawn::choice::RoleDefaults::parse(
                     agent,
                     (claude_model.as_deref(), claude_effort.as_deref()),
                     (codex_model.as_deref(), codex_effort.as_deref()),
-                )?;
+                )?
+                .with_antigravity(antigravity_model.as_deref(), antigravity_effort.as_deref())?;
                 let mut book = self.roles.lock().await;
                 let next = book.set_defaults(&role, defaults)?;
                 store::write_json(&self.roles_file, &next)?;
@@ -1060,8 +1063,9 @@ impl Control {
                 terminal,
                 claude,
                 codex,
+                antigravity,
             } => {
-                self.save_spawn_settings(project, short_name, terminal, claude, codex)
+                self.save_spawn_settings(project, short_name, terminal, claude, codex, antigravity)
                     .await?
             }
             Request::Shutdown => {

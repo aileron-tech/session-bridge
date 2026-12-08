@@ -350,15 +350,28 @@ pub async fn discover_antigravity(_sources: &Sources) -> Result<Vec<Session>> {
 }
 
 #[cfg(unix)]
-pub async fn discover_antigravity(sources: &Sources) -> Result<Vec<Session>> {
-    let presence_dir = sources.antigravity_home.join("presence");
-    let db_path = sources.antigravity_home.join("conversation_summaries.db");
+async fn discover_antigravity_dir(app_dir: &Path, projects_dir: &Path) -> Result<Vec<Session>> {
+    let presence_dir = app_dir.join("presence");
+    let db_path = app_dir.join("conversation_summaries.db");
     let live = live_presence_locks(&presence_dir, &db_path).await?;
     if live.is_empty() {
         return Ok(Vec::new());
     }
-    let projects_dir = sources.gemini_config.join("projects");
+    let projects_dir = projects_dir.to_path_buf();
     tokio::task::spawn_blocking(move || load_sessions(&db_path, &projects_dir, &live)).await?
+}
+
+#[cfg(unix)]
+pub async fn discover_antigravity(sources: &Sources) -> Result<Vec<Session>> {
+    let projects_dir = sources.gemini_config.join("projects");
+    let mut sessions = discover_antigravity_dir(&sources.antigravity_home, &projects_dir).await?;
+    let cli_dir = sources.antigravity_home.with_file_name("antigravity-cli");
+    if cli_dir != sources.antigravity_home && cli_dir.exists() {
+        sessions.extend(discover_antigravity_dir(&cli_dir, &projects_dir).await?);
+    }
+    sessions.sort_by(|a, b| (&a.project, &a.session_id).cmp(&(&b.project, &b.session_id)));
+    sessions.dedup_by(|a, b| a.session_id == b.session_id);
+    Ok(sessions)
 }
 
 /// Delivers a bridged message to an Antigravity session via `agy --conversation <id> -p <text>`.

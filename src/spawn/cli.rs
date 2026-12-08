@@ -16,12 +16,12 @@ pub struct SpawnArgs {
 /// Reads the words after `spawn`; values are checked when the bridge
 /// resolves them.
 pub fn parse_spawn_args(words: &[String]) -> Result<SpawnArgs, String> {
-    let usage = "spawn <claude|codex> <role> [--project <name-or-path>] [--model <model>] [--effort <effort>]";
+    let usage = "spawn <claude|codex|antigravity> <role> [--project <name-or-path>] [--model <model>] [--effort <effort>]";
     let [agent, role, rest @ ..] = words else {
         return Err(format!("Usage: {usage}"));
     };
-    let agent =
-        Agent::parse(agent).ok_or_else(|| format!("Unknown agent {agent}: claude or codex"))?;
+    let agent = Agent::parse(agent)
+        .ok_or_else(|| format!("Unknown agent {agent}: claude, codex or antigravity"))?;
     let mut parsed = SpawnArgs {
         agent,
         role: role.clone(),

@@ -817,6 +817,7 @@ impl Control {
         terminal: Option<spawn::Terminal>,
         claude: Option<spawn::ClaudeRun>,
         codex: Option<spawn::CodexRun>,
+        antigravity: Option<spawn::AntigravityRun>,
     ) -> Result<Reply> {
         let mut settings = self.spawn_settings.lock().await;
         let mut next: SpawnSettings = settings.clone();
@@ -841,7 +842,10 @@ impl Control {
         if let Some(codex) = codex {
             next.codex = codex;
         }
-        for agent in [Agent::Claude, Agent::Codex] {
+        if let Some(antigravity) = antigravity {
+            next.antigravity = antigravity;
+        }
+        for agent in [Agent::Claude, Agent::Codex, Agent::Antigravity] {
             spawn::run_args(&next, true, true, &RunChoice::plain(agent))?;
         }
         store::write_json(&self.spawn_file, &next)?;
@@ -869,11 +873,11 @@ impl Control {
 
 /// The settings with the command each agent would run, for the Run tab.
 fn settings_reply(settings: SpawnSettings, app_server: bool) -> Reply {
-    let preview = [Agent::Claude, Agent::Codex]
+    let preview = [Agent::Claude, Agent::Codex, Agent::Antigravity]
         .into_iter()
         .map(|agent| {
             (
-                agent.program().to_owned(),
+                agent.key().to_owned(),
                 spawn::preview(&settings, app_server, &RunChoice::plain(agent)),
             )
         })

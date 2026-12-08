@@ -476,6 +476,7 @@ fn resume_of(target: &Session, record: &LaunchRecord) -> Result<Resume> {
             name: target.name.clone(),
         },
         Agent::Codex => Resume::Codex { thread: id },
+        Agent::Antigravity => Resume::Antigravity { conversation: id },
     })
 }
 

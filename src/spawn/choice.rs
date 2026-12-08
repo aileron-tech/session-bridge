@@ -134,6 +134,30 @@ impl Level for CodexEffort {
     }
 }
 
+/// Antigravity CLI (`agy`) `--effort` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AntigravityEffort {
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+impl Level for AntigravityEffort {
+    const AGENT: Agent = Agent::Antigravity;
+    const ALL: &'static [Self] = &[Self::Low, Self::Medium, Self::High, Self::Xhigh, Self::Max];
+    fn name(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+}
+
 /// One agent's defaults within a role.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(bound(deserialize = "E: Deserialize<'de>"))]
@@ -167,10 +191,15 @@ pub struct RoleDefaults {
     pub claude: Defaults<ClaudeEffort>,
     #[serde(default, skip_serializing_if = "Defaults::is_empty")]
     pub codex: Defaults<CodexEffort>,
+    #[serde(default, skip_serializing_if = "Defaults::is_empty")]
+    pub antigravity: Defaults<AntigravityEffort>,
 }
 impl RoleDefaults {
     pub fn is_empty(&self) -> bool {
-        self.agent.is_none() && self.claude.is_empty() && self.codex.is_empty()
+        self.agent.is_none()
+            && self.claude.is_empty()
+            && self.codex.is_empty()
+            && self.antigravity.is_empty()
     }
     /// Defaults from the admin page's fields: each value checked, nothing
     /// kept when one is refused (AC-4).
@@ -189,7 +218,20 @@ impl RoleDefaults {
                 model: codex.0.map(Model::parse).transpose()?,
                 effort: codex.1.map(CodexEffort::parse).transpose()?,
             },
+            antigravity: Defaults::default(),
         })
+    }
+    /// Adds validated Antigravity model and effort defaults.
+    pub fn with_antigravity(
+        mut self,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<RoleDefaults, SpawnError> {
+        self.antigravity = Defaults {
+            model: model.map(Model::parse).transpose()?,
+            effort: effort.map(AntigravityEffort::parse).transpose()?,
+        };
+        Ok(self)
     }
 }
 
@@ -222,6 +264,7 @@ impl<E> Default for AgentChoice<E> {
 pub enum RunChoice {
     Claude(AgentChoice<ClaudeEffort>),
     Codex(AgentChoice<CodexEffort>),
+    Antigravity(AgentChoice<AntigravityEffort>),
 }
 impl RunChoice {
     /// The agent's own model and effort: today's arguments.
@@ -229,18 +272,21 @@ impl RunChoice {
         match agent {
             Agent::Claude => RunChoice::Claude(AgentChoice::default()),
             Agent::Codex => RunChoice::Codex(AgentChoice::default()),
+            Agent::Antigravity => RunChoice::Antigravity(AgentChoice::default()),
         }
     }
     pub fn agent(&self) -> Agent {
         match self {
             RunChoice::Claude(_) => Agent::Claude,
             RunChoice::Codex(_) => Agent::Codex,
+            RunChoice::Antigravity(_) => Agent::Antigravity,
         }
     }
     pub fn model(&self) -> Option<&(Model, Source)> {
         match self {
             RunChoice::Claude(c) => c.model.as_ref(),
             RunChoice::Codex(c) => c.model.as_ref(),
+            RunChoice::Antigravity(c) => c.model.as_ref(),
         }
     }
     /// The effort's name and source.
@@ -248,6 +294,7 @@ impl RunChoice {
         match self {
             RunChoice::Claude(c) => c.effort.map(|(e, s)| (e.name(), s)),
             RunChoice::Codex(c) => c.effort.map(|(e, s)| (e.name(), s)),
+            RunChoice::Antigravity(c) => c.effort.map(|(e, s)| (e.name(), s)),
         }
     }
 }
@@ -284,6 +331,9 @@ pub fn resolve(
     Ok(match agent {
         Agent::Claude => RunChoice::Claude(agent_choice(model, effort, &defaults.claude)?),
         Agent::Codex => RunChoice::Codex(agent_choice(model, effort, &defaults.codex)?),
+        Agent::Antigravity => {
+            RunChoice::Antigravity(agent_choice(model, effort, &defaults.antigravity)?)
+        }
     })
 }
 
@@ -292,14 +342,16 @@ pub fn choice_flags(choice: &RunChoice) -> Vec<String> {
     let mut args = Vec::new();
     if let Some((model, _)) = choice.model() {
         let flag = match choice.agent() {
-            Agent::Claude => "--model",
+            Agent::Claude | Agent::Antigravity => "--model",
             Agent::Codex => "-m",
         };
         args.extend([flag.to_owned(), model.as_str().to_owned()]);
     }
     if let Some((effort, _)) = choice.effort() {
         match choice.agent() {
-            Agent::Claude => args.extend(["--effort".to_owned(), effort.to_owned()]),
+            Agent::Claude | Agent::Antigravity => {
+                args.extend(["--effort".to_owned(), effort.to_owned()])
+            }
             Agent::Codex => args.extend([
                 "-c".to_owned(),
                 format!("model_reasoning_effort=\"{effort}\""),
@@ -323,8 +375,8 @@ fn sets(agent: Agent, setting: Setting, name: &str, value: Option<&str>) -> bool
     let key = || value.map(config_key);
     let config = matches!(name, "-c" | "--config");
     match (agent, setting) {
-        (Agent::Claude, Setting::Model) => name == "--model",
-        (Agent::Claude, Setting::Effort) => name == "--effort",
+        (Agent::Claude | Agent::Antigravity, Setting::Model) => name == "--model",
+        (Agent::Claude | Agent::Antigravity, Setting::Effort) => name == "--effort",
         (Agent::Codex, Setting::Model) => {
             matches!(name, "-m" | "--model") || (config && key().as_deref() == Some("model"))
         }
@@ -350,7 +402,7 @@ fn sets(agent: Agent, setting: Setting, name: &str, value: Option<&str>) -> bool
                         Some("web_search" | "web_search_cached" | "web_search_request")
                     ))
         }
-        (Agent::Claude, Setting::Approval | Setting::Search) => false,
+        (Agent::Claude | Agent::Antigravity, Setting::Approval | Setting::Search) => false,
     }
 }
 

@@ -832,6 +832,10 @@ pub enum Request {
         codex_model: Option<String>,
         #[serde(default)]
         codex_effort: Option<String>,
+        #[serde(default)]
+        antigravity_model: Option<String>,
+        #[serde(default)]
+        antigravity_effort: Option<String>,
     },
     /// What a session the user starts with `role` would run, with the
     /// role's defaults and these values (REQ-045); admin page only.
@@ -858,6 +862,8 @@ pub enum Request {
         claude: Option<crate::spawn::ClaudeRun>,
         #[serde(default)]
         codex: Option<crate::spawn::CodexRun>,
+        #[serde(default)]
+        antigravity: Option<crate::spawn::AntigravityRun>,
     },
     /// Phone access and paired phones (REQ-036); admin page only.
     Phones,

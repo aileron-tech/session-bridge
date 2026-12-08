@@ -1125,8 +1125,9 @@ function renderSessionActions(known) {
 const EFFORTS = {
   claude: ["low", "medium", "high", "xhigh", "max"],
   codex: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
+  antigravity: ["low", "medium", "high", "xhigh", "max"],
 };
-const AGENT_NAMES = { claude: "Claude", codex: "Codex" };
+const AGENT_NAMES = { claude: "Claude", codex: "Codex", antigravity: "Antigravity (agy)" };
 
 // An effort select for `agent`: the default (labelled) first, then the
 // agent's values; a pick the agent also has is kept.
@@ -2010,7 +2011,7 @@ function renderProjects() {
     form.dataset.dir = project.dir;
     const agent = document.createElement("select");
     agent.dataset.field = "agent";
-    agent.append(new Option("Claude", "claude"), new Option("Codex", "codex"));
+    agent.append(new Option("Claude", "claude"), new Option("Codex", "codex"), new Option("Antigravity (agy)", "antigravity"));
     const roleSelect = document.createElement("select");
     roleSelect.dataset.field = "role";
     for (const r of roleBook.roles) roleSelect.append(new Option(r.name, r.name));
@@ -2260,7 +2261,7 @@ function showRoleDefaults(role) {
   if (!role) return;
   const defaults = roleBook.defaults?.[role.name] ?? {};
   $("role-defaults-agent").value = defaults.agent ?? "";
-  for (const agent of ["claude", "codex"]) {
+  for (const agent of ["claude", "codex", "antigravity"]) {
     $(`role-defaults-${agent}-model`).value = defaults[agent]?.model ?? "";
     const effort = $(`role-defaults-${agent}-effort`);
     effortOptions(effort, agent, "agent default");
@@ -2281,6 +2282,8 @@ async function saveRoleDefaults(event) {
       claude_effort: value("role-defaults-claude-effort"),
       codex_model: value("role-defaults-codex-model"),
       codex_effort: value("role-defaults-codex-effort"),
+      antigravity_model: value("role-defaults-antigravity-model"),
+      antigravity_effort: value("role-defaults-antigravity-effort"),
     }));
     $("role-defaults-status").textContent = `Start defaults of ${editingRole.name} saved.`;
   } catch (error) {
@@ -2568,7 +2571,7 @@ function renderRunRemote() {
 }
 
 function renderRunWarnings() {
-  for (const agent of ["claude", "codex"]) {
+  for (const agent of ["claude", "codex", "antigravity"]) {
     const bypass = $(`run-${agent}-approvals`).value === "bypass";
     $(`run-${agent}-approvals`).classList.toggle("run-agent__danger", bypass);
     $(`run-${agent}-warning`).hidden = !bypass;
@@ -2579,14 +2582,15 @@ function renderRun() {
   renderRunNav();
   if (!runEditing || !runLoaded) {
     $("run-terminal").value = spawnSettings.terminal ?? "terminal";
-    for (const agent of ["claude", "codex"]) {
-      $(`run-${agent}-approvals`).value = spawnSettings[agent]?.approvals ?? (agent === "codex" ? "never" : "ask");
+    for (const agent of ["claude", "codex", "antigravity"]) {
+      const fallback = agent === "codex" ? "never" : agent === "antigravity" ? "bypass" : "ask";
+      $(`run-${agent}-approvals`).value = spawnSettings[agent]?.approvals ?? fallback;
       $(`run-${agent}-flags`).value = spawnSettings[agent]?.flags ?? "";
     }
     $("run-codex-remote").checked = spawnSettings.codex?.remote ?? true;
   }
   renderRunRemote();
-  for (const agent of ["claude", "codex"]) {
+  for (const agent of ["claude", "codex", "antigravity"]) {
     $(`run-${agent}-preview`).textContent = spawnSettings.preview?.[agent] ?? "";
   }
   renderRunWarnings();
@@ -2635,6 +2639,7 @@ async function saveRun(event) {
       terminal: $("run-terminal").value,
       claude: { approvals: $("run-claude-approvals").value, flags: $("run-claude-flags").value.trim() },
       codex: { approvals: $("run-codex-approvals").value, flags: $("run-codex-flags").value.trim(), remote: $("run-codex-remote").checked },
+      antigravity: { approvals: $("run-antigravity-approvals").value, flags: $("run-antigravity-flags").value.trim() },
     });
     runEditing = false;
     renderRun();
@@ -2657,7 +2662,7 @@ document.addEventListener("DOMContentLoaded", () => {
   $("run-form").addEventListener("submit", saveRun);
   $("run-import").addEventListener("click", () => importAliases(false));
   $("run-form").addEventListener("input", () => { runEditing = true; runNote("Not saved yet.", false); });
-  for (const agent of ["claude", "codex"]) $(`run-${agent}-approvals`).addEventListener("change", renderRunWarnings);
+  for (const agent of ["claude", "codex", "antigravity"]) $(`run-${agent}-approvals`).addEventListener("change", renderRunWarnings);
 });
 
 // Every non-chat tab: a sidebar of the tab's items (`#<tab>-nav`) and a main
@@ -2840,6 +2845,7 @@ function renderRunNav() {
       { key: "terminal", label: "Terminal app", sub: terminal, pane: "terminal" },
       { key: "claude", label: "Claude", sub: approvalsLabel("claude"), pane: "claude" },
       { key: "codex", label: "Codex", sub: approvalsLabel("codex"), pane: "codex" },
+      { key: "antigravity", label: "Antigravity (agy)", sub: approvalsLabel("antigravity"), pane: "antigravity" },
     ] },
   ]);
 }

@@ -75,7 +75,7 @@
           </div>
         </header>
         <form class="spawn-form" id="spawn-form" hidden>
-          <label class="schedule-form__field">Agent <select id="spawn-agent"><option value="claude">Claude</option><option value="codex">Codex</option></select></label>
+          <label class="schedule-form__field">Agent <select id="spawn-agent"><option value="claude">Claude</option><option value="codex">Codex</option><option value="antigravity">Antigravity (agy)</option></select></label>
           <label class="schedule-form__field">Role <select id="spawn-role"></select></label>
           <label class="schedule-form__field">Model <input id="spawn-model" data-qa="spawn-model" autocomplete="off" spellcheck="false" maxlength="100" pattern="[A-Za-z0-9][A-Za-z0-9._:/@\-]{0,99}" title="Letters, digits, . _ : / @ or -, starting with a letter or digit" aria-describedby="spawn-model-hint"><small class="field__hint" id="spawn-model-hint"></small></label>
           <label class="schedule-form__field">Effort <select id="spawn-effort" data-qa="spawn-effort"></select></label>
@@ -593,6 +593,15 @@
           <p class="run-agent__warning" id="run-codex-warning" hidden>Bypass all: Codex runs commands and edits files without asking you and without a sandbox.</p>
           <p class="run-agent__preview" id="run-codex-preview"></p>
         </fieldset>
+        <fieldset class="run-agent" data-pane="antigravity">
+          <legend>Antigravity (agy)</legend>
+          <label class="schedule-form__field">Approvals <select id="run-antigravity-approvals">
+            <option value="bypass">Bypass all</option><option value="auto">Auto</option><option value="accept-edits">Accept edits</option><option value="plan">Plan</option><option value="ask">Ask</option>
+          </select></label>
+          <label class="schedule-form__field">Extra flags <input id="run-antigravity-flags" autocomplete="off" spellcheck="false" maxlength="1000" placeholder="e.g. --model flash"></label>
+          <p class="run-agent__warning" id="run-antigravity-warning" hidden>Bypass all: Antigravity CLI runs commands and edits files without asking you.</p>
+          <p class="run-agent__preview" id="run-antigravity-preview"></p>
+        </fieldset>
         <div class="schedule-form__actions">
           <button class="button" type="submit" id="run-save">Save</button>
           <button class="button button--quiet" type="button" id="run-import" title="Read the approvals and flags from your claude and codex aliases in ~/.zshrc">Import from my shell</button>
@@ -640,7 +649,7 @@
         <fieldset class="role-defaults__set">
           <legend>Start defaults</legend>
           <p class="schedule-form__hint role-defaults__hint" id="role-defaults-hint">Used when you start a session with this role. Each is optional: an empty field leaves the agent's own default, and a start can still choose another agent, model or effort.</p>
-          <label class="schedule-form__field">Agent <select id="role-defaults-agent"><option value="">No default</option><option value="claude">Claude</option><option value="codex">Codex</option></select></label>
+          <label class="schedule-form__field">Agent <select id="role-defaults-agent"><option value="">No default</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="antigravity">Antigravity (agy)</option></select></label>
           <fieldset class="role-defaults__agent">
             <legend>When it runs Claude</legend>
             <label class="schedule-form__field">Model <input id="role-defaults-claude-model" placeholder="agent default" aria-describedby="role-defaults-hint" autocomplete="off" spellcheck="false" maxlength="100" pattern="[A-Za-z0-9][A-Za-z0-9._:/@\-]{0,99}" title="Letters, digits, . _ : / @ or -, starting with a letter or digit"></label>
@@ -650,6 +659,11 @@
             <legend>When it runs Codex</legend>
             <label class="schedule-form__field">Model <input id="role-defaults-codex-model" placeholder="agent default" aria-describedby="role-defaults-hint" autocomplete="off" spellcheck="false" maxlength="100" pattern="[A-Za-z0-9][A-Za-z0-9._:/@\-]{0,99}" title="Letters, digits, . _ : / @ or -, starting with a letter or digit"></label>
             <label class="schedule-form__field">Effort <select id="role-defaults-codex-effort"></select></label>
+          </fieldset>
+          <fieldset class="role-defaults__agent">
+            <legend>When it runs Antigravity (agy)</legend>
+            <label class="schedule-form__field">Model <input id="role-defaults-antigravity-model" placeholder="agent default" aria-describedby="role-defaults-hint" autocomplete="off" spellcheck="false" maxlength="100" pattern="[A-Za-z0-9][A-Za-z0-9._:/@\-]{0,99}" title="Letters, digits, . _ : / @ or -, starting with a letter or digit"></label>
+            <label class="schedule-form__field">Effort <select id="role-defaults-antigravity-effort"></select></label>
           </fieldset>
           <div class="schedule-form__actions">
             <button class="button" type="submit" id="role-defaults-save" data-qa="role-defaults-save">Save start defaults</button>
