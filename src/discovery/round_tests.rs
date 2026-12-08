@@ -46,6 +46,7 @@ fn a_failed_read_keeps_the_last_live_sessions() {
     let round = Round {
         codex: kept.clone(),
         claude: settle(Ok(vec![claude(3, 20)]), None, &alive),
+        antigravity: Part::Read(vec![]),
     };
     assert_eq!(
         ids(&round.sessions()),
@@ -61,6 +62,7 @@ fn a_failed_read_keeps_the_last_live_sessions() {
     let first = Round {
         codex: unknown,
         claude: Part::Read(vec![claude(3, 20)]),
+        antigravity: Part::Read(vec![]),
     };
     assert!(!first.read(&Provider::Codex) && first.read(&Provider::Claude));
     assert!(!first.read(&Provider::User));
@@ -145,6 +147,9 @@ fn each_agent_is_discovered_by_its_own_read() {
             why: "Codex state probe failed: x".into(),
         },
         claude: Part::Read(vec![]),
+        antigravity: Part::Unknown {
+            why: "Antigravity scan failed: x".into(),
+        },
     };
     discovered.take(&claude_only);
     assert!(discovered.has(&Provider::Claude));
@@ -158,13 +163,17 @@ fn each_agent_is_discovered_by_its_own_read() {
         claude: Part::Unknown {
             why: "Claude session read failed: z".into(),
         },
+        antigravity: Part::Unknown {
+            why: "Antigravity scan failed: z".into(),
+        },
     };
     discovered.take(&codex_kept);
     assert_eq!(
         discovered,
         Discovered {
             codex: true,
-            claude: true
+            claude: true,
+            antigravity: false,
         }
     );
 }
@@ -178,11 +187,13 @@ fn a_failed_part_keeps_the_latest_sessions_taken_in() {
     let latest = Last {
         codex: Some(vec![codex(1, 10)]),
         claude: Some(vec![claude(2, 20), claude(3, 500), claude(4, 30)]),
+        antigravity: None,
     };
     let denied = "Claude session read failed: Permission denied";
     let first = Round {
         codex: Part::Read(vec![]),
         claude: Part::Unknown { why: denied.into() },
+        antigravity: Part::Read(vec![]),
     }
     .retain(&latest, &alive);
     assert!(
@@ -209,6 +220,7 @@ fn a_failed_part_keeps_the_latest_sessions_taken_in() {
             sessions: vec![claude(2, 20)],
             why: denied.into(),
         },
+        antigravity: Part::Read(vec![]),
     }
     .retain(&latest, &alive);
     assert_eq!(
@@ -221,6 +233,7 @@ fn a_failed_part_keeps_the_latest_sessions_taken_in() {
     let read = Round {
         codex: Part::Read(vec![codex(5, 40)]),
         claude: Part::Read(vec![]),
+        antigravity: Part::Read(vec![]),
     }
     .retain(&latest, &alive);
     assert_eq!(ids(&read.sessions()), ids(&[codex(5, 40)]), "reads stand");
@@ -233,6 +246,7 @@ fn a_failed_part_keeps_the_latest_sessions_taken_in() {
             sessions: vec![claude(2, 20)],
             why: denied.into(),
         },
+        antigravity: Part::Read(vec![]),
     }
     .retain(&Last::default(), &alive);
     assert!(matches!(untaken.codex, Part::Unknown { .. }), "{untaken:?}");
@@ -250,6 +264,7 @@ fn only_a_read_part_is_scanned() {
             sessions: vec![claude(2, 20)],
             why: "denied".into(),
         },
+        antigravity: Part::Read(Vec::new()),
     };
     assert!(read.scanned(&Provider::Codex));
     assert!(!read.scanned(&Provider::Claude));
@@ -259,6 +274,7 @@ fn only_a_read_part_is_scanned() {
             why: "denied".into(),
         },
         claude: Part::Read(Vec::new()),
+        antigravity: Part::Read(Vec::new()),
     };
     assert!(!unknown.scanned(&Provider::Codex));
     assert!(unknown.scanned(&Provider::Claude));

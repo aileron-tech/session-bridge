@@ -7,10 +7,17 @@ use uuid::Uuid;
 pub enum Provider {
     Codex,
     Claude,
+    Antigravity,
     /// The person at the keyboard, writing from the admin page (REQ-019).
     User,
     /// Automated bridge notifications; never a native agent or user.
     Bridge,
+}
+impl Provider {
+    /// Whether this provider is a native coding-agent session (not the user or bridge).
+    pub fn is_agent(&self) -> bool {
+        matches!(self, Self::Codex | Self::Claude | Self::Antigravity)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,7 +28,7 @@ pub struct SessionId {
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ValidationError {
-    #[error("Expected codex:<uuid>, claude:<uuid> or user:<uuid>")]
+    #[error("Expected codex:<uuid>, claude:<uuid>, antigravity:<uuid> or user:<uuid>")]
     InvalidSession,
     #[error("Message must be nonempty, at most 16000 bytes, and contain no NUL")]
     InvalidMessage,
@@ -37,6 +44,7 @@ impl SessionId {
         let provider = match provider {
             "codex" => Provider::Codex,
             "claude" => Provider::Claude,
+            "antigravity" => Provider::Antigravity,
             "user" => Provider::User,
             "bridge" => Provider::Bridge,
             _ => return Err(ValidationError::InvalidSession),
@@ -53,6 +61,7 @@ impl std::fmt::Display for SessionId {
             match self.provider {
                 Provider::Codex => "codex",
                 Provider::Claude => "claude",
+                Provider::Antigravity => "antigravity",
                 Provider::User => "user",
                 Provider::Bridge => "bridge",
             },
@@ -147,6 +156,13 @@ mod tests {
     fn resolves_only_explicit_session_addresses() {
         let id = "codex:01a1d465-0b2b-76e2-ac61-2c442c669b71";
         assert_eq!(SessionId::parse(id).unwrap().to_string(), id);
+        let agy = "antigravity:01a1d465-0b2b-76e2-ac61-2c442c669b71";
+        let parsed_agy = SessionId::parse(agy).unwrap();
+        assert_eq!(parsed_agy.provider, Provider::Antigravity);
+        assert!(parsed_agy.provider.is_agent());
+        assert_eq!(parsed_agy.to_string(), agy);
+        assert!(!Provider::User.is_agent());
+        assert!(!Provider::Bridge.is_agent());
         for bad in [
             "/tmp/a.sock",
             "codex:../x",

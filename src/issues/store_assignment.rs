@@ -18,12 +18,7 @@ fn error(reason: impl std::fmt::Display) -> StoreError {
     }
 }
 fn stable(value: &str) -> bool {
-    crate::domain::SessionId::parse(value).is_ok_and(|id| {
-        matches!(
-            id.provider,
-            crate::domain::Provider::Codex | crate::domain::Provider::Claude
-        )
-    })
+    crate::domain::SessionId::parse(value).is_ok_and(|id| id.provider.is_agent())
 }
 
 /// Resolve ONLY slots explicitly declared by the old pinned stage.

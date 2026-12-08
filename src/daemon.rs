@@ -198,10 +198,8 @@ impl Event {
     /// Only valid requests that need an unknown identity wait for discovery.
     fn needs_discovery(&self, bridge: &Bridge) -> bool {
         let unknown = |id: &str| !bridge.known.contains_key(id);
-        let native = |id: &str| {
-            SessionId::parse(id)
-                .is_ok_and(|session| matches!(session.provider, Provider::Codex | Provider::Claude))
-        };
+        let native =
+            |id: &str| SessionId::parse(id).is_ok_and(|session| session.provider.is_agent());
         match self {
             Self::Rpc(request, _) => match request.as_ref() {
                 Request::Send {
@@ -216,9 +214,7 @@ impl Event {
                         && project
                             .as_ref()
                             .is_none_or(|p| domain::validate_project(p).is_ok())
-                        && sender
-                            .as_ref()
-                            .is_ok_and(|s| matches!(s.provider, Provider::Codex | Provider::Claude))
+                        && sender.as_ref().is_ok_and(|s| s.provider.is_agent())
                         && recipient.as_ref().is_ok_and(|recipient| {
                             sender.as_ref().is_ok_and(|sender| {
                                 unknown(&sender.to_string()) || unknown(&recipient.to_string())
@@ -233,8 +229,7 @@ impl Event {
                 } => {
                     domain::validate_message(&crate::attachments::delivered_text(message, attached))
                         .is_ok()
-                        && SessionId::parse(session_id)
-                            .is_ok_and(|s| matches!(s.provider, Provider::Codex | Provider::Claude))
+                        && SessionId::parse(session_id).is_ok_and(|s| s.provider.is_agent())
                         && unknown(session_id)
                 }
                 Request::List {
@@ -2231,7 +2226,7 @@ fn now() -> Result<u64> {
 /// Logs what a round leaves to say per agent (REQ-015 A-1 D-5); at the
 /// start, a failed agent's line keeps the start's wording (REQ-050).
 fn log_round(round: &discovery::Round, start: bool) {
-    for agent in [Provider::Codex, Provider::Claude] {
+    for agent in [Provider::Codex, Provider::Claude, Provider::Antigravity] {
         let Some(part) = round.part(&agent) else {
             continue;
         };
@@ -2260,6 +2255,7 @@ impl Bridge {
         discovery::Last {
             codex: of(Provider::Codex),
             claude: of(Provider::Claude),
+            antigravity: of(Provider::Antigravity),
         }
     }
     /// Takes in a discovery's round.
@@ -2922,7 +2918,7 @@ impl Bridge {
                     "Only the admin page sends messages as the user"
                 );
                 anyhow::ensure!(
-                    matches!(sender.provider, Provider::Codex | Provider::Claude),
+                    sender.provider.is_agent(),
                     "Only native agent sessions send peer messages; bridge notifications originate internally"
                 );
                 let recipient = SessionId::parse(&session_id)?;
@@ -2946,10 +2942,7 @@ impl Bridge {
             } => {
                 domain::validate_message(&crate::attachments::delivered_text(&message, &attached))?;
                 let recipient = SessionId::parse(&session_id)?;
-                anyhow::ensure!(
-                    matches!(recipient.provider, Provider::Codex | Provider::Claude),
-                    "Send to an agent session"
-                );
+                anyhow::ensure!(recipient.provider.is_agent(), "Send to an agent session");
                 // Images stay on this laptop (REQ-051 S-2): nothing is sent.
                 if !attached.is_empty()
                     && let Some(host) = self
@@ -3192,7 +3185,7 @@ impl Bridge {
         domain::validate_message(&message)?;
         let recipient = SessionId::parse(target)?;
         anyhow::ensure!(
-            matches!(recipient.provider, Provider::Codex | Provider::Claude),
+            recipient.provider.is_agent(),
             "Pipeline target must be a native agent"
         );
         let project = crate::project_store::spell(project)?;
@@ -3542,6 +3535,9 @@ impl Bridge {
                     text,
                 )
                 .await
+            }
+            Provider::Antigravity => {
+                discovery::antigravity::deliver(&message.recipient.id, &text).await
             }
             Provider::User | Provider::Bridge => Delivery::Refused {
                 reason: "This address has no native session inbox".into(),

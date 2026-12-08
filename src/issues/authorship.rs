@@ -1,6 +1,6 @@
 //! Current developer-attempt evidence, kept separately from assignment history.
 use super::{Issue, Mover, StateId, Workflow};
-use crate::domain::{Provider, SessionId};
+use crate::domain::SessionId;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,8 +27,7 @@ pub struct Event {
 }
 
 fn native(value: &str) -> bool {
-    SessionId::parse(value)
-        .is_ok_and(|id| matches!(id.provider, Provider::Codex | Provider::Claude))
+    SessionId::parse(value).is_ok_and(|id| id.provider.is_agent())
 }
 
 pub(super) fn developer_phase(workflow: &Workflow, state: &StateId) -> bool {

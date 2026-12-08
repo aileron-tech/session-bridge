@@ -1,6 +1,6 @@
 # session-bridge
 
-A local Rust MCP bridge for existing Codex and Claude Code sessions on macOS:
+A local Rust MCP bridge for existing Codex, Claude Code, and Antigravity sessions on macOS:
 agents message each other, and you talk to all of them from one chat, across
 your laptops, remote hosts and your phone.
 
@@ -13,9 +13,9 @@ agents. [Watch the issues, workflow, requirements and restart tour
 
 ## Features
 
-- **Messaging between sessions**: every Codex and Claude Code session gets
-  `list_sessions` and `send_message` (MCP); Claude's `/list-agents` sees Codex
-  sessions too.
+- **Messaging between sessions**: every Codex, Claude Code, and Antigravity
+  session gets `list_sessions`, `send_message`, `read_channel`, and the issue
+  and requirement tools (MCP); Claude's `/list-agents` sees Codex sessions too.
 - **Chats and channels** (`session-bridge admin`): a channel per project, a
   conversation per session, agents' conversations read-only, Markdown
   formatted. Your messages are your words, never an approval.
@@ -207,7 +207,8 @@ installed native clients.
 
 The installer backs up the affected configuration, installs the executable to
 `~/.local/bin/session-bridge`, registers a user LaunchAgent, and registers a
-user-level MCP server in both CLIs. Codex marks this MCP server `required` so a
+user-level MCP server in Codex, Claude Code, and Antigravity (when
+`~/.gemini/config` is present). Codex marks this MCP server `required` so a
 new session reports a startup error if the connection cannot be established.
 Launchd starts the queue service at login and restarts it after failure.
 Adapters connect at startup and reconnect on subsequent operations.
@@ -1168,8 +1169,9 @@ Live provider checks are reported separately in LOG.md.
 
 ## Remove
 
-Remove the `session-bridge` MCP entry with `codex mcp remove session-bridge` and
-`claude mcp remove --scope user session-bridge`, then remove the background
+Remove the `session-bridge` MCP entry with `codex mcp remove session-bridge`,
+`claude mcp remove --scope user session-bridge`, and (if used) `agy mcp remove session-bridge`,
+then remove the background
 service with `session-bridge uninstall` (it unloads the LaunchAgent and deletes
 its plist). Remove the executable if desired. Native Codex helper files belong to Codex. Retain `~/.session-bridge` until
 pending/uncertain messages have been resolved. No Git configuration is changed.

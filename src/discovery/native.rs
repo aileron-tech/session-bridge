@@ -670,6 +670,8 @@ mod tests {
         let sources = Sources {
             codex_home: home.path().join("codex"),
             claude_home: home.path().to_path_buf(),
+            antigravity_home: home.path().join("antigravity"),
+            gemini_config: home.path().join("gemini-config"),
         };
         for _ in 0..2 {
             let sessions = discover_claude(&sources).await.unwrap();

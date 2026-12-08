@@ -121,6 +121,8 @@ mod start_tests {
             sources: crate::discovery::Sources {
                 codex_home: state.join(".codex"),
                 claude_home: state.join(".claude"),
+                antigravity_home: state.join(".gemini/antigravity"),
+                gemini_config: state.join(".gemini/config"),
             },
             codex: "codex".into(),
             notify: false,

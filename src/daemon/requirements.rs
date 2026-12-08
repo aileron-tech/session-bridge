@@ -13,7 +13,7 @@ use crate::trace::{
 };
 use crate::{
     discovery::Session,
-    domain::{Provider, SessionId},
+    domain::SessionId,
     issues::{self, board},
     project_store::{self, StoreError},
     protocol::{Reply, Request},
@@ -60,7 +60,7 @@ fn open_slot(
 fn caller<'a>(live: &'a [Session], sender: &str) -> Result<&'a Session> {
     let id = SessionId::parse(sender).context("Unknown sender")?;
     anyhow::ensure!(
-        matches!(id.provider, Provider::Codex | Provider::Claude),
+        id.provider.is_agent(),
         "Requirement tools are for sessions; the user edits on the admin page"
     );
     live.iter()
