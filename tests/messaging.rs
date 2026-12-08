@@ -128,6 +128,8 @@ async fn discovers_live_codex_writer_and_drops_closed_handle() {
     let sources = discovery::Sources {
         codex_home: codex.clone(),
         claude_home: home.path().join(".claude"),
+        antigravity_home: home.path().join(".gemini/antigravity"),
+        gemini_config: home.path().join(".gemini/config"),
     };
     let sessions = discovery::discover(&sources).await.unwrap();
     assert_eq!(sessions.len(), 1);
@@ -209,6 +211,8 @@ async fn attached_codex_threads_remain_subagents() {
     let sessions = discovery::discover(&discovery::Sources {
         codex_home: codex,
         claude_home: home.path().join(".claude"),
+        antigravity_home: home.path().join(".gemini/antigravity"),
+        gemini_config: home.path().join(".gemini/config"),
     })
     .await
     .unwrap();

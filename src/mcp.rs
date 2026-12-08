@@ -95,14 +95,48 @@ impl SessionBridge {
                 .map(|s| s.to_string())
                 .map_err(|e| ErrorData::invalid_params(e.to_string(), None));
         }
+        if let Some(raw) = context
+            .meta
+            .get("conversationId")
+            .or_else(|| context.meta.get("antigravityConversationId"))
+        {
+            let id = raw.as_str().ok_or_else(|| {
+                ErrorData::invalid_params(
+                    "Antigravity conversationId metadata must be a string",
+                    None,
+                )
+            })?;
+            return SessionId::parse(&format!("antigravity:{id}"))
+                .map(|s| s.to_string())
+                .map_err(|e| ErrorData::invalid_params(e.to_string(), None));
+        }
+        if let Ok(id) = std::env::var("ANTIGRAVITY_CONVERSATION_ID")
+            && !id.trim().is_empty()
+        {
+            return SessionId::parse(&format!("antigravity:{}", id.trim()))
+                .map(|s| s.to_string())
+                .map_err(|e| ErrorData::invalid_params(e.to_string(), None));
+        }
         let sessions = discovery::discover(&self.config.sources)
             .await
             .map_err(|e| ErrorData::internal_error(format!("{e:#}"), None))?;
-        self.ancestors.iter().find_map(|pid| {
-            sessions.iter()
+        if let Some(claude) = self.ancestors.iter().find_map(|pid| {
+            sessions
+                .iter()
                 .find(|s| s.pid == *pid && s.agent == Provider::Claude)
                 .map(|s| s.session_id.clone())
-        }).ok_or_else(||ErrorData::invalid_params("Cannot identify caller. Codex must supply threadId metadata; Claude must launch this MCP server as its child.",None))
+        }) {
+            return Ok(claude);
+        }
+        let cwd = std::env::current_dir().ok();
+        match discovery::antigravity::select_caller(&sessions, &self.ancestors, cwd.as_deref()) {
+            Ok(Some(id)) => Ok(id),
+            Ok(None) => Err(ErrorData::invalid_params(
+                "Cannot identify caller. Codex must supply threadId metadata; Claude or Antigravity must launch this MCP server as its child (or supply conversationId / ANTIGRAVITY_CONVERSATION_ID).",
+                None,
+            )),
+            Err(reason) => Err(ErrorData::invalid_params(reason, None)),
+        }
     }
     async fn request(&self, request: Request) -> Result<CallToolResult, ErrorData> {
         let result = self.call(request).await?;
@@ -158,7 +192,7 @@ impl SessionBridge {
         Ok(CallToolResult::success(content))
     }
     #[tool(
-        description = "List live parent Codex and Claude sessions in the caller's project directory by default. Set project explicitly to view another project. Includes names, status, and this sender's delivery receipts in that project; held means Claude requires recipient approval. waiting_for: the session waits for its user (a prompt or question); queued messages are read after the user answers. Sessions on paired laptops carry a host; their paths differ, so match them by project name. working_on: the session's current issue from the project's board (number, title, state, the field naming it, others it holds, wip, project and release goals); no_issue: a working session holds no open issue."
+        description = "List live parent Codex, Claude and Antigravity sessions in the caller's project directory by default. Set project explicitly to view another project. Includes names, status, and this sender's delivery receipts in that project; held means Claude requires recipient approval. waiting_for: the session waits for its user (a prompt or question); queued messages are read after the user answers. Sessions on paired laptops carry a host; their paths differ, so match them by project name. working_on: the session's current issue from the project's board (number, title, state, the field naming it, others it holds, wip, project and release goals); no_issue: a working session holds no open issue."
     )]
     async fn list_sessions(
         &self,

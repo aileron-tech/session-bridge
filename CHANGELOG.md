@@ -9,6 +9,14 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Fixes
 
+## 0.8.10 - 2026-12-08
+
+### Changes
+
+- Add native Antigravity session support (`antigravity:<uuid>`): discover live Antigravity sessions from `~/.gemini/antigravity/presence` and `conversation_summaries.db`, identify Antigravity callers in MCP and CLI (`ANTIGRAVITY_CONVERSATION_ID`, `conversationId` metadata, or ancestor PID), enable full issue/requirement/messaging/channel tools, deliver inbound messages via `agy` CLI when available, and register `session-bridge` in `~/.gemini/config/mcp_config.json` during `session-bridge install`.
+
+### Fixes
+
 ## 0.8.9 - 2026-12-03
 
 ### Changes

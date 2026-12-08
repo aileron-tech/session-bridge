@@ -98,6 +98,10 @@ fn config(home: &Path) -> Result<Config> {
             claude_home: env::var_os("CLAUDE_CONFIG_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| home.join(".claude")),
+            antigravity_home: env::var_os("ANTIGRAVITY_APP_DATA_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".gemini").join("antigravity")),
+            gemini_config: home.join(".gemini").join("config"),
         },
         codex: match env::var_os("SESSION_BRIDGE_CODEX_BIN") {
             Some(path) => PathBuf::from(path),
@@ -121,17 +125,29 @@ async fn sender(config: &Config) -> Result<String> {
     if let Ok(id) = env::var("CLAUDE_CODE_SESSION_ID") {
         return Ok(format!("claude:{id}"));
     }
+    if let Ok(id) = env::var("ANTIGRAVITY_CONVERSATION_ID")
+        && !id.trim().is_empty()
+    {
+        return Ok(format!("antigravity:{}", id.trim()));
+    }
     let ancestors = discovery::ancestor_pids().await?;
     let sessions = discovery::discover(&config.sources).await?;
-    ancestors
-        .iter()
-        .find_map(|pid| {
-            sessions
-                .iter()
-                .find(|s| s.pid == *pid && s.agent == Provider::Claude)
-                .map(|s| s.session_id.clone())
-        })
-        .context("No caller session identity; run send from Codex or Claude's shell tool")
+    if let Some(claude) = ancestors.iter().find_map(|pid| {
+        sessions
+            .iter()
+            .find(|s| s.pid == *pid && s.agent == Provider::Claude)
+            .map(|s| s.session_id.clone())
+    }) {
+        return Ok(claude);
+    }
+    let cwd = env::current_dir().ok();
+    match discovery::antigravity::select_caller(&sessions, &ancestors, cwd.as_deref()) {
+        Ok(Some(id)) => Ok(id),
+        Ok(None) => anyhow::bail!(
+            "No caller session identity; run send from Codex, Claude, or Antigravity's shell tool"
+        ),
+        Err(reason) => anyhow::bail!("{reason}"),
+    }
 }
 /// `network on [--port <n>] [--name <host>]` or `network off`.
 async fn network(config: &Config, args: &[String]) -> Result<()> {

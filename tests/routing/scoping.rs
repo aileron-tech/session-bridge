@@ -147,6 +147,8 @@ async fn native_codex_peer_routes_claude_messages_and_cleans_up() {
     let sources = discovery::Sources {
         codex_home: h.home.path().join(".codex"),
         claude_home: h.home.path().join(".claude"),
+        antigravity_home: h.home.path().join(".gemini/antigravity"),
+        gemini_config: h.home.path().join(".gemini/config"),
     };
     assert_eq!(discovery::discover(&sources).await.unwrap().len(), 2);
     let message_id = Uuid::new_v4();
@@ -255,6 +257,8 @@ async fn subagents_stay_under_parent_control() {
     let sources = discovery::Sources {
         claude_home: h.home.path().join(".claude"),
         codex_home: h.home.path().join(".codex"),
+        antigravity_home: h.home.path().join(".gemini/antigravity"),
+        gemini_config: h.home.path().join(".gemini/config"),
     };
     let sessions = discovery::discover(&sources).await.unwrap();
     let known: std::collections::BTreeMap<_, _> = sessions

@@ -1,6 +1,6 @@
 # Session bridge
 
-A local Rust bridge between existing Codex and Claude Code sessions.
+A local Rust bridge between existing Codex, Claude Code, and Antigravity sessions.
 
 Keep domain validation and delivery transitions pure. Infrastructure owns
 processes, files, Unix sockets, and MCP. User starts and validated root-started

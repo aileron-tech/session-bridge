@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+pub mod antigravity;
 #[cfg(unix)]
 pub(crate) mod native;
 mod round;
@@ -167,6 +168,8 @@ impl Session {
 pub struct Sources {
     pub codex_home: PathBuf,
     pub claude_home: PathBuf,
+    pub antigravity_home: PathBuf,
+    pub gemini_config: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -313,21 +316,31 @@ pub async fn round(_sources: &Sources, _last: &Last) -> Round {
     Round {
         codex: Part::Read(Vec::new()),
         claude: Part::Read(Vec::new()),
+        antigravity: Part::Read(Vec::new()),
     }
 }
 /// One unconditional round (the daemon's start and its in-loop refresh):
 /// Codex's state probe, then its scan of the Codex processes, under one
-/// limit, joined with Claude's read. A failed part keeps `last`'s live
-/// sessions (REQ-015 A-1 D-1..D-3).
+/// limit, joined with Claude's and Antigravity's reads. A failed part keeps
+/// `last`'s live sessions (REQ-015 A-1 D-1..D-3).
 #[cfg(unix)]
 pub async fn round(sources: &Sources, last: &Last) -> Round {
     let codex = codex_part(sources, tokio::time::Instant::now() + CODEX_LIMIT);
-    let (codex, claude) = tokio::join!(codex, native::discover_claude(sources));
+    let (codex, claude, antigravity) = tokio::join!(
+        codex,
+        native::discover_claude(sources),
+        antigravity::discover_antigravity(sources)
+    );
     Round {
         codex: settle(codex, last.codex.as_deref(), &is_alive),
         claude: settle(
             claude.map_err(claude_failed),
             last.claude.as_deref(),
+            &is_alive,
+        ),
+        antigravity: settle(
+            antigravity.map_err(antigravity_failed),
+            last.antigravity.as_deref(),
             &is_alive,
         ),
     }
@@ -350,6 +363,10 @@ async fn codex_part(
 #[cfg(unix)]
 fn claude_failed(e: anyhow::Error) -> String {
     format!("Claude session read failed: {e:#}")
+}
+#[cfg(unix)]
+fn antigravity_failed(e: anyhow::Error) -> String {
+    format!("Antigravity session scan failed: {e:#}")
 }
 
 /// What the expensive Codex scan depends on: the Codex processes and the
@@ -437,8 +454,17 @@ impl Watcher {
                 .map_err(|e| format!("Codex scan failed: {e:#}"));
             CodexRead::Scanned(now, found)
         };
-        let (codex, claude) = tokio::join!(codex, native::discover_claude(sources));
-        self.take(codex, claude.map_err(claude_failed), &is_alive)
+        let (codex, claude, antigravity) = tokio::join!(
+            codex,
+            native::discover_claude(sources),
+            antigravity::discover_antigravity(sources)
+        );
+        self.take(
+            codex,
+            claude.map_err(claude_failed),
+            antigravity.map_err(antigravity_failed),
+            &is_alive,
+        )
     }
     /// Takes in one round's reads. Codex's state is taken only from a scan
     /// that succeeded, so after a failure the next round scans again.
@@ -447,6 +473,7 @@ impl Watcher {
         &mut self,
         codex: CodexRead,
         claude: std::result::Result<Vec<Session>, String>,
+        antigravity: std::result::Result<Vec<Session>, String>,
         alive: &dyn Fn(u32) -> bool,
     ) -> Round {
         let codex = match codex {
@@ -471,6 +498,7 @@ impl Watcher {
         let round = Round {
             codex,
             claude: settle(claude, self.last.claude.as_deref(), alive),
+            antigravity: settle(antigravity, self.last.antigravity.as_deref(), alive),
         };
         self.last.update(&round);
         round
@@ -615,6 +643,7 @@ mod tests {
         let first = watcher.take(
             CodexRead::Scanned(state(1), Ok(vec![session(1, 10), session(2, 20)])),
             Ok(vec![]),
+            Ok(vec![]),
             &all,
         );
         assert_eq!(ids(&first.codex).len(), 2);
@@ -623,6 +652,7 @@ mod tests {
         let failed = watcher.take(
             CodexRead::Scanned(state(2), Err("Codex scan failed: timed out".into())),
             Ok(vec![session(3, 30)]),
+            Ok(vec![]),
             &|pid| pid != 20,
         );
         assert!(
@@ -640,6 +670,7 @@ mod tests {
         let probe = watcher.take(
             CodexRead::Probe("Codex state probe failed: ps timed out".into()),
             Err("Claude session read failed: x".into()),
+            Ok(vec![]),
             &all,
         );
         assert_eq!(ids(&probe.codex), [session(1, 10).session_id]);
@@ -650,7 +681,7 @@ mod tests {
         );
         assert_eq!(watcher.state, Some(state(1)));
 
-        let unchanged = watcher.take(CodexRead::Unchanged, Ok(vec![]), &|_| false);
+        let unchanged = watcher.take(CodexRead::Unchanged, Ok(vec![]), Ok(vec![]), &|_| false);
         assert!(
             matches!(&unchanged.codex, Part::Read(s) if s.is_empty()),
             "ended processes drop out"

@@ -119,6 +119,37 @@ fn has_matching_claude_server(path: &Path, executable: &Path) -> Result<bool> {
         && server["command"].as_str() == executable.to_str()
         && server["args"] == serde_json::json!(["mcp"]))
 }
+fn ensure_antigravity_mcp(gemini_config: &Path, executable: &Path) -> Result<()> {
+    if !gemini_config.exists() {
+        return Ok(());
+    }
+    let path = gemini_config.join("mcp_config.json");
+    let mut root: serde_json::Value = match fs::read_to_string(&path) {
+        Ok(raw) if !raw.trim().is_empty() => {
+            serde_json::from_str(&raw).with_context(|| format!("Parsing {}", path.display()))?
+        }
+        Ok(_) => serde_json::json!({}),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(error) => return Err(error.into()),
+    };
+    let desired = serde_json::json!({
+        "command": executable.to_string_lossy(),
+        "args": ["mcp"],
+    });
+    if root["mcpServers"]["session-bridge"] == desired {
+        return Ok(());
+    }
+    if !root.is_object() {
+        root = serde_json::json!({});
+    }
+    if !root["mcpServers"].is_object() {
+        root["mcpServers"] = serde_json::json!({});
+    }
+    root["mcpServers"]["session-bridge"] = desired;
+    fs::write(&path, format!("{}\n", serde_json::to_string_pretty(&root)?))
+        .with_context(|| format!("Writing {}", path.display()))?;
+    Ok(())
+}
 /// Install, uninstall and update act on the service, which serves the default
 /// state; a separate bridge (SESSION_BRIDGE_STATE) never touches it.
 pub fn default_state_only(config: &Config) -> Result<()> {
@@ -149,6 +180,7 @@ pub async fn install(config: &Config, home: &Path, claude: &Path) -> Result<()> 
     for path in [
         config.sources.codex_home.join("config.toml"),
         home.join(".claude.json"),
+        config.sources.gemini_config.join("mcp_config.json"),
         service::definition(home),
     ] {
         if path.exists() {
@@ -200,9 +232,10 @@ pub async fn install(config: &Config, home: &Path, claude: &Path) -> Result<()> 
         )
         .await?;
     }
+    ensure_antigravity_mcp(&config.sources.gemini_config, &executable)?;
     crate::client::ensure_running(config).await?;
     println!(
-        "Installed {}. Global MCP loads at Codex/Claude startup; {} supervises the queue service.",
+        "Installed {}. Global MCP loads at Codex/Claude/Antigravity startup; {} supervises the queue service.",
         executable.display(),
         service::SUPERVISOR
     );

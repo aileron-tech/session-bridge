@@ -348,6 +348,7 @@ fn agent_name(agent: &domain::Provider) -> &'static str {
     match agent {
         domain::Provider::Codex => "codex",
         domain::Provider::Claude => "claude",
+        domain::Provider::Antigravity => "antigravity",
         domain::Provider::User => "user",
         domain::Provider::Bridge => "bridge",
     }

@@ -59,7 +59,7 @@ fn open_slot(
 fn caller<'a>(live: &'a [Session], sender: &str) -> Result<&'a Session> {
     let id = SessionId::parse(sender).context("Unknown sender")?;
     anyhow::ensure!(
-        matches!(id.provider, Provider::Codex | Provider::Claude),
+        id.provider.is_agent(),
         "Issues are written by sessions; the user moves cards on the admin page"
     );
     live.iter()

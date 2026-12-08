@@ -30,16 +30,17 @@ impl Part {
     }
 }
 
-/// A round: Codex's part and Claude's.
+/// A round: Codex's, Claude's, and Antigravity's parts.
 #[derive(Debug, Clone)]
 pub struct Round {
     pub codex: Part,
     pub claude: Part,
+    pub antigravity: Part,
 }
 impl Round {
-    /// Both parts' sessions, sorted by project and id, each id once.
+    /// All parts' sessions, sorted by project and id, each id once.
     pub fn sessions(&self) -> Vec<Session> {
-        let mut sessions: Vec<Session> = [&self.codex, &self.claude]
+        let mut sessions: Vec<Session> = [&self.codex, &self.claude, &self.antigravity]
             .into_iter()
             .filter_map(Part::sessions)
             .flatten()
@@ -54,6 +55,7 @@ impl Round {
         match agent {
             Provider::Codex => Some(&self.codex),
             Provider::Claude => Some(&self.claude),
+            Provider::Antigravity => Some(&self.antigravity),
             Provider::User | Provider::Bridge => None,
         }
     }
@@ -68,7 +70,9 @@ impl Round {
     }
     /// Whether any agent's sessions are known this round.
     pub fn any_read(&self) -> bool {
-        self.read(&Provider::Codex) || self.read(&Provider::Claude)
+        self.read(&Provider::Codex)
+            || self.read(&Provider::Claude)
+            || self.read(&Provider::Antigravity)
     }
     /// The round with each failed part keeping `latest`'s sessions whose
     /// process is `alive`: the latest the bridge took in, which a refresh may
@@ -84,11 +88,15 @@ impl Round {
         Round {
             codex: part(self.codex, latest.codex.as_deref()),
             claude: part(self.claude, latest.claude.as_deref()),
+            antigravity: part(self.antigravity, latest.antigravity.as_deref()),
         }
     }
     /// The first failure's reason, Codex's first.
     pub fn why(&self) -> Option<&str> {
-        self.codex.why().or(self.claude.why())
+        self.codex
+            .why()
+            .or(self.claude.why())
+            .or(self.antigravity.why())
     }
 }
 
@@ -97,6 +105,7 @@ impl Round {
 pub struct Last {
     pub codex: Option<Vec<Session>>,
     pub claude: Option<Vec<Session>>,
+    pub antigravity: Option<Vec<Session>>,
 }
 impl Last {
     /// Remembers what `round` listed per agent; an unknown part leaves the
@@ -107,6 +116,9 @@ impl Last {
         }
         if let Some(sessions) = round.claude.sessions() {
             self.claude = Some(sessions.to_vec());
+        }
+        if let Some(sessions) = round.antigravity.sessions() {
+            self.antigravity = Some(sessions.to_vec());
         }
     }
 }
@@ -134,21 +146,24 @@ pub fn settle(
 pub struct Discovered {
     pub codex: bool,
     pub claude: bool,
+    pub antigravity: bool,
 }
 impl Discovered {
-    /// Whether `agent` was read; any other provider once either was, as
+    /// Whether `agent` was read; any other provider once any was, as
     /// the single flag before.
     pub fn has(&self, agent: &Provider) -> bool {
         match agent {
             Provider::Codex => self.codex,
             Provider::Claude => self.claude,
-            Provider::User | Provider::Bridge => self.codex || self.claude,
+            Provider::Antigravity => self.antigravity,
+            Provider::User | Provider::Bridge => self.codex || self.claude || self.antigravity,
         }
     }
     /// Takes in the agents `round` read (or kept).
     pub fn take(&mut self, round: &Round) {
         self.codex |= round.read(&Provider::Codex);
         self.claude |= round.read(&Provider::Claude);
+        self.antigravity |= round.read(&Provider::Antigravity);
     }
 }
 
@@ -157,6 +172,7 @@ impl Discovered {
 pub struct Reports {
     codex: Option<String>,
     claude: Option<String>,
+    antigravity: Option<String>,
 }
 impl Reports {
     /// The line to log for `agent`'s part, if any: a failure whose reason
@@ -166,6 +182,7 @@ impl Reports {
         let (noted, name, last) = match agent {
             Provider::Codex => (&mut self.codex, "Codex", "scan"),
             Provider::Claude => (&mut self.claude, "Claude", "read"),
+            Provider::Antigravity => (&mut self.antigravity, "Antigravity", "scan"),
             Provider::User | Provider::Bridge => return None,
         };
         let why = match part {

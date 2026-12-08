@@ -25,6 +25,8 @@ fn config(home: &Path) -> Config {
         sources: Sources {
             codex_home: home.join(".codex"),
             claude_home: home.join(".claude"),
+            antigravity_home: home.join(".gemini/antigravity"),
+            gemini_config: home.join(".gemini/config"),
         },
         codex: "codex".into(),
         notify: false,
