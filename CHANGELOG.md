@@ -9,6 +9,14 @@ User-facing changes to session-bridge. Newest first. Each version lists
 
 ### Fixes
 
+## 0.8.11 - 2026-12-08
+
+### Changes
+
+- Support spawning and restarting console Antigravity CLI (`agy`) sessions with roles, model/effort defaults, and Run tab approval settings (defaulting to `--dangerously-skip-permissions` for bridge-started sessions, plus `--mode auto|accept-edits|plan` and `Ask`), and discover live CLI sessions from `~/.gemini/antigravity-cli`.
+
+### Fixes
+
 ## 0.8.10 - 2026-12-08
 
 ### Changes

@@ -181,6 +181,7 @@ pub fn is_client_of(line: &str, program: &std::path::Path, thread: &Uuid) -> boo
 pub enum Resume {
     Claude { session: Uuid, name: String },
     Codex { thread: Uuid },
+    Antigravity { conversation: Uuid },
 }
 impl Resume {
     /// The session id the continued conversation keeps.
@@ -188,6 +189,7 @@ impl Resume {
         match self {
             Self::Claude { session, .. } => format!("claude:{session}"),
             Self::Codex { thread } => format!("codex:{thread}"),
+            Self::Antigravity { conversation } => format!("antigravity:{conversation}"),
         }
     }
 }
@@ -229,6 +231,14 @@ pub fn resume_argv(resume: &Resume, run_args: &[String], prompt: Option<&str>) -
             argv.push("resume".to_owned());
             argv.extend(codex_resume_args(run_args));
             argv.push(thread.to_string());
+        }
+        Resume::Antigravity { conversation } => {
+            argv.extend(run_args.iter().cloned());
+            argv.extend(["--conversation".to_owned(), conversation.to_string()]);
+            if let Some(prompt) = prompt {
+                argv.extend(["-i".to_owned(), prompt.to_owned()]);
+            }
+            return argv;
         }
     }
     argv.extend(prompt.map(str::to_owned));

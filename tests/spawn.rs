@@ -945,6 +945,8 @@ async fn role_defaults_choose_the_agent_model_and_effort() {
             claude_effort: None,
             codex_model: None,
             codex_effort: None,
+            antigravity_model: None,
+            antigravity_effort: None,
         },
         Request::SpawnPreview {
             role: "qa".into(),

@@ -23,11 +23,11 @@ agents. [Watch the issues, workflow, requirements and restart tour
   roles, sessions) under the composer; a channel can have a default recipient.
 - **Roles and presets**: named instructions you assign to sessions, shown as
   badges; built-in presets researcher and reviewer, and the root role.
-- **Projects tab**: each project's sessions, roles and coordinator; start a Claude
-  or Codex session with a role, close one, and star projects to keep them on
+- **Projects tab**: each project's sessions, roles and coordinator; start a Claude,
+  Codex, or Antigravity (`agy`) session with a role, close one, and star projects to keep them on
   top.
 - **Run tab**: how sessions you start run: the terminal app, approvals and
-  extra flags per agent, and Codex on your Codex app server
+  extra flags per agent (Claude, Codex, and Antigravity `agy` including `--dangerously-skip-permissions`), and Codex on your Codex app server
   (`--remote unix://`).
 - **Waiting for your answer**: a session that waits for a permission prompt or
   a question is marked in its chat, the sidebar, Projects and Peers, with a

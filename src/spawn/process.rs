@@ -133,7 +133,7 @@ pub fn become_agent(program: &Path, args: &[String], cwd: &Path, title: &str) ->
 #[cfg(unix)]
 pub async fn shell_aliases() -> String {
     let run = Command::new("/bin/zsh")
-        .args(["-ic", "alias claude; alias codex"])
+        .args(["-ic", "alias claude; alias codex; alias agy"])
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true)
         .output();

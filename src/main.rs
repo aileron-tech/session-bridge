@@ -57,6 +57,9 @@ async fn launch(config: &Config, token: uuid::Uuid) -> Result<()> {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("claude")),
         Agent::Codex => config.codex.clone(),
+        Agent::Antigravity => env::var_os("SESSION_BRIDGE_AGY_BIN")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("agy")),
     };
     // A restart resumes the same conversation (REQ-049).
     let argv = match &resume {
@@ -593,7 +596,7 @@ async fn run() -> Result<()> {
         }
         _ => {
             println!(
-                "session-bridge: install | uninstall | daemon | stop | update [--check] | remote add <ssh-host> [--port <n>] | remote list | remote remove <ssh-host> | mcp | list [--project <name-or-path>] | status | send <session_id> <message> [--project <name-or-path>] | spawn <claude|codex> <role> [--project <name-or-path>] [--model <model>] [--effort <effort>] | close <session_id> | network on [--port <n>] [--name <host>] | network off | discover | pair [<host>] | unpair <host> | requirements export [--out <file>] | requirements import <file> | trace [--check] [--format text|md|csv] [--register <file>] | admin [--no-open]\n  daemon runs the bridge in this shell until Ctrl+C; SESSION_BRIDGE_STATE=<absolute dir> runs a separate one"
+                "session-bridge: install | uninstall | daemon | stop | update [--check] | remote add <ssh-host> [--port <n>] | remote list | remote remove <ssh-host> | mcp | list [--project <name-or-path>] | status | send <session_id> <message> [--project <name-or-path>] | spawn <claude|codex|antigravity> <role> [--project <name-or-path>] [--model <model>] [--effort <effort>] | close <session_id> | network on [--port <n>] [--name <host>] | network off | discover | pair [<host>] | unpair <host> | requirements export [--out <file>] | requirements import <file> | trace [--check] [--format text|md|csv] [--register <file>] | admin [--no-open]\n  daemon runs the bridge in this shell until Ctrl+C; SESSION_BRIDGE_STATE=<absolute dir> runs a separate one"
             );
             Ok(())
         }

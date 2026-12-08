@@ -16,6 +16,7 @@ fn defaults() -> RoleDefaults {
             model: Some(Model::parse("gpt-5.5-codex").unwrap()),
             effort: Some(CodexEffort::Minimal),
         },
+        antigravity: Defaults::default(),
     }
 }
 
@@ -289,6 +290,7 @@ proptest! {
                 model: codex_model.as_deref().map(|m| Model::parse(m).unwrap()),
                 effort: codex_effort.map(|i| CodexEffort::ALL[i]),
             },
+            antigravity: Defaults::default(),
         };
         // A spawn effort valid for both agents' lists (Claude has 5 values).
         let spawn_effort_name = spawn_effort.map(|i| ClaudeEffort::ALL[i].name());
@@ -298,6 +300,7 @@ proptest! {
         let (own_model, own_effort) = match agent {
             Agent::Claude => (claude_model.clone(), claude_effort.map(|i| ClaudeEffort::ALL[i].name())),
             Agent::Codex => (codex_model.clone(), codex_effort.map(|i| CodexEffort::ALL[i].name())),
+            Agent::Antigravity => (None, None),
         };
         let want_model = spawn_model.clone().map(|m| (m, Source::Spawn))
             .or(own_model.map(|m| (m, Source::Role)));

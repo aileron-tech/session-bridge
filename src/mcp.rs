@@ -54,13 +54,13 @@ pub struct ListParams {
 pub struct SpawnParams {
     /// A role the user defined on the admin page (not root). The session gets its instructions as its first prompt.
     pub role: String,
-    /// "claude" or "codex". Leave it out to use the role's default agent.
+    /// "claude", "codex" or "antigravity" ("agy"). Leave it out to use the role's default agent.
     #[serde(default)]
     pub agent: Option<String>,
     /// The model, as the agent names it (for example "opus" or "gpt-5.5"). Leave it out for the role's default, else the agent's own.
     #[serde(default)]
     pub model: Option<String>,
-    /// The effort: claude low, medium, high, xhigh or max; codex none, minimal, low, medium, high, xhigh, max, ultra or persistent. Leave it out for the role's default, else the agent's own.
+    /// The effort: claude/antigravity low, medium, high, xhigh or max; codex none, minimal, low, medium, high, xhigh, max, ultra or persistent. Leave it out for the role's default, else the agent's own.
     #[serde(default)]
     pub effort: Option<String>,
 }
@@ -239,7 +239,7 @@ impl SessionBridge {
         Ok(CallToolResult::success(content))
     }
     #[tool(
-        description = "Root sessions only: start a new Codex or Claude session with a role in your own project, in a terminal window on this laptop. It is named {project}-{role}-{n} and gets the role's instructions as its first prompt; give it its task with send_message once list_sessions shows it. It cannot be a root session. Refused for sessions without the root role."
+        description = "Root sessions only: start a new Codex, Claude or Antigravity session with a role in your own project, in a terminal window on this laptop. It is named {project}-{role}-{n} and gets the role's instructions as its first prompt; give it its task with send_message once list_sessions shows it. It cannot be a root session. Refused for sessions without the root role."
     )]
     async fn spawn_session(
         &self,
@@ -250,8 +250,9 @@ impl SessionBridge {
             .agent
             .as_deref()
             .map(|a| {
-                crate::spawn::Agent::parse(a)
-                    .ok_or_else(|| ErrorData::invalid_params("agent is claude or codex", None))
+                crate::spawn::Agent::parse(a).ok_or_else(|| {
+                    ErrorData::invalid_params("agent is claude, codex or antigravity", None)
+                })
             })
             .transpose()?;
         let sender = self.sender(&context).await?;

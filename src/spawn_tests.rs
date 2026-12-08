@@ -1520,6 +1520,117 @@ fn authorized_work_prompts_have_no_maintenance_preflight() {
     );
 }
 
+/* REQ-028, REQ-034, REQ-045: Antigravity CLI (agy) starts interactively with
+roles, supports bypass/auto/ask approval modes, model/effort flags, alias
+import, CLI parsing, and resume arguments. */
+#[test]
+fn antigravity_spawn_args_approvals_and_resume() {
+    assert_eq!(Agent::parse("antigravity"), Some(Agent::Antigravity));
+    assert_eq!(Agent::parse("agy"), Some(Agent::Antigravity));
+    assert_eq!(Agent::Antigravity.program(), "agy");
+    assert_eq!(
+        agent_args(Agent::Antigravity, "mono-dev-1", "Implement feature"),
+        vec!["-i", "Implement feature"]
+    );
+
+    let mut settings = SpawnSettings::default();
+    assert_eq!(settings.antigravity.approvals, AntigravityApprovals::Bypass);
+    let choice = choice::resolve(
+        Some(Agent::Antigravity),
+        Some("flash"),
+        Some("high"),
+        &choice::RoleDefaults::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        run_args(&settings, true, false, &choice).unwrap(),
+        vec![
+            "--model",
+            "flash",
+            "--effort",
+            "high",
+            "--dangerously-skip-permissions"
+        ]
+    );
+    assert_eq!(
+        run_args_with_launch_flags(&settings, RunOrigin::RootAgent, false, &choice, &[]).unwrap(),
+        vec![
+            "--model",
+            "flash",
+            "--effort",
+            "high",
+            "--dangerously-skip-permissions"
+        ]
+    );
+    assert_eq!(
+        run_args_with_launch_flags(&settings, RunOrigin::Unattended, false, &choice, &[]).unwrap(),
+        vec!["--model", "flash", "--effort", "high"]
+    );
+    assert_eq!(
+        preview(&settings, false, &choice),
+        "agy --model flash --effort high --dangerously-skip-permissions -i <first prompt>"
+    );
+
+    settings.antigravity.approvals = AntigravityApprovals::Auto;
+    assert_eq!(
+        run_args(
+            &settings,
+            true,
+            false,
+            &RunChoice::plain(Agent::Antigravity)
+        )
+        .unwrap(),
+        vec!["--mode", "auto"]
+    );
+
+    settings.antigravity.approvals = AntigravityApprovals::Ask;
+    assert!(
+        run_args(
+            &settings,
+            true,
+            false,
+            &RunChoice::plain(Agent::Antigravity)
+        )
+        .unwrap()
+        .is_empty()
+    );
+
+    let mut imported = SpawnSettings::default();
+    imported.antigravity.approvals = AntigravityApprovals::Ask;
+    import_aliases("agy='agy --mode auto --model pro'", &mut imported);
+    assert_eq!(imported.antigravity.approvals, AntigravityApprovals::Auto);
+    assert_eq!(imported.antigravity.flags, "--model pro");
+
+    let parsed = cli::parse_spawn_args(&[
+        "agy".into(),
+        "developer".into(),
+        "--model".into(),
+        "pro".into(),
+        "--effort".into(),
+        "high".into(),
+    ])
+    .unwrap();
+    assert_eq!(parsed.agent, Agent::Antigravity);
+    assert_eq!(parsed.role, "developer");
+
+    let conv = uuid::Uuid::new_v4();
+    let resumed = launch::resume_argv(
+        &launch::Resume::Antigravity { conversation: conv },
+        &["--dangerously-skip-permissions".into()],
+        Some("Continue"),
+    );
+    assert_eq!(
+        resumed,
+        vec![
+            "--dangerously-skip-permissions".to_owned(),
+            "--conversation".to_owned(),
+            conv.to_string(),
+            "-i".to_owned(),
+            "Continue".to_owned(),
+        ]
+    );
+}
+
 /* REQ-028, REQ-034: Issue #171: authorized root workers inherit the saved
 approval selection, but not saved arbitrary flags; senderless starts stay native. */
 #[test]
