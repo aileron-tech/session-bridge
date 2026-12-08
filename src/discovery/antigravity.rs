@@ -275,7 +275,11 @@ fn load_sessions(
 }
 
 #[cfg(unix)]
-async fn live_presence_locks(presence_dir: &Path, db_path: &Path) -> Result<BTreeMap<Uuid, u32>> {
+async fn live_presence_locks(
+    presence_dir: &Path,
+    db_path: &Path,
+    shared_host: bool,
+) -> Result<BTreeMap<Uuid, u32>> {
     let mut lock_files = Vec::new();
     match fs::read_dir(presence_dir).await {
         Ok(mut entries) => {
@@ -297,7 +301,7 @@ async fn live_presence_locks(presence_dir: &Path, db_path: &Path) -> Result<BTre
     }
     let mut cmd = Command::new(LSOF);
     cmd.args(["-nP", "-Fpn", "--"]);
-    if db_path.exists() {
+    if shared_host && db_path.exists() {
         cmd.arg(db_path);
     }
     for (_, path) in &lock_files {
@@ -323,7 +327,7 @@ async fn live_presence_locks(presence_dir: &Path, db_path: &Path) -> Result<BTre
                 continue;
             }
             let path = Path::new(raw_path);
-            if path.file_name() == db_path.file_name() {
+            if shared_host && path.file_name() == db_path.file_name() {
                 host_pid.get_or_insert(pid);
             } else if path.extension().is_some_and(|ext| ext == "lock")
                 && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
@@ -334,9 +338,11 @@ async fn live_presence_locks(presence_dir: &Path, db_path: &Path) -> Result<BTre
             }
         }
     }
-    // Antigravity's language_server may release individual presence lock FDs
-    // while keeping the conversation open in presence/ and holding the summaries DB.
-    if let Some(host) = host_pid {
+    // Antigravity Desktop's shared language_server may release individual
+    // presence lock FDs while keeping tabs open and holding the summaries DB.
+    // CLI sessions (`agy`) own one process per session and leave stale lock
+    // files after exit, so CLI discovery only trusts directly held FDs.
+    if shared_host && let Some(host) = host_pid {
         for (id, _) in lock_files {
             live.entry(id).or_insert(host);
         }
@@ -350,10 +356,14 @@ pub async fn discover_antigravity(_sources: &Sources) -> Result<Vec<Session>> {
 }
 
 #[cfg(unix)]
-async fn discover_antigravity_dir(app_dir: &Path, projects_dir: &Path) -> Result<Vec<Session>> {
+async fn discover_antigravity_dir(
+    app_dir: &Path,
+    projects_dir: &Path,
+    shared_host: bool,
+) -> Result<Vec<Session>> {
     let presence_dir = app_dir.join("presence");
     let db_path = app_dir.join("conversation_summaries.db");
-    let live = live_presence_locks(&presence_dir, &db_path).await?;
+    let live = live_presence_locks(&presence_dir, &db_path, shared_host).await?;
     if live.is_empty() {
         return Ok(Vec::new());
     }
@@ -364,10 +374,15 @@ async fn discover_antigravity_dir(app_dir: &Path, projects_dir: &Path) -> Result
 #[cfg(unix)]
 pub async fn discover_antigravity(sources: &Sources) -> Result<Vec<Session>> {
     let projects_dir = sources.gemini_config.join("projects");
-    let mut sessions = discover_antigravity_dir(&sources.antigravity_home, &projects_dir).await?;
+    let mut sessions =
+        discover_antigravity_dir(&sources.antigravity_home, &projects_dir, true).await?;
     let cli_dir = sources.antigravity_home.with_file_name("antigravity-cli");
     if cli_dir != sources.antigravity_home && cli_dir.exists() {
-        sessions.extend(discover_antigravity_dir(&cli_dir, &projects_dir).await?);
+        sessions.extend(discover_antigravity_dir(&cli_dir, &projects_dir, false).await?);
+    }
+    let ide_dir = sources.antigravity_home.with_file_name("antigravity-ide");
+    if ide_dir != sources.antigravity_home && ide_dir.exists() {
+        sessions.extend(discover_antigravity_dir(&ide_dir, &projects_dir, true).await?);
     }
     sessions.sort_by(|a, b| (&a.project, &a.session_id).cmp(&(&b.project, &b.session_id)));
     sessions.dedup_by(|a, b| a.session_id == b.session_id);
